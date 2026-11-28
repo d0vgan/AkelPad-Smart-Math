@@ -53,7 +53,7 @@ Ask concise clarifying questions if ambiguous.
 | Edits Basic/C++ parser **implementation** | `.cursor/skills/mathparser-add-or-fix/flows/coding-standards.md` |
 | Edits `cpp/MathParser.hpp` / `.cpp` shape, helpers, or builtin routing | `.cursor/skills/mathparser-add-or-fix/flows/cpp-class-design.md` |
 | Touches complex flag / Cartesian builtins / real↔complex paths, or code under `#if SMARTMATH_*` | `.cursor/skills/mathparser-add-or-fix/flows/complex-support.md` |
-| Authors or reviews smoke/parity **expectations**, or any test fails | `.cursor/skills/mathparser-add-or-fix/flows/smoke-tests.md` |
+| Authors or reviews smoke / stress / parity **expectations**, or any test fails | `.cursor/skills/mathparser-add-or-fix/flows/smoke-tests.md` (stress cases go only in `tests/StressTest_MathParser.bas` and `cpp/tests/StressTests_MathParser.cpp`) |
 | Touches numeric edge cases, NaN/Inf per-function rules, trig snap, aggregation accuracy, float display digits, RNG detail, or shared scalar compare / unique hash | `.cursor/skills/mathparser-add-or-fix/flows/numeric-behavior.md` |
 | Edits `USAGE_AND_SYNTAX.md` | `.cursor/skills/mathparser-add-or-fix/flows/usage-docs.md` |
 | Changes Basic or C++ parser/tests (mirroring), or `cpp/calc.cpp` / `tools/calc.bas` | `.cursor/skills/internal-mathparser-basic-cpp-parity/SKILL.md` |
@@ -80,8 +80,9 @@ Follow in order. Skip a step only when its trigger does not apply.
 - `FunctionNames`, `OperatorNames`, and `ConstNames` stay the only Basic name tables; C++ name lists follow implement-function / implement-constant.
 - Complex work is gated and its tests are isolated (complex-support flow).
 - Expected values come from references, not parser output; every mismatch was handled per smoke-tests "Handling a test mismatch".
+- New stress cases live only in `tests/StressTest_MathParser.bas` and `cpp/tests/StressTests_MathParser.cpp` (combined stress suite), never in smoke / `Tests_MathParser`.
 - Integer metadata, helpers, string constants, and non-finite handling follow coding-standards; numeric edge rules follow numeric-behavior; USAGE stays end-user (usage-docs).
-- New/changed source and test comments are ASCII only (coding-standards / smoke-tests); new/changed text in `USAGE_AND_SYNTAX.md` and `SmartMath-Eng.md` is ASCII only (usage-docs).
+- ASCII rule: comments in source/header files and all text in `USAGE_AND_SYNTAX.md` use only bytes `\x00-\x7F` (coding-standards / usage-docs / smoke-tests).
 - Comparison / equality / ordering / dedupe paths use the shared compare helpers (and exact-int-aware unique hash); no site-local float `<`/`==` for scalars (numeric-behavior / coding-standards).
 - Array and `()` results follow empty-array-policy; implementation, tests, and docs agree with it.
 - User-function and lambda work covered both surfaces through the shared helpers (user-functions-and-lambdas flow).

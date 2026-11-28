@@ -3,9 +3,17 @@
 ''   SmokeTest_Factorint.exe           - run all cases (may hang without external timeout)
 ''   SmokeTest_Factorint.exe <index>   - run one case (1-based), exit 0 on success else 1
 
+#include once "crt.bi"
 #include once "..\Inc\MathParser.bi"
 
 const FACTORINT_TEST_COUNT as Integer = 29
+
+'' Milliseconds before the dot; five fractional digits (us-scale).
+private function FormatMillis5(byval ms as SmFloat) as String
+  dim buf as zstring * 64
+  sprintf(@buf, "%.4f", ms)
+  return buf
+end function
 
 type FactorintCase
   expr as String
@@ -72,7 +80,7 @@ private function RunCaseIndex(byval idx as Integer, byref elapsedMs as SmFloat) 
     actual = "ERR: " & errText
   end if
 
-  print "CASE " & idx & "/" & FACTORINT_TEST_COUNT & " (" & elapsedMs & " ms): " & c.expr
+  print "CASE " & idx & "/" & FACTORINT_TEST_COUNT & " (" & FormatMillis5(elapsedMs) & " ms): " & c.expr
   if CasePassed(c, ok, actual, errText) then
     print "  PASS -> " & actual
     return 0

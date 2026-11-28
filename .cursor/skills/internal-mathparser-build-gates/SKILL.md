@@ -3,7 +3,7 @@ name: internal-mathparser-build-gates
 description: >-
   Internal MathParser build/test gate rules (sequential Basic then C++, compile
   error and warning discipline, change-detection inventories, invocation, feature matrix,
-  C++ static analysis, factorint and docs index checks, behavior probes, bitness, performance).
+  C++ static analysis, stress, factorint and docs index checks, behavior probes, bitness, performance).
   Not a user entry point — load only when referenced by mathparser-add-or-fix
   or mathparser-refactor.
 disable-model-invocation: true
@@ -27,7 +27,7 @@ Load when deciding which gates apply, immediately before any compile/test run, o
 
 **Basic smoke triggers** (`RunSmokeTests.bat`):
 
-- `tests/SmokeTest_MathParser.bas` or other Basic test modules under `tests/` (including `tests/WidthGenericDecimal.bi`)
+- `tests/SmokeTest_MathParser.bas` or other **regular** Basic test modules under `tests/` (including `tests/WidthGenericDecimal.bi`); **not** `tests/StressTest_MathParser.bas`
 - `MathParser.bas` or any module it includes (above)
 - generated Basic test data included by the smoke test: `tools/*_generated*.bas`
 - precaution: `SmartMath.bas` / `SmartMath_Format.bas`
@@ -36,7 +36,13 @@ Load when deciding which gates apply, immediately before any compile/test run, o
 
 - `cpp/MathParser.cpp`, `cpp/MathParser.hpp`, `cpp/MathParserInternal.hpp`, `cpp/MathParserFactorInt.cpp`, `cpp/MathParserRawResult.cpp`, `cpp/tests/Tests_MathParser.cpp`
 - generated C++ test data included by the tests: `tools/*_generated*.cpp.inc`
-- plus any other C++ parser/test source or header under `cpp/`
+- plus any other C++ parser or **regular** test source/header under `cpp/` (**not** `cpp/tests/StressTests_MathParser.cpp` alone)
+
+**Stress triggers** (`RunStressTests.bat` and/or `cpp/RunStressTests_vc2022_x64.bat`):
+
+- `tests/StressTest_MathParser.bas`, `RunStressTests.bat`
+- `cpp/tests/StressTests_MathParser.cpp`, `cpp/BuildStressTests_vc2022_x64.bat`, `cpp/RunStressTests_vc2022_x64.bat`
+- A new or changed elevated soft-cap / nest-pressure case belongs only in those stress sources (smoke-tests "Stress suite"); editing them is what triggers this gate. Soft-cap **boundary** cases (127/128/129) stay in smoke / regular C++ tests.
 
 **Feature matrix triggers** (`cpp/RunFeatureMatrixTests_vc2022_x64.bat`, instead of the single C++ build/run):
 
@@ -65,8 +71,10 @@ The batch files pause at the end; run them non-interactively:
 | Formatter | repo root | `cmd /c "RunFormatterTests.bat < nul"` |
 | Copy | repo root | `cmd /c "RunCopyRegressionTests.bat < nul"` |
 | Smoke | repo root | `cmd /c "RunSmokeTests.bat < nul"` (compiles `SmokeTest_MathParser.exe` itself) |
+| Basic stress | repo root | `cmd /c "RunStressTests.bat < nul"` (compiles `StressTest_MathParser.exe`; not part of smoke) |
 | C++ build | `cpp/` | `cmd /c "BuildTests_vc2022_x64.bat < nul"` |
 | C++ run | `cpp/` | `.\Tests_MathParser.exe` (exit code 0 = pass) |
+| C++ stress | `cpp/` | `cmd /c "RunStressTests_vc2022_x64.bat < nul"` (builds and runs `StressTests_MathParser.exe`; not part of regular C++ tests) |
 | C++ analyze | `cpp/` | `cmd /c "BuildTestsAnalyze_vc2022_x64.bat < nul"` (`/std:c++17 /W4 /analyze`; builds only, then delete the ignored `Tests_MathParser_analyze.exe`; the `*.nativecodeanalysis.xml` files it writes are generated noise, never add them) |
 | Feature matrix | `cpp/` | `cmd /c "RunFeatureMatrixTests_vc2022_x64.bat < nul"` (builds and runs all 8 flag combinations; replaces C++ build + run) |
 | Factorint | repo root | `cmd /c "RunFactorintTimeoutTests.bat < nul"` (29 cases, 20 s limit each) |
@@ -90,7 +98,7 @@ Use probes to reproduce and re-verify behavior; never to seed test expectations 
 
 ## Compile, build error and warning discipline (Required)
 
-On any build/compile failure or compiler warning (`Compile.bat`, `Compile32.bat`, `Compile64.bat`, formatter/copy/smoke/factorint batches, `cpp/BuildTests_vc2022_x64.bat` / `_win32.bat`, the feature matrix, related toolchains):
+On any build/compile failure or compiler warning (`Compile.bat`, `Compile32.bat`, `Compile64.bat`, formatter/copy/smoke/stress/factorint batches, `cpp/BuildTests_vc2022_x64.bat` / `_win32.bat`, `cpp/BuildStressTests_vc2022_x64.bat`, the feature matrix, related toolchains):
 
 - **Toolchain stop:** if the batch is missing or the failure is the environment (FreeBASIC path, MSVC toolset), stop immediately. Report the blocker and the last output. Do not edit sources to work around it, and do not spend the 3-iteration loop on it.
 - Assume the toolchain is right; "compiler bug" is last resort after the checklist.
@@ -112,7 +120,7 @@ On any build/compile failure or compiler warning (`Compile.bat`, `Compile32.bat`
 
 A warning is a finding, exactly like an error. A build that exits 0 but prints a new warning has not passed.
 
-- **Look for them every time.** Redirect each build to a file and search it for `warning` as well as `error` / `FAIL`: MSVC prints `warning C####` (compiler), `warning D####` (driver) and `warning LNK####`; `fbc` prints `warning` lines before the program runs (smoke, formatter, copy, factorint, `Compile.bat`). The profile gate keeps its logs in `%TEMP%\smartmath_profiles` (`cpp_*\build.log`, `smoke_narrow.log`); scan those too. The C++ analyze gate below is where the stricter MSVC diagnostics (C6326, C4127, ...) appear; the plain test builds do not print them.
+- **Look for them every time.** Redirect each build to a file and search it for `warning` as well as `error` / `FAIL`: MSVC prints `warning C####` (compiler), `warning D####` (driver) and `warning LNK####`; `fbc` prints `warning` lines before the program runs (smoke, stress, formatter, copy, factorint, `Compile.bat`). The profile gate keeps its logs in `%TEMP%\smartmath_profiles` (`cpp_*\build.log`, `smoke_narrow.log`); scan those too. The C++ analyze gate below is where the stricter MSVC diagnostics (C6326, C4127, ...) appear; the plain test builds do not print them.
 - **Baseline.** Warnings already present before your change are pre-existing: note them in the report, do not fix them unless asked, and do not let them hide new ones (compare by message number, file and line text, not by count). Every warning your diff adds or moves into new code must be fixed. When unsure, build the same flags from `HEAD` (a temporary worktree outside the repo, as for probes).
 - **Read before fixing.** Take the first new warning, read the diagnostic number and the exact line, and decide which kind it is:
   1. a real defect (uninitialized value, narrowing or sign change, unreachable code, ignored result, shadowed name): fix the code, and add or adjust a test when behavior could differ;
@@ -124,13 +132,13 @@ A warning is a finding, exactly like an error. A build that exits 0 but prints a
 ## Test and guard execution order (Required)
 
 - Always run sequentially — **never in parallel**. Each gate must exit 0 and print no new warning (see "Warnings") before the next starts, except for the `Compile.bat` exception below.
-- **Any test failure** (formatter, copy, smoke, factorint, C++, feature matrix): handle each failing value with mathparser-add-or-fix `flows/smoke-tests.md` "Handling a test mismatch" before changing code or expectations (re-derive the expected value first; floating-point inaccuracy is allowed). Some suites stop at their first failing row; after a fix, rerun until the suite is clean rather than assuming one failure was the only one.
+- **Any test failure** (formatter, copy, smoke, stress, factorint, C++, feature matrix): handle each failing value with mathparser-add-or-fix `flows/smoke-tests.md` "Handling a test mismatch" before changing code or expectations (re-derive the expected value first; floating-point inaccuracy is allowed). Some suites stop at their first failing row; after a fix, rerun until the suite is clean rather than assuming one failure was the only one.
 - **Exception:** if `Compile.bat` failed, still run `RunFormatterTests.bat` then `RunCopyRegressionTests.bat` so those regressions stay visible. After fixing compile, rerun `Compile.bat` and both regression batches.
 - When Basic and C++ gates are both required, complete **all** required Basic gates first; a failed Basic gate blocks C++:
   1. `Compile.bat`
   2. `RunFormatterTests.bat` then `RunCopyRegressionTests.bat`
-  3. `RunSmokeTests.bat`, then `RunFactorintTimeoutTests.bat` when triggered
-  4. `cpp/BuildTests_vc2022_x64.bat` then `cpp/Tests_MathParser.exe`, or the feature matrix when triggered; then the C++ analyze gate (same triggers, not part of the feature matrix)
+  3. `RunSmokeTests.bat`, then `RunFactorintTimeoutTests.bat` when triggered, then `RunStressTests.bat` when stress is triggered on the Basic side
+  4. `cpp/BuildTests_vc2022_x64.bat` then `cpp/Tests_MathParser.exe`, or the feature matrix when triggered; then the C++ analyze gate (same triggers, not part of the feature matrix); then `cpp/RunStressTests_vc2022_x64.bat` when stress is triggered on the C++ side
   5. Docs index check, when triggered (no build dependency; may also run alone for docs-only changes)
 
 ## Gate: Compile (`Compile.bat`)
@@ -149,6 +157,14 @@ A warning is a finding, exactly like an error. A build that exits 0 but prints a
 
 - Run only for **Basic smoke triggers**. Must pass before any required C++ gate.
 - Failures are blockers: toolchain stop, otherwise mismatch handling (execution order section), then fix and rerun until pass.
+- Does **not** compile or run the stress suite (`StressTest_MathParser.exe`).
+
+## Gate: Stress (Basic and/or C++)
+
+- Run only for **stress triggers**. Basic stress after smoke (when both are required); C++ stress after the regular C++ build/run (or feature matrix) and analyze when those are required.
+- Basic: `RunStressTests.bat` → `StressTest_MathParser.exe`. C++: `RunStressTests_vc2022_x64.bat` → `StressTests_MathParser.exe`.
+- These executables are **not** smoke / `Tests_MathParser`; new stress cases go only into `tests/StressTest_MathParser.bas` and `cpp/tests/StressTests_MathParser.cpp` (smoke-tests "Stress suite").
+- Failures are blockers: toolchain stop, otherwise mismatch handling, then fix and rerun until pass. Long-running; do not fold into smoke or regular C++ gates.
 
 ## Gate: C++ build/test
 
@@ -156,6 +172,7 @@ A warning is a finding, exactly like an error. A build that exits 0 but prints a
 - Build failure or a new warning in the build output: toolchain stop, otherwise compile, error and warning discipline.
 - Test failure: mismatch handling (execution order section), then fix → rebuild → rerun until pass.
 - When the feature matrix is triggered, it replaces the single build/run; a failure names the flag combination to reproduce.
+- Does **not** compile or run `StressTests_MathParser.exe`.
 
 ## Gate: C++ analyze (`cpp/BuildTestsAnalyze_vc2022_x64.bat`)
 

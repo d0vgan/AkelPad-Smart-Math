@@ -11,6 +11,7 @@
 
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <algorithm>
 #include <limits>
@@ -3689,11 +3690,11 @@ std::vector<TestCase> buildRegressionCases() {
                     "recursive function call",
                     why);
               }});
-  t.push_back({"regression/64 UDF chain within max evaluation depth", [](std::string& why) {
+  t.push_back({"regression/127 UDF chain within max evaluation depth", [](std::string& why) {
                 MathParser p;
                 std::string expr;
-                for (int i = 1; i <= 64; ++i) {
-                  if (i < 64) {
+                for (int i = 1; i <= 127; ++i) {
+                  if (i < 127) {
                     expr += "f" + std::to_string(i) + "(x)=f" + std::to_string(i + 1) + "(x); ";
                   } else {
                     expr += "f" + std::to_string(i) + "(x)=x; ";
@@ -3702,60 +3703,152 @@ std::vector<TestCase> buildRegressionCases() {
                 expr += "f1(1)";
                 return expectEval(p, expr, "1", why);
               }});
-  t.push_back({"regression/65 UDF chain hits max evaluation depth", [](std::string& why) {
+  t.push_back({"regression/128 UDF chain within max evaluation depth", [](std::string& why) {
                 MathParser p;
                 std::string expr;
-                for (int i = 1; i <= 65; ++i) {
-                  if (i < 65) {
+                for (int i = 1; i <= 128; ++i) {
+                  if (i < 128) {
                     expr += "f" + std::to_string(i) + "(x)=f" + std::to_string(i + 1) + "(x); ";
                   } else {
                     expr += "f" + std::to_string(i) + "(x)=x; ";
                   }
                 }
                 expr += "f1(1)";
-                return expectEvalErrorContains(p, expr, "max evaluation depth reached (64): f65", why);
+                return expectEval(p, expr, "1", why);
+              }});
+  t.push_back({"regression/129 UDF chain hits max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr;
+                for (int i = 1; i <= 129; ++i) {
+                  if (i < 129) {
+                    expr += "f" + std::to_string(i) + "(x)=f" + std::to_string(i + 1) + "(x); ";
+                  } else {
+                    expr += "f" + std::to_string(i) + "(x)=x; ";
+                  }
+                }
+                expr += "f1(1)";
+                return expectEvalErrorContains(p, expr, "max evaluation depth reached (128): f129", why);
               }});
   t.push_back({"regression/long UDF cycle hits max evaluation depth before native stack overflow",
                [](std::string& why) {
                  MathParser p;
                  std::string expr;
                  auto fname = [](int n) -> std::string {
-                   return (n < 10) ? ("f0" + std::to_string(n)) : ("f" + std::to_string(n));
+                   char buf[16];
+                   std::snprintf(buf, sizeof(buf), "f%03d", n);
+                   return buf;
                  };
-                 // f00..f77 -> f78 -> f19 -> f20.. creates a cycle past the 64-frame soft limit.
-                 for (int i = 0; i < 78; ++i) {
+                 for (int i = 0; i < 141; ++i) {
                    expr += fname(i) + "(x)=" + fname(i + 1) + "(x); ";
                  }
-                 expr += "f78(x)=f19(x); f19(x)=f20(x); f00(1)";
-                 return expectEvalErrorContains(p, expr, "max evaluation depth reached (64):", why);
+                 expr += "f141(x)=f020(x); f020(x)=f021(x); f000(1)";
+                 return expectEvalErrorContains(p, expr, "max evaluation depth reached (128):", why);
                }});
+  t.push_back({"regression/127 nested abs within max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr = "1";
+                for (int i = 0; i < 127; ++i) {
+                  expr = "abs(" + expr + ")";
+                }
+                return expectEval(p, expr, "1", why);
+              }});
+  t.push_back({"regression/129 nested abs hits max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr = "1";
+                for (int i = 0; i < 129; ++i) {
+                  expr = "abs(" + expr + ")";
+                }
+                return expectEvalErrorContains(p, expr, "max evaluation depth reached (128)", why);
+              }});
+  t.push_back({"regression/UDF body 129 nested abs hits max evaluation depth at parse", [](std::string& why) {
+                MathParser p;
+                std::string body = "x";
+                for (int i = 0; i < 129; ++i) {
+                  body = "abs(" + body + ")";
+                }
+                return expectEvalErrorContains(p, "f(x)=" + body + "; f(1)", "max evaluation depth reached (128)", why);
+              }});
+  t.push_back({"regression/UDF body 127 nested abs within max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string body = "x";
+                for (int i = 0; i < 127; ++i) {
+                  body = "abs(" + body + ")";
+                }
+                return expectEval(p, "f(x)=" + body + "; f(1)", "1", why);
+              }});
+  t.push_back({"regression/127 nested parens within max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr = "1";
+                for (int i = 0; i < 127; ++i) {
+                  expr = "(" + expr + ")";
+                }
+                return expectEval(p, expr, "1", why);
+              }});
+  t.push_back({"regression/129 nested parens hits max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr = "1";
+                for (int i = 0; i < 129; ++i) {
+                  expr = "(" + expr + ")";
+                }
+                return expectEvalErrorContains(p, expr, "max evaluation depth reached (128)", why);
+              }});
+  t.push_back({"regression/127 nested iif within max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr = "1";
+                for (int i = 0; i < 127; ++i) {
+                  expr = "iif(1," + expr + ",0)";
+                }
+                return expectEval(p, expr, "1", why);
+              }});
+  t.push_back({"regression/129 nested iif hits max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr = "1";
+                for (int i = 0; i < 129; ++i) {
+                  expr = "iif(1," + expr + ",0)";
+                }
+                return expectEvalErrorContains(p, expr, "max evaluation depth reached (128)", why);
+              }});
+  // Elevated soft-cap stress lives in tests/StressTests_MathParser.cpp
+  // (RunStressTests_vc2022_x64.bat).
 #if SMARTMATH_LAMBDA_FUNCTIONS
-  t.push_back({"regression/10 nested sortby lambdas within max evaluation depth", [](std::string& why) {
+  t.push_back({"regression/127 nested sortby lambdas within max evaluation depth", [](std::string& why) {
                 MathParser p;
                 p.setSupportLambdaFunctions(true);
                 std::string expr;
-                for (int i = 0; i < 10; ++i) {
+                for (int i = 0; i < 127; ++i) {
                   expr += "sortby((1), x:";
                 }
                 expr += "x";
-                for (int i = 0; i < 10; ++i) {
+                for (int i = 0; i < 127; ++i) {
                   expr += ")";
                 }
                 return expectEval(p, expr, "(1)", why);
               }});
-  t.push_back({"regression/65 nested sortby lambdas hit max evaluation depth", [](std::string& why) {
+  t.push_back({"regression/128 nested sortby lambdas within max evaluation depth", [](std::string& why) {
                 MathParser p;
                 p.setSupportLambdaFunctions(true);
                 std::string expr;
-                for (int i = 0; i < 65; ++i) {
+                for (int i = 0; i < 128; ++i) {
                   expr += "sortby((1), x:";
                 }
                 expr += "x";
-                for (int i = 0; i < 65; ++i) {
+                for (int i = 0; i < 128; ++i) {
                   expr += ")";
                 }
-                // Eval overflow names lambda; parse-nest overflow adds at-col snippet. Either is OK.
-                if (!expectEvalErrorContains(p, expr, "max evaluation depth reached (64)", why)) return false;
+                return expectEval(p, expr, "(1)", why);
+              }});
+  t.push_back({"regression/129 nested sortby lambdas hit max evaluation depth", [](std::string& why) {
+                MathParser p;
+                p.setSupportLambdaFunctions(true);
+                std::string expr;
+                for (int i = 0; i < 129; ++i) {
+                  expr += "sortby((1), x:";
+                }
+                expr += "x";
+                for (int i = 0; i < 129; ++i) {
+                  expr += ")";
+                }
+                if (!expectEvalErrorContains(p, expr, "max evaluation depth reached (128)", why)) return false;
                 const std::string err = p.getError();
                 if (err.find(": lambda") == std::string::npos && err.find(" at col ") == std::string::npos) {
                   why = "expected ': lambda' or ' at col ' in: " + err;

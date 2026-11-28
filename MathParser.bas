@@ -1,5 +1,6 @@
 #include once "crt.bi"
 #include once "Inc\MathParser.bi"
+#include once "Inc\PtrStack.bi"
 #include once "MathParserRawResult.bas"
 
 '' SM_FIXED_WIDTH_BEGIN: CRT libm is double based; the Lib* wrappers below are the only callers (retarget SmFloat there).
@@ -857,6 +858,15 @@ dim shared userFunctionCap as Integer = 0
 dim shared pStream as ZString ptr
 dim shared parseError as Boolean
 dim shared syntaxCheckDepth as Integer
+'' When TRUE, nested inline-lambda syntax checks enqueue instead of OS-recursing.
+dim shared syntaxCheckDeferNestedLambdas as Boolean
+dim shared syntaxCheckDeferredBodies() as String
+dim shared syntaxCheckDeferredParamLists() as String '' each entry: params joined by Chr(1)
+dim shared syntaxCheckDeferredEnclosing() as String '' enclosing functionVariableNames at enqueue
+dim shared syntaxCheckDeferredCount as Integer
+'' When FALSE, TryFinalizeUnaryInlineLambda skips SyntaxCheckInlineLambdaBody (bound-body /
+'' nest reparse of text that was already validated at first materialization).
+dim shared inlineLambdaSyntaxCheck as Boolean = TRUE
 dim shared iifDeferCallArity as Integer
 dim shared arrayIndexBracketDepth as Integer = 0
 dim shared wasPercentage as Boolean
@@ -870,15 +880,31 @@ dim shared functionVariableNames() as String
 dim shared functionVariableCount as Integer
 #endif
 dim shared evalDepth as Integer
-const UDF_CALL_STACK_MAX as Integer = 64
-'' Bound-body nesting (UDF + lambda), mirrored from C++ kMaxEvalDepth.
-'' Capped below FreeBASIC/AkelPad native stack capacity (~90 frames on 32-bit).
-const BOUND_EVAL_DEPTH_MAX as Integer = 64
+'' Soft nest limit (UDF/lambda + expression-nest cousins) on the heap nest stack.
+const BOUND_EVAL_DEPTH_MAX as Integer = 128
+'' OS-recursive ParseExpression cap (syntax-check / Direct). Kept below native AV (~90);
+'' must not follow smBoundEvalDepthMaxOverride (that override is for the heap trampoline).
+const OS_PARSE_DEPTH_MAX as Integer = 64
+'' Physical UDF name-stack capacity (stress override may raise the soft limit above 128).
+const UDF_CALL_STACK_MAX as Integer = 2048
 dim shared udfCallStack(0 to UDF_CALL_STACK_MAX - 1) as String
 dim shared udfCallStackSp as Integer
 dim shared boundEvalDepth as Integer
 '' Smoke can set this before Parser_TryEvaluateEx; ResetTopLevelEvaluationState applies it once then clears it.
 common shared smBoundEvalDepthSeed as Integer
+'' Smoke stress: when > 0, replaces BOUND_EVAL_DEPTH_MAX for this evaluation only (cleared on reset).
+common shared smBoundEvalDepthMaxOverride as Integer
+dim shared nestStack as PtrStack
+dim shared nestActive as Boolean
+dim shared nestYield as Boolean
+dim shared nestAllowYield as Boolean
+dim shared nestInBuiltinCallback as Boolean
+dim shared nestPendingCallOffset as Integer
+dim shared nestPendingCallOffsetValid as Boolean
+'' Soft-limit slots currently on the nest stack (UDF/LAMBDA/EXPR only; O(1) vs full scan).
+dim shared nestEvalSlotCount as Integer
+'' OS-recursive ParseExpression nesting (yield-off / syntax-check). Soft-capped like nest depth.
+dim shared osParseDepth as Integer
 dim shared validatingUserFunctionName as String
 ' suppressBareFunctionTailHint: skip bare-function tail hints when ';' context was lost.
 ' Path A: whole bare name + ';' (e.g. cos;) -> unexpected token in TryEvaluateTopLevelStatements.
@@ -1227,9 +1253,15 @@ end function
 
 private sub RemapParseErrorToUnaryFuncColumn(byref keyArg as EvalValue)
   dim msg as String = UnaryFunctionFailureMessage(StripErrorLocationSuffix(lastErrorText))
-  dim col as Integer = UnaryBodyErrorColumn(keyArg.unaryFuncBodyErrorCol, unaryLambdaEvalBodyErrorCol, msg)
-  if col <= 0 andalso keyArg.unaryFuncErrorCol > 0 then
+  dim col as Integer = 0
+  '' Named function refs: always point at the function argument, not a body-local column.
+  if keyArg.kind = VK_FUNCTION_REF andalso keyArg.unaryFuncErrorCol > 0 then
     col = keyArg.unaryFuncErrorCol
+  else
+    col = UnaryBodyErrorColumn(keyArg.unaryFuncBodyErrorCol, unaryLambdaEvalBodyErrorCol, msg)
+    if col <= 0 andalso keyArg.unaryFuncErrorCol > 0 then
+      col = keyArg.unaryFuncErrorCol
+    end if
   end if
   unaryLambdaEvalBodyErrorCol = 0
   if col <= 0 then exit sub
@@ -3673,16 +3705,17 @@ private function PeekMatchKeywordOperatorNoConsume(byref kw as String) as Boolea
 end function
 
 private function StripLineComment(byref s as String) as String
+  dim n as Integer = len(s)
+  if n <= 0 then return s
+  dim p as UByte ptr = cast(UByte ptr, StrPtr(s))
   dim i as Integer
-  for i = 1 to len(s)
-    dim ch as String = mid(s, i, 1)
-    if ch = "#" then
-      return left(s, i - 1)
+  for i = 0 to n - 1
+    dim ch as UByte = p[i]
+    if ch = CHAR_HASH then
+      return left(s, i)
     end if
-    if ch = "/" andalso i < len(s) then
-      if mid(s, i + 1, 1) = "/" then
-        return left(s, i - 1)
-      end if
+    if ch = CHAR_DIVIDE andalso i + 1 < n andalso p[i + 1] = CHAR_DIVIDE then
+      return left(s, i)
     end if
   next i
   return s
@@ -3980,32 +4013,23 @@ private function UdfBodyCallsDefinedFunction(byref bodyText as String, byref fnN
   dim lowFn as String = lcase(trim(fnName))
   if len(lowFn) = 0 then return FALSE
 
-  dim b as String = bodyText
-  dim bn as Integer = len(b)
-  dim ip as Integer = 1
-  while ip <= bn
-    dim ca as Integer = asc(mid(b, ip, 1))
-    if (ca >= asc("a") andalso ca <= asc("z")) orelse (ca >= asc("A") andalso ca <= asc("Z")) orelse mid(b, ip, 1) = "_" then
+  dim bn as Integer = len(bodyText)
+  if bn <= 0 then return FALSE
+  dim bp as UByte ptr = cast(UByte ptr, StrPtr(bodyText))
+  dim ip as Integer = 0
+  while ip < bn
+    dim ca as Integer = bp[ip]
+    if IsIdentStartChar(ca) then
       dim i0 as Integer = ip
-      while ip <= bn
-        ca = asc(mid(b, ip, 1))
-        if (ca >= asc("a") andalso ca <= asc("z")) orelse (ca >= asc("A") andalso ca <= asc("Z")) orelse (ca >= asc("0") andalso ca <= asc("9")) orelse mid(b, ip, 1) = "_" then
-          ip += 1
-        else
-          exit while
-        end if
+      while ip < bn andalso IsIdentChar(bp[ip])
+        ip += 1
       wend
-      if lcase(mid(b, i0, ip - i0)) = lowFn then
+      if lcase(mid(bodyText, i0 + 1, ip - i0)) = lowFn then
         dim jp as Integer = ip
-        while jp <= bn
-          ca = asc(mid(b, jp, 1))
-          if ca = CHAR_SPACE orelse ca = CHAR_TAB then
-            jp += 1
-          else
-            exit while
-          end if
+        while jp < bn andalso (bp[jp] = CHAR_SPACE orelse bp[jp] = CHAR_TAB)
+          jp += 1
         wend
-        if jp <= bn andalso mid(b, jp, 1) = "(" then return TRUE
+        if jp < bn andalso bp[jp] = CHAR_LPAREN then return TRUE
       end if
     else
       ip += 1
@@ -4018,11 +4042,13 @@ declare function TryValidateUserFunctionBodyExpression(byref body as String, fnP
 
 private function UdfBodyIsEmptyTupleLiteral(byref body as string) as Boolean
   dim t as string = trim(body)
-  if len(t) < 2 then return FALSE
-  if left(t, 1) <> "(" orelse right(t, 1) <> ")" then return FALSE
+  dim tn as Integer = len(t)
+  if tn < 2 then return FALSE
+  dim tp as UByte ptr = cast(UByte ptr, StrPtr(t))
+  if tp[0] <> CHAR_LPAREN orelse tp[tn - 1] <> CHAR_RPAREN then return FALSE
   dim i as Integer
-  for i = 2 to len(t) - 1
-    dim ch as Integer = asc(mid(t, i, 1))
+  for i = 1 to tn - 2
+    dim ch as Integer = tp[i]
     if ch <> CHAR_SPACE andalso ch <> CHAR_TAB then return FALSE
   next i
   return TRUE
@@ -4073,6 +4099,7 @@ private sub SetUserFunction(byref n as String, params() as String, byref expr as
 end sub
 
 declare function ParseExpression() as EvalValue
+declare function NestEvalNested() as EvalValue
 declare function ParseLogicalOr() as EvalValue
 declare function ParseLogicalAnd() as EvalValue
 declare function ParseLogicalNot() as EvalValue
@@ -4213,10 +4240,13 @@ private function PeekRhsMayBeLambdaSyntaxAt(byval p as ZString ptr) as Boolean
 end function
 
 private function IdentMayBeBareBuiltinName(byref nam as String) as Boolean
+  dim n as Integer = len(nam)
+  if n <= 0 then return TRUE
+  dim p as UByte ptr = cast(UByte ptr, StrPtr(nam))
   dim i as Integer
   dim hasDigitOrUnderscore as Boolean = FALSE
-  for i = 1 to len(nam)
-    dim ch as Integer = asc(mid(nam, i, 1))
+  for i = 0 to n - 1
+    dim ch as Integer = p[i]
     if (ch >= CHAR_DIGIT_0 andalso ch <= CHAR_DIGIT_9) orelse ch = CHAR_UNDERSCORE then
       hasDigitOrUnderscore = TRUE
       exit for
@@ -4230,14 +4260,15 @@ private function TrimmedStmtIsBareBuiltinOrUdfName(byref stmt as String) as Bool
   dim t as String = trim(stmt)
   dim lenT as Integer = len(t)
   if lenT = 0 then return FALSE
-  if IsIdentStartChar(asc(left(t, 1))) = FALSE then return FALSE
-  dim identEnd as Integer = 2
-  while identEnd <= lenT
-    if IsIdentChar(asc(mid(t, identEnd, 1))) = FALSE then exit while
+  dim tp as UByte ptr = cast(UByte ptr, StrPtr(t))
+  if IsIdentStartChar(tp[0]) = FALSE then return FALSE
+  dim identEnd as Integer = 1
+  while identEnd < lenT
+    if IsIdentChar(tp[identEnd]) = FALSE then exit while
     identEnd += 1
   wend
-  if identEnd <= lenT then return FALSE
-  dim nam as String = left(t, identEnd - 1)
+  if identEnd < lenT then return FALSE
+  dim nam as String = left(t, identEnd)
   dim fnHint as String
   if IdentMayBeBareBuiltinName(nam) andalso TryGetBuiltinSignatureHint(nam, fnHint) then return TRUE
   if FindFunctionIndex(nam) >= 0 then return TRUE
@@ -4546,18 +4577,19 @@ end function
 private function ParseTimeLiteralStringToMs(byref lit as String, byref outMs as SmInt) as Boolean
   dim n as Integer = len(lit)
   if n <= 0 then return FALSE
+  dim lp as UByte ptr = cast(UByte ptr, StrPtr(lit))
   dim colonPos() as Integer
   redim colonPos(0 to 7)
   dim colonCount as Integer = 0
   dim i as Integer
-  for i = 1 to n
-    if mid(lit, i, 1) = ":" then
+  for i = 0 to n - 1
+    if lp[i] = CHAR_COLON then
       if colonCount > 6 then
         SetTimeLiteralInvalidSegmentError()
         return FALSE
       end if
       colonCount += 1
-      colonPos(colonCount) = i
+      colonPos(colonCount) = i + 1
     end if
   next i
   dim segCount as Integer = colonCount + 1
@@ -4603,17 +4635,19 @@ private function ParseTimeLiteralStringToMs(byref lit as String, byref outMs as 
         fracPart = ""
       end if
     end if
+    dim segLen as Integer = len(segStr)
+    dim sp as UByte ptr = cast(UByte ptr, StrPtr(segStr))
     dim j as Integer
-    for j = 1 to len(segStr)
-      dim ch as Integer = asc(mid(segStr, j, 1))
+    for j = 0 to segLen - 1
+      dim ch as Integer = sp[j]
       if ch < CHAR_DIGIT_0 orelse ch > CHAR_DIGIT_9 then
         SetTimeLiteralInvalidSegmentError()
         return FALSE
       end if
     next j
     dim uv as SmUInt = 0
-    for j = 1 to len(segStr)
-      dim dig as Integer = asc(mid(segStr, j, 1)) - CHAR_DIGIT_0
+    for j = 0 to segLen - 1
+      dim dig as Integer = sp[j] - CHAR_DIGIT_0
       if TryMult10OnceChecked(uv, uv) = FALSE then
         SetTimeLiteralInvalidSegmentError()
         return FALSE
@@ -4644,9 +4678,11 @@ private function ParseTimeLiteralStringToMs(byref lit as String, byref outMs as 
     getSegStart = segEnd + 2
   next si
 
-  if len(fracPart) > 0 then
-    for i = 1 to len(fracPart)
-      dim ch2 as Integer = asc(mid(fracPart, i, 1))
+  dim fracLen as Integer = len(fracPart)
+  if fracLen > 0 then
+    dim fp as UByte ptr = cast(UByte ptr, StrPtr(fracPart))
+    for i = 0 to fracLen - 1
+      dim ch2 as Integer = fp[i]
       if ch2 < CHAR_DIGIT_0 orelse ch2 > CHAR_DIGIT_9 then
         SetTimeLiteralInvalidSegmentError()
         return FALSE
@@ -4912,11 +4948,23 @@ private sub SetRecursiveUserFunctionCallError(byref fnName as String)
   SetParseError(FB_STR_RECURSIVE_USER_FUNCTION_CALL_COLON & fnName)
 end sub
 
+private function BoundEvalDepthMaxEffective() as Integer
+  if smBoundEvalDepthMaxOverride > 0 then return smBoundEvalDepthMaxOverride
+  return BOUND_EVAL_DEPTH_MAX
+end function
+
+'' Cap for osParseDepth: never above OS_PARSE_DEPTH_MAX; still respects a lower soft nest cap.
+private function OsParseDepthMaxEffective() as Integer
+  dim soft as Integer = BoundEvalDepthMaxEffective()
+  if soft < OS_PARSE_DEPTH_MAX then return soft
+  return OS_PARSE_DEPTH_MAX
+end function
+
 '' Prefix stays ``max evaluation depth reached`` for substring tests; limit and optional
 '' callee / ``lambda`` detail follow. Parse-nest paths pass an empty detail and rely on
 '' SetParseError / SetParseErrorAtColumn for the ``at col`` snippet.
 private function FormatMaxEvaluationDepthReached(byref detail as String) as String
-  dim msg as String = FB_STR_MAX_EVALUATION_DEPTH_REACHED & " (" & ltrim(str(BOUND_EVAL_DEPTH_MAX)) & ")"
+  dim msg as String = FB_STR_MAX_EVALUATION_DEPTH_REACHED & " (" & ltrim(str(BoundEvalDepthMaxEffective())) & ")"
   if len(detail) > 0 then msg &= ": " & detail
   return msg
 end function
@@ -5161,7 +5209,7 @@ private function TryParseSliceStepAfterColon(byref hasStep as Boolean, byref ste
     hasStep = FALSE
     return TRUE
   end if
-  stepValue = ParseExpression()
+  stepValue = NestEvalNested()
   if parseError then
     arrayIndexBracketDepth -= 1
     return FALSE
@@ -5201,7 +5249,7 @@ private function TryParseOpenedBracket( _
     hasStart = FALSE
     pStream += 1
   else
-    startValue = ParseExpression()
+    startValue = NestEvalNested()
     if parseError then
       arrayIndexBracketDepth -= 1
       return FALSE
@@ -5233,7 +5281,7 @@ private function TryParseOpenedBracket( _
     pStream += 1
     if TryParseSliceStepAfterColon(hasStep, stepValue) = FALSE then return FALSE
   else
-    stopValue = ParseExpression()
+    stopValue = NestEvalNested()
     if parseError then
       arrayIndexBracketDepth -= 1
       return FALSE
@@ -5282,16 +5330,165 @@ private function TryParseArrayIndex(byref baseValue as EvalValue, byref outValue
   return TryApplyArraySlice(baseValue, hasStart, startValue, hasStop, stopValue, hasStep, stepValue, outValue, TRUE)
 end function
 
-'' Save shadowed parameters, parse bodyText, then restore variables and the parser stream.
-'' Returns the body parseError captured before the stream is restored. Does not publish parseError.
-private function EvaluateBoundBody(paramNames() as string, byval paramBase as Integer, args() as EvalValue, byval argBase as Integer, byval pCount as Integer, byref bodyText as string, byval suppressTailHint as Boolean, byval captureLambdaCol as Boolean, byref outV as EvalValue) as Boolean
-  dim oldExists() as Boolean
-  dim oldValues() as EvalValue
-  if pCount > 0 then
-    redim oldExists(0 to pCount - 1)
-    redim oldValues(0 to pCount - 1)
-  end if
+const NEST_KIND_ROOT as Integer = 0
+const NEST_KIND_UDF as Integer = 1
+const NEST_KIND_LAMBDA as Integer = 2
+const NEST_KIND_EXPR as Integer = 3
+const NEST_KIND_HO_CONT as Integer = 4
+const NEST_HO_SORTBY as Integer = 1
+const NEST_HO_FILTER as Integer = 2
 
+type NestFrame
+  kind as Integer
+  identity as String
+  bodyText as String
+  paramNames(any) as String
+  args(any) as EvalValue
+  pCount as Integer
+  parentWaitOffset as Integer
+  fragLen as Integer
+  pushedUdfName as Boolean
+  suppressTailHint as Boolean
+  captureLambdaCol as Boolean
+  memoOff(any) as Integer
+  memoLen(any) as Integer
+  memoVal(any) as EvalValue
+  memoCount as Integer
+  oldExists(any) as Boolean
+  oldValues(any) as EvalValue
+  paramsBound as Boolean
+  '' sortby/filter continuation (NEST_KIND_HO_CONT)
+  hoOp as Integer
+  hoIndex as Integer
+  hoCount as Integer
+  hoKeptCount as Integer
+  hoIsLambda as Boolean
+  hoFnArg as EvalValue
+  hoVals(any) as ScalarValue
+  hoKeys(any) as EvalValue
+  hoKept(any) as ScalarValue
+  hoExpectsUnary as String
+  hoFinal as EvalValue
+  hoFinished as Boolean
+end type
+
+private function NestDepth() as Integer
+  return nestStack.Depth()
+end function
+
+'' Soft-limit slots: ROOT and HO_CONT are trampoline vehicles (not counted).
+private function NestKindCountsTowardDepth(byval kind as Integer) as Boolean
+  return kind = NEST_KIND_UDF orelse kind = NEST_KIND_LAMBDA orelse kind = NEST_KIND_EXPR
+end function
+
+private function NestDepthCounted() as Integer
+  return nestEvalSlotCount
+end function
+
+private function NestCheckNestSlots(byref detail as String) as Boolean
+  if NestDepthCounted() >= BoundEvalDepthMaxEffective() then
+    SetMaxEvaluationDepthReachedError(detail)
+    return FALSE
+  end if
+  return TRUE
+end function
+
+private function NestCheckEvalDepth(byref detail as String) as Boolean
+  if NestDepthCounted() >= BoundEvalDepthMaxEffective() orelse boundEvalDepth >= BoundEvalDepthMaxEffective() then
+    SetMaxEvaluationDepthReachedError(detail)
+    return FALSE
+  end if
+  return TRUE
+end function
+
+private function NestCanYield() as Boolean
+  return nestActive andalso nestAllowYield andalso NestDepth() > 0 andalso syntaxCheckDepth = 0
+end function
+
+private function NestTakeCallWaitOffset() as Integer
+  if nestPendingCallOffsetValid then
+    dim off as Integer = nestPendingCallOffset
+    nestPendingCallOffsetValid = FALSE
+    return off
+  end if
+  return CInt(pStream - exprStart)
+end function
+
+private function NestMemoFind(byval fr as NestFrame ptr, byval off as Integer, byref outV as EvalValue, byref outLen as Integer) as Boolean
+  dim i as Integer
+  for i = 0 to fr->memoCount - 1
+    if fr->memoOff(i) = off then
+      outV = fr->memoVal(i)
+      outLen = fr->memoLen(i)
+      return TRUE
+    end if
+  next i
+  return FALSE
+end function
+
+private sub NestMemoStore(byval fr as NestFrame ptr, byval off as Integer, byval fragLen as Integer, byref v as EvalValue)
+  dim i as Integer
+  for i = 0 to fr->memoCount - 1
+    if fr->memoOff(i) = off then
+      fr->memoVal(i) = v
+      fr->memoLen(i) = fragLen
+      return
+    end if
+  next i
+  if fr->memoCount = 0 then
+    redim fr->memoOff(0 to 7)
+    redim fr->memoLen(0 to 7)
+    redim fr->memoVal(0 to 7)
+  elseif fr->memoCount > ubound(fr->memoOff) then
+    dim newCap as Integer = ubound(fr->memoOff) * 2 + 1
+    redim preserve fr->memoOff(0 to newCap)
+    redim preserve fr->memoLen(0 to newCap)
+    redim preserve fr->memoVal(0 to newCap)
+  end if
+  fr->memoOff(fr->memoCount) = off
+  fr->memoLen(fr->memoCount) = fragLen
+  fr->memoVal(fr->memoCount) = v
+  fr->memoCount += 1
+end sub
+
+'' TRUE if parent top already has a memo at waitOff (call-site resume).
+private function NestTryResumeMemoAt(byval waitOff as Integer, byref outV as EvalValue) as Boolean
+  if NestDepth() = 0 then return FALSE
+  dim parent as NestFrame ptr = cast(NestFrame ptr, nestStack.Top())
+  dim memoLen as Integer = 0
+  return NestMemoFind(parent, waitOff, outV, memoLen)
+end function
+
+private function NestNewFrame(byval kind as Integer, byref bodyText as String, byval parentWaitOffset as Integer, byval fragLen as Integer) as NestFrame ptr
+  dim fr as NestFrame ptr = new NestFrame
+  fr->kind = kind
+  fr->bodyText = bodyText
+  fr->parentWaitOffset = parentWaitOffset
+  fr->fragLen = fragLen
+  fr->pCount = 0
+  fr->memoCount = 0
+  fr->pushedUdfName = FALSE
+  fr->suppressTailHint = FALSE
+  fr->captureLambdaCol = FALSE
+  fr->paramsBound = FALSE
+  fr->hoOp = 0
+  fr->hoIndex = 0
+  fr->hoCount = 0
+  fr->hoKeptCount = 0
+  fr->hoIsLambda = FALSE
+  fr->hoFinished = FALSE
+  fr->hoExpectsUnary = ""
+  return fr
+end function
+
+declare function NestHoDrive(byval fr as NestFrame ptr) as Boolean
+declare function NestHoAcceptChild(byval fr as NestFrame ptr, byref childResult as EvalValue) as Boolean
+
+'' Shared param shadow bind for Direct and NestFrame paths (no heap frame on Direct).
+private sub BindParamsShadow(paramNames() as string, byval paramBase as Integer, args() as EvalValue, byval argBase as Integer, byval pCount as Integer, oldExists() as Boolean, oldValues() as EvalValue)
+  if pCount <= 0 then exit sub
+  redim oldExists(0 to pCount - 1)
+  redim oldValues(0 to pCount - 1)
   dim i as Integer
   for i = 0 to pCount - 1
     dim pName as String = paramNames(paramBase + i)
@@ -5304,6 +5501,371 @@ private function EvaluateBoundBody(paramNames() as string, byval paramBase as In
     end if
     SetVariable(pName, args(argBase + i))
   next i
+end sub
+
+private sub UnbindParamsShadow(paramNames() as string, byval paramBase as Integer, byval pCount as Integer, oldExists() as Boolean, oldValues() as EvalValue)
+  dim i as Integer
+  for i = 0 to pCount - 1
+    dim pNameRestore as String = paramNames(paramBase + i)
+    if oldExists(i) then
+      SetVariable(pNameRestore, oldValues(i))
+    else
+      dim vx as Integer = FindVariableIndex(pNameRestore)
+      if vx >= 0 then RemoveVariableAtIndex(vx)
+    end if
+  next i
+end sub
+
+private sub NestBindFrameParams(byval fr as NestFrame ptr)
+  if fr->paramsBound then return
+  if fr->pCount <= 0 then
+    fr->paramsBound = TRUE
+    return
+  end if
+  BindParamsShadow(fr->paramNames(), 0, fr->args(), 0, fr->pCount, fr->oldExists(), fr->oldValues())
+  fr->paramsBound = TRUE
+end sub
+
+private sub NestUnbindFrameParams(byval fr as NestFrame ptr)
+  if fr->paramsBound = FALSE then return
+  UnbindParamsShadow(fr->paramNames(), 0, fr->pCount, fr->oldExists(), fr->oldValues())
+  fr->paramsBound = FALSE
+end sub
+
+private sub NestPushCounted(byval fr as NestFrame ptr)
+  nestStack.Push(fr)
+  if NestKindCountsTowardDepth(fr->kind) then nestEvalSlotCount += 1
+end sub
+
+'' Tear down a frame already removed from the stack (unbind, UDF name, depths, free).
+private sub NestDisposeFrame(byval fr as NestFrame ptr)
+  if fr = 0 then exit sub
+  NestUnbindFrameParams(fr)
+  if fr->pushedUdfName andalso udfCallStackSp > 0 then
+    udfCallStackSp -= 1
+    fr->pushedUdfName = FALSE
+  end if
+  if boundEvalDepth > 0 andalso (fr->kind = NEST_KIND_UDF orelse fr->kind = NEST_KIND_LAMBDA) then
+    boundEvalDepth -= 1
+  end if
+  if NestKindCountsTowardDepth(fr->kind) andalso nestEvalSlotCount > 0 then nestEvalSlotCount -= 1
+  delete fr
+end sub
+
+private sub NestClearStack()
+  do while nestStack.Depth() > 0
+    NestDisposeFrame(cast(NestFrame ptr, nestStack.Pop()))
+  loop
+  nestEvalSlotCount = 0
+  nestYield = FALSE
+  nestPendingCallOffsetValid = FALSE
+end sub
+
+'' Pop a finished HO_CONT, memo its result into the parent (or leave as outResult if stack empty).
+private function NestFinishHoAndMemo(byval fr as NestFrame ptr, byref outResult as EvalValue) as Boolean
+  outResult = fr->hoFinal
+  dim hoWait as Integer = fr->parentWaitOffset
+  dim hoLen as Integer = fr->fragLen
+  nestStack.Pop()
+  delete fr
+  if nestStack.Depth() > 0 then
+    NestMemoStore(cast(NestFrame ptr, nestStack.Top()), hoWait, hoLen, outResult)
+    return TRUE
+  end if
+  return FALSE
+end function
+
+private sub NestSignalYield()
+  nestYield = TRUE
+  parseError = TRUE
+end sub
+
+private sub NestFillFrameParams(byval fr as NestFrame ptr, paramNames() as string, byval paramBase as Integer, args() as EvalValue, byval argBase as Integer, byval pCount as Integer)
+  fr->pCount = pCount
+  if pCount <= 0 then exit sub
+  redim fr->paramNames(0 to pCount - 1)
+  redim fr->args(0 to pCount - 1)
+  dim i as Integer
+  for i = 0 to pCount - 1
+    fr->paramNames(i) = paramNames(paramBase + i)
+    fr->args(i) = args(argBase + i)
+  next i
+end sub
+
+'' Push NEST_KIND_UDF (caller validated arity/recursion). Increments boundEvalDepth and yields.
+private function NestPushUdfFrame(byref lowNm as String, byref bodyText as String, paramNames() as string, byval paramBase as Integer, args() as EvalValue, byval argBase as Integer, byval pCount as Integer, byval waitOff as Integer, byref detail as String) as Boolean
+  if NestCheckEvalDepth(detail) = FALSE then return FALSE
+  if udfCallStackSp >= BoundEvalDepthMaxEffective() orelse udfCallStackSp >= UDF_CALL_STACK_MAX then
+    SetParseErrorById(PARSE_ERR_USER_FUNCTION_CALL_STACK_OVERFLOW)
+    return FALSE
+  end if
+  dim fr as NestFrame ptr = NestNewFrame(NEST_KIND_UDF, bodyText, waitOff, 0)
+  fr->identity = lowNm
+  NestFillFrameParams(fr, paramNames(), paramBase, args(), argBase, pCount)
+  udfCallStack(udfCallStackSp) = lowNm
+  udfCallStackSp += 1
+  fr->pushedUdfName = TRUE
+  boundEvalDepth += 1
+  NestPushCounted(fr)
+  NestSignalYield()
+  return TRUE
+end function
+
+'' Push NEST_KIND_LAMBDA with suppress/capture flags. Increments boundEvalDepth and yields.
+private function NestPushLambdaFrame(byref bodyText as String, paramNames() as string, byval paramBase as Integer, args() as EvalValue, byval argBase as Integer, byval pCount as Integer, byval waitOff as Integer, byval suppressTailHint as Boolean, byval captureLambdaCol as Boolean) as Boolean
+  dim lamErr as String = "lambda"
+  if NestCheckEvalDepth(lamErr) = FALSE then return FALSE
+  dim fr as NestFrame ptr = NestNewFrame(NEST_KIND_LAMBDA, bodyText, waitOff, 0)
+  fr->suppressTailHint = suppressTailHint
+  fr->captureLambdaCol = captureLambdaCol
+  NestFillFrameParams(fr, paramNames(), paramBase, args(), argBase, pCount)
+  boundEvalDepth += 1
+  NestPushCounted(fr)
+  NestSignalYield()
+  return TRUE
+end function
+
+private function NestTryPushChild(byval kind as Integer, byref bodyText as String, byval waitOff as Integer, byval fragLen as Integer, byref detail as String) as Boolean
+  if NestCheckNestSlots(detail) = FALSE then return FALSE
+  dim fr as NestFrame ptr = NestNewFrame(kind, bodyText, waitOff, fragLen)
+  NestPushCounted(fr)
+  NestSignalYield()
+  return TRUE
+end function
+
+'' Bracket-scan one expression span at depth 0 until ',', ')', ']', or NUL. Advances pStream; no alloc.
+private sub NestAdvanceExprSpan(byref fragLen as Integer)
+  dim startPtr as ZString ptr = pStream
+  dim depth as Integer = 0
+  do while pStream[0] <> CHAR_NUL
+    dim c as UByte = pStream[0]
+    if c = CHAR_LPAREN orelse c = CHAR_LBRACKET then
+      depth += 1
+    elseif c = CHAR_RPAREN orelse c = CHAR_RBRACKET then
+      if depth = 0 then exit do
+      depth -= 1
+    elseif c = CHAR_COMMA andalso depth = 0 then
+      exit do
+    end if
+    pStream += 1
+  loop
+  fragLen = CInt(pStream - startPtr)
+end sub
+
+private function NestCopyExprSpan(byval startPtr as ZString ptr, byval fragLen as Integer) as String
+  if fragLen <= 0 then return ""
+  return left(*startPtr, fragLen)
+end function
+
+'' Nested ParseExpression cousin: heap-push a fragment frame instead of OS-recursing.
+private function NestEvalNested() as EvalValue
+  dim outV as EvalValue
+  ValueSetSmInt(outV, 0)
+  '' Syntax-check / direct bound-body / non-yield regions keep recursive parse.
+  if NestCanYield() = FALSE then
+    return ParseExpression()
+  end if
+  dim fr as NestFrame ptr = cast(NestFrame ptr, nestStack.Top())
+  dim off as Integer = CInt(pStream - exprStart)
+  dim memoLen as Integer = 0
+  if NestMemoFind(fr, off, outV, memoLen) then
+    pStream = exprStart + off + memoLen
+    return outV
+  end if
+  dim fragLen as Integer = 0
+  dim startPtr as ZString ptr = pStream
+  NestAdvanceExprSpan(fragLen)
+  '' Leaf fragments (no call/group/index nesting) keep the current frame; only
+  '' real nest cousins need a heap frame. Scan bytes via pointer (not mid()).
+  dim needsNest as Boolean = FALSE
+  dim si as Integer
+  for si = 0 to fragLen - 1
+    dim ch as Integer = startPtr[si]
+    if ch = CHAR_LPAREN orelse ch = CHAR_LBRACKET then
+      needsNest = TRUE
+      exit for
+    end if
+  next si
+  if needsNest = FALSE then
+    pStream = startPtr
+    return ParseExpression()
+  end if
+  dim frag as String = NestCopyExprSpan(startPtr, fragLen)
+  dim detail as String = ""
+  if NestTryPushChild(NEST_KIND_EXPR, frag, off, fragLen, detail) = FALSE then
+    return outV
+  end if
+  return outV
+end function
+
+private function NestRunTrampoline(byref outV as EvalValue) as Boolean
+  dim savedStream as ZString ptr = pStream
+  dim savedExprStart as ZString ptr = exprStart
+  dim savedParseError as Boolean = parseError
+  dim savedWasPercentage as Boolean = wasPercentage
+  dim savedBaseCol as Integer = errorBaseCol
+  dim savedRootLoc as Boolean = rootErrorLocationEnabled
+  dim savedSuppress as Boolean = suppressBareFunctionTailHint
+
+  nestActive = TRUE
+  dim evalError as Boolean = FALSE
+  dim result as EvalValue
+  ValueSetSmInt(result, 0)
+
+  do while nestStack.Depth() > 0
+    dim fr as NestFrame ptr = cast(NestFrame ptr, nestStack.Top())
+    nestYield = FALSE
+    parseError = FALSE
+
+    '' sortby/filter continuation: drive next element or finalize; no body parse.
+    if fr->kind = NEST_KIND_HO_CONT then
+      if NestHoDrive(fr) = FALSE then
+        RemapParseErrorToUnaryFuncColumn(fr->hoFnArg)
+        evalError = TRUE
+        NestClearStack()
+        exit do
+      end if
+      if fr->hoFinished then
+        if NestFinishHoAndMemo(fr, result) = FALSE then exit do
+      end if
+      continue do
+    end if
+
+    NestBindFrameParams(fr)
+    pStream = StrPtr(fr->bodyText)
+    exprStart = pStream
+    '' ROOT keeps the caller's errorBaseCol (multi-stmt offset); nested bodies are local.
+    if fr->kind = NEST_KIND_ROOT then
+      errorBaseCol = savedBaseCol
+      rootErrorLocationEnabled = savedRootLoc
+      if savedRootLoc = FALSE then rootErrorLocationEnabled = TRUE
+    else
+      errorBaseCol = 1
+      rootErrorLocationEnabled = FALSE
+    end if
+    wasPercentage = FALSE
+    if fr->suppressTailHint then suppressBareFunctionTailHint = TRUE
+    nestAllowYield = TRUE
+    '' ROOT is the first materialization of user text: keep inline lambda syntax checks.
+    '' Nested UDF/lambda/EXPR bodies reparse stored text already validated once.
+    dim savedInlineSyn as Boolean = inlineLambdaSyntaxCheck
+    if fr->kind <> NEST_KIND_ROOT then inlineLambdaSyntaxCheck = FALSE
+    dim bodyOut as EvalValue = ParseExpression()
+    inlineLambdaSyntaxCheck = savedInlineSyn
+    nestAllowYield = FALSE
+    if fr->suppressTailHint then suppressBareFunctionTailHint = savedSuppress
+
+    if nestYield then
+      '' Keep this frame's param bindings visible to EXPR children; a child UDF/lambda
+      '' shadows via NestBindFrameParams and restores on its own unbind.
+      continue do
+    end if
+
+    SkipSpaces()
+    if parseError = FALSE andalso pStream[0] = CHAR_SEMICOLON then
+      pStream += 1
+      SkipSpaces()
+    end if
+    if parseError = FALSE andalso pStream[0] <> CHAR_NUL then
+      if fr->kind = NEST_KIND_ROOT then
+        if pStream[0] = CHAR_COMMA then
+          SetParseErrorById(PARSE_ERR_UNEXPECTED_COMMA)
+        elseif pStream[0] = CHAR_RPAREN then
+          SetParseErrorById(PARSE_ERR_MISMATCHED_CLOSING_PARENTHESIS)
+        else
+          SetMismatchedBracketBraceOrUnexpectedToken(asc(pStream[0]))
+        end if
+      else
+        SetParseErrorById(PARSE_ERR_UNEXPECTED_INPUT)
+      end if
+    end if
+    dim bodyErr as Boolean = parseError
+    if fr->captureLambdaCol then
+      if bodyErr then
+        unaryLambdaEvalBodyErrorCol = CurrentParseErrorColumn()
+      else
+        unaryLambdaEvalBodyErrorCol = 0
+      end if
+    end if
+
+    dim waitOff as Integer = fr->parentWaitOffset
+    dim fragLen as Integer = fr->fragLen
+    nestStack.Pop()
+    NestDisposeFrame(fr)
+    fr = 0
+
+    if bodyErr then
+      if nestStack.Depth() > 0 then
+        dim errParent as NestFrame ptr = cast(NestFrame ptr, nestStack.Top())
+        if errParent->kind = NEST_KIND_HO_CONT then
+          RemapParseErrorToUnaryFuncColumn(errParent->hoFnArg)
+        end if
+      end if
+      evalError = TRUE
+      NestClearStack()
+      exit do
+    end if
+
+    result = bodyOut
+    if nestStack.Depth() > 0 then
+      dim parent as NestFrame ptr = cast(NestFrame ptr, nestStack.Top())
+      if parent->kind = NEST_KIND_HO_CONT then
+        if NestHoAcceptChild(parent, result) = FALSE then
+          RemapParseErrorToUnaryFuncColumn(parent->hoFnArg)
+          evalError = TRUE
+          NestClearStack()
+          exit do
+        end if
+        if parent->hoFinished then
+          if NestFinishHoAndMemo(parent, result) = FALSE then exit do
+        end if
+      else
+        NestMemoStore(parent, waitOff, fragLen, result)
+      end if
+    else
+      exit do
+    end if
+  loop
+
+  pStream = savedStream
+  exprStart = savedExprStart
+  errorBaseCol = savedBaseCol
+  rootErrorLocationEnabled = savedRootLoc
+  wasPercentage = savedWasPercentage
+  suppressBareFunctionTailHint = savedSuppress
+  nestActive = FALSE
+  nestYield = FALSE
+  if evalError then
+    parseError = TRUE
+  else
+    parseError = savedParseError
+    outV = result
+  end if
+  return evalError
+end function
+
+private function NestPushRootAndRun(byref bodyText as String, paramNames() as string, byval paramBase as Integer, args() as EvalValue, byval argBase as Integer, byval pCount as Integer, byval suppressTailHint as Boolean, byval captureLambdaCol as Boolean, byref outV as EvalValue) as Boolean
+  NestClearStack()
+  dim fr as NestFrame ptr = NestNewFrame(NEST_KIND_ROOT, bodyText, 0, len(bodyText))
+  fr->suppressTailHint = suppressTailHint
+  fr->captureLambdaCol = captureLambdaCol
+  NestFillFrameParams(fr, paramNames(), paramBase, args(), argBase, pCount)
+  NestPushCounted(fr)
+  return NestRunTrampoline(outV)
+end function
+
+private function NestEvalTopLevelBody(byref bodyText as String, byref outV as EvalValue) as Boolean
+  dim emptyParams() as String
+  dim emptyArgs() as EvalValue
+  return NestPushRootAndRun(bodyText, emptyParams(), 0, emptyArgs(), 0, 0, FALSE, FALSE, outV)
+end function
+
+'' Direct bound-body eval (OS-nested). Fallback when yield is disabled (e.g. syntax-check
+'' regions, or nestInBuiltinCallback). Soft depth still applies via boundEvalDepth.
+private function EvaluateBoundBodyDirect(paramNames() as string, byval paramBase as Integer, args() as EvalValue, byval argBase as Integer, byval pCount as Integer, byref bodyText as string, byval suppressTailHint as Boolean, byval captureLambdaCol as Boolean, byref outV as EvalValue) as Boolean
+  dim oldExists() as Boolean
+  dim oldValues() as EvalValue
+  BindParamsShadow(paramNames(), paramBase, args(), argBase, pCount, oldExists(), oldValues())
 
   dim savedStream as ZString ptr = pStream
   dim savedParseError as Boolean = parseError
@@ -5311,14 +5873,19 @@ private function EvaluateBoundBody(paramNames() as string, byval paramBase as In
   dim savedExprStart as ZString ptr = exprStart
   dim savedBaseCol as Integer = errorBaseCol
   dim savedRootLoc as Boolean = rootErrorLocationEnabled
-  dim body as String = bodyText
-  pStream = StrPtr(body)
+  dim savedAllowYield as Boolean = nestAllowYield
+  nestAllowYield = FALSE
+  pStream = StrPtr(bodyText)
   exprStart = pStream
   errorBaseCol = 1
   rootErrorLocationEnabled = FALSE
   parseError = FALSE
   if suppressTailHint then suppressBareFunctionTailHint = TRUE
+  '' Direct bound-body reparse: outer lambda/UDF already syntax-checked nested bodies.
+  dim savedInlineSyn as Boolean = inlineLambdaSyntaxCheck
+  inlineLambdaSyntaxCheck = FALSE
   outV = ParseExpression()
+  inlineLambdaSyntaxCheck = savedInlineSyn
   if suppressTailHint then suppressBareFunctionTailHint = FALSE
   SkipSpaces()
   if pStream[0] <> CHAR_NUL then SetParseErrorById(PARSE_ERR_UNEXPECTED_INPUT)
@@ -5331,6 +5898,7 @@ private function EvaluateBoundBody(paramNames() as string, byval paramBase as In
     end if
   end if
 
+  nestAllowYield = savedAllowYield
   pStream = savedStream
   exprStart = savedExprStart
   errorBaseCol = savedBaseCol
@@ -5338,17 +5906,17 @@ private function EvaluateBoundBody(paramNames() as string, byval paramBase as In
   parseError = savedParseError
   wasPercentage = savedWasPercentage
 
-  for i = 0 to pCount - 1
-    dim pNameRestore as String = paramNames(paramBase + i)
-    if oldExists(i) then
-      SetVariable(pNameRestore, oldValues(i))
-    else
-      dim vx as Integer = FindVariableIndex(pNameRestore)
-      if vx >= 0 then RemoveVariableAtIndex(vx)
-    end if
-  next i
-
+  UnbindParamsShadow(paramNames(), paramBase, pCount, oldExists(), oldValues())
   return evalError
+end function
+
+'' Save shadowed parameters, parse bodyText via the nest trampoline when idle.
+'' Returns the body parseError captured before the stream is restored. Does not publish parseError.
+private function EvaluateBoundBody(paramNames() as string, byval paramBase as Integer, args() as EvalValue, byval argBase as Integer, byval pCount as Integer, byref bodyText as string, byval suppressTailHint as Boolean, byval captureLambdaCol as Boolean, byref outV as EvalValue) as Boolean
+  if nestActive then
+    return EvaluateBoundBodyDirect(paramNames(), paramBase, args(), argBase, pCount, bodyText, suppressTailHint, captureLambdaCol, outV)
+  end if
+  return NestPushRootAndRun(bodyText, paramNames(), paramBase, args(), argBase, pCount, suppressTailHint, captureLambdaCol, outV)
 end function
 
 private function EvaluateUserFunction(byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
@@ -5368,11 +5936,7 @@ private function EvaluateUserFunction(byref fnName as String, args() as EvalValu
     return TRUE
   end if
 
-  '' Same order as C++ evalUserFunctionCall: depth before recursion / call-stack size.
-  if boundEvalDepth >= BOUND_EVAL_DEPTH_MAX then
-    SetMaxEvaluationDepthReachedError(fnName)
-    return TRUE
-  end if
+  if NestCheckEvalDepth(fnName) = FALSE then return TRUE
 
   dim lowNm as String = lcase(fnName)
   dim si as Integer
@@ -5382,19 +5946,26 @@ private function EvaluateUserFunction(byref fnName as String, args() as EvalValu
       return TRUE
     end if
   next si
-  if udfCallStackSp >= UDF_CALL_STACK_MAX then
+  if udfCallStackSp >= BoundEvalDepthMaxEffective() orelse udfCallStackSp >= UDF_CALL_STACK_MAX then
     SetParseErrorById(PARSE_ERR_USER_FUNCTION_CALL_STACK_OVERFLOW)
     return TRUE
   end if
+
+  if NestCanYield() andalso nestInBuiltinCallback = FALSE then
+    dim waitOff as Integer = NestTakeCallWaitOffset()
+    if NestTryResumeMemoAt(waitOff, outV) then return TRUE
+    if NestPushUdfFrame(lowNm, userFunctions(idx).expr, userFunctions(idx).params(), lbound(userFunctions(idx).params), args(), lbound(args), pCount, waitOff, fnName) = FALSE then
+      return TRUE
+    end if
+    return TRUE
+  end if
+
   udfCallStack(udfCallStackSp) = lowNm
   udfCallStackSp += 1
-
   boundEvalDepth += 1
   dim evalError as Boolean = EvaluateBoundBody(userFunctions(idx).params(), 0, args(), 0, pCount, userFunctions(idx).expr, FALSE, FALSE, outV)
   boundEvalDepth -= 1
-
   udfCallStackSp -= 1
-
   if evalError then parseError = TRUE
   return TRUE
 end function
@@ -5414,13 +5985,12 @@ private function EvaluateInlineLambda(fnParams() as string, byref lambdaBodyTxt 
     return TRUE
   end if
 
-  if boundEvalDepth >= BOUND_EVAL_DEPTH_MAX then
-    SetMaxEvaluationDepthReachedError(lamErrName)
-    return TRUE
-  end if
+  if NestCheckEvalDepth(lamErrName) = FALSE then return TRUE
 
+  '' Direct path for nestInBuiltinCallback / non-yield regions. sortby/filter use HO_CONT
+  '' frames and push NEST_KIND_LAMBDA on the heap nest stack instead of calling here.
   boundEvalDepth += 1
-  dim evalError as Boolean = EvaluateBoundBody(fnParams(), lbound(fnParams), args(), lbound(args), pCount, lambdaBodyTxt, TRUE, TRUE, outV)
+  dim evalError as Boolean = EvaluateBoundBodyDirect(fnParams(), lbound(fnParams), args(), lbound(args), pCount, lambdaBodyTxt, TRUE, TRUE, outV)
   boundEvalDepth -= 1
   if evalError then parseError = TRUE
   return TRUE
@@ -9839,7 +10409,7 @@ private function TryParseCallArguments(args() as EvalValue, byref argsCount as I
     return TRUE
   end if
   do
-    dim a as EvalValue = ParseExpression()
+    dim a as EvalValue = NestEvalNested()
     if parseError then return FALSE
     AppendEvalArg(args(), argsCount, argsCap, a)
     SkipSpaces()
@@ -10085,7 +10655,7 @@ private function ParseSyntaxCheckedBody(byref body as String, byref errText as S
 
   '' Cap nested lambda/UDF syntax-checks with the same limit as bound-body eval depth so a
   '' chain of sortby/filter lambdas fails cleanly instead of overflowing the native stack.
-  if savedSyntaxDepth >= BOUND_EVAL_DEPTH_MAX then
+  if savedSyntaxDepth >= BoundEvalDepthMaxEffective() then
     errText = FormatMaxEvaluationDepthReached("")
     bodyCol = 1
     return FALSE
@@ -10151,27 +10721,75 @@ private function SyntaxCheckBodyWithParams(byref body as String, fnParams() as S
   return ok
 end function
 
-'' Tokens, brackets, and call arity only. Index, bitwise, and domain checks stay on the real call.
-private function SyntaxCheckInlineLambdaBody(byref body as string, fnParams() as string) as Boolean
-  dim savedSuppress as Boolean = suppressBareFunctionTailHint
-  dim savedBracket as Integer = arrayIndexBracketDepth
-  dim savedBodyCol as Integer = unaryFuncBodyParseErrorCol
-  dim savedFuncCol as Integer = unaryFuncParseErrorCol
+private sub SyntaxCheckClearDeferredLambdas()
+  syntaxCheckDeferredCount = 0
+  erase syntaxCheckDeferredBodies
+  erase syntaxCheckDeferredParamLists
+  erase syntaxCheckDeferredEnclosing
+end sub
 
-  suppressBareFunctionTailHint = TRUE
-  arrayIndexBracketDepth = 0
+private function SyntaxCheckJoinNameList(names() as String, byval nameCount as Integer) as String
+  dim joined as String = ""
+  dim pi as Integer
+  for pi = 0 to nameCount - 1
+    if pi > 0 then joined &= chr(1)
+    joined &= names(pi)
+  next pi
+  return joined
+end function
 
-  dim errText as String
-  dim bodyCol as Integer
-  dim ok as Boolean = SyntaxCheckBodyWithParams(body, fnParams(), errText, bodyCol, TRUE)
+private sub SyntaxCheckEnqueueDeferredLambda(fnParams() as string, byref body as string)
+  if syntaxCheckDeferredCount = 0 then
+    redim syntaxCheckDeferredBodies(0 to 7)
+    redim syntaxCheckDeferredParamLists(0 to 7)
+    redim syntaxCheckDeferredEnclosing(0 to 7)
+  elseif syntaxCheckDeferredCount > ubound(syntaxCheckDeferredBodies) then
+    dim newCap as Integer = ubound(syntaxCheckDeferredBodies) * 2 + 1
+    redim preserve syntaxCheckDeferredBodies(0 to newCap)
+    redim preserve syntaxCheckDeferredParamLists(0 to newCap)
+    redim preserve syntaxCheckDeferredEnclosing(0 to newCap)
+  end if
+  syntaxCheckDeferredBodies(syntaxCheckDeferredCount) = body
+  dim joined as String = ""
+  if ubound(fnParams) >= lbound(fnParams) then
+    dim pi as Integer
+    for pi = lbound(fnParams) to ubound(fnParams)
+      if pi > lbound(fnParams) then joined &= chr(1)
+      joined &= fnParams(pi)
+    next pi
+  end if
+  syntaxCheckDeferredParamLists(syntaxCheckDeferredCount) = joined
+#ifdef __FB_FUNC_VARS_OVERRIDE_GLOBALS__
+  syntaxCheckDeferredEnclosing(syntaxCheckDeferredCount) = SyntaxCheckJoinNameList(functionVariableNames(), functionVariableCount)
+#else
+  syntaxCheckDeferredEnclosing(syntaxCheckDeferredCount) = ""
+#endif
+  syntaxCheckDeferredCount += 1
+end sub
 
-  suppressBareFunctionTailHint = savedSuppress
-  arrayIndexBracketDepth = savedBracket
-  unaryFuncBodyParseErrorCol = savedBodyCol
-  unaryFuncParseErrorCol = savedFuncCol
+private sub SyntaxCheckSplitDeferredParams(byref joined as String, params() as String)
+  erase params
+  dim jn as Integer = len(joined)
+  if jn = 0 then exit sub
+  dim jp as UByte ptr = cast(UByte ptr, StrPtr(joined))
+  dim n as Integer = 1
+  dim i as Integer
+  for i = 0 to jn - 1
+    if jp[i] = 1 then n += 1
+  next i
+  redim params(0 to n - 1)
+  dim startPos as Integer = 0
+  dim idx as Integer = 0
+  for i = 0 to jn
+    if i = jn orelse jp[i] = 1 then
+      params(idx) = mid(joined, startPos + 1, i - startPos)
+      idx += 1
+      startPos = i + 1
+    end if
+  next i
+end sub
 
-  if ok then return TRUE
-
+private function SyntaxCheckApplyInlineLambdaFailure(byref errText as String, byval bodyCol as Integer, byval savedBodyCol as Integer, byval savedFuncCol as Integer) as Boolean
   dim msg as String = StripErrorLocationSuffix(errText)
   if len(msg) = 0 then msg = FB_STR_FAILED_TO_PARSE_USER_FUNCTION_BODY
   dim col as Integer = UnaryBodyErrorColumn(savedBodyCol, bodyCol, msg)
@@ -10187,11 +10805,82 @@ private function SyntaxCheckInlineLambdaBody(byref body as string, fnParams() as
   return FALSE
 end function
 
+#ifdef __FB_FUNC_VARS_OVERRIDE_GLOBALS__
+private sub SyntaxCheckSetFunctionVariableNames(names() as String)
+  if ubound(names) >= lbound(names) then
+    dim n as Integer = ubound(names) - lbound(names) + 1
+    redim functionVariableNames(0 to n - 1)
+    dim i as Integer
+    for i = 0 to n - 1
+      functionVariableNames(i) = names(lbound(names) + i)
+    next i
+    functionVariableCount = n
+  else
+    erase functionVariableNames
+    functionVariableCount = 0
+  end if
+end sub
+#endif
+
+'' Tokens, brackets, and call arity only. Index, bitwise, and domain checks stay on the real call.
+'' Nested lambdas found while checking are queued and checked iteratively (no OS recursion).
+private function SyntaxCheckInlineLambdaBody(byref body as string, fnParams() as string) as Boolean
+  dim savedSuppress as Boolean = suppressBareFunctionTailHint
+  dim savedBracket as Integer = arrayIndexBracketDepth
+  dim savedBodyCol as Integer = unaryFuncBodyParseErrorCol
+  dim savedFuncCol as Integer = unaryFuncParseErrorCol
+  dim savedDefer as Boolean = syntaxCheckDeferNestedLambdas
+#ifdef __FB_FUNC_VARS_OVERRIDE_GLOBALS__
+  dim savedFunctionVariableCount as Integer
+  dim savedFunctionVariableNames() as String
+  SaveFunctionVariableOverrides(savedFunctionVariableCount, savedFunctionVariableNames())
+#endif
+
+  suppressBareFunctionTailHint = TRUE
+  arrayIndexBracketDepth = 0
+  syntaxCheckDeferNestedLambdas = TRUE
+  SyntaxCheckClearDeferredLambdas()
+
+  dim errText as String
+  dim bodyCol as Integer
+  dim ok as Boolean = SyntaxCheckBodyWithParams(body, fnParams(), errText, bodyCol, TRUE)
+
+  dim qi as Integer = 0
+  do while ok andalso qi < syntaxCheckDeferredCount
+    dim nestedParams() as String
+    SyntaxCheckSplitDeferredParams(syntaxCheckDeferredParamLists(qi), nestedParams())
+#ifdef __FB_FUNC_VARS_OVERRIDE_GLOBALS__
+    dim enclosing() as String
+    SyntaxCheckSplitDeferredParams(syntaxCheckDeferredEnclosing(qi), enclosing())
+    SyntaxCheckSetFunctionVariableNames(enclosing())
+#endif
+    ok = SyntaxCheckBodyWithParams(syntaxCheckDeferredBodies(qi), nestedParams(), errText, bodyCol, TRUE)
+    qi += 1
+  loop
+
+  SyntaxCheckClearDeferredLambdas()
+  syntaxCheckDeferNestedLambdas = savedDefer
+  suppressBareFunctionTailHint = savedSuppress
+  arrayIndexBracketDepth = savedBracket
+  unaryFuncBodyParseErrorCol = savedBodyCol
+  unaryFuncParseErrorCol = savedFuncCol
+#ifdef __FB_FUNC_VARS_OVERRIDE_GLOBALS__
+  RestoreFunctionVariableOverrides(savedFunctionVariableCount, savedFunctionVariableNames())
+#endif
+
+  if ok then return TRUE
+  return SyntaxCheckApplyInlineLambdaFailure(errText, bodyCol, savedBodyCol, savedFuncCol)
+end function
+
 private function TryFinalizeUnaryInlineLambda(fnParams() as string, byref body as string, byref outV as EvalValue, byref expectsUnary as String, byval checkSyntax as Boolean) as Boolean
-  dim nameErr as String
-  if TryValidateParameterNames(fnParams(), nameErr) = FALSE then
-    SetParseError(nameErr)
-    return FALSE
+  '' inlineLambdaSyntaxCheck is FALSE while reparsing a bound body already validated once:
+  '' skip param-name / empty-body / syntax re-checks; still enforce unary arity.
+  if inlineLambdaSyntaxCheck then
+    dim nameErr as String
+    if TryValidateParameterNames(fnParams(), nameErr) = FALSE then
+      SetParseError(nameErr)
+      return FALSE
+    end if
   end if
   dim pcount as Integer = 0
   if ubound(fnParams) >= lbound(fnParams) then pcount = ubound(fnParams) - lbound(fnParams) + 1
@@ -10199,13 +10888,20 @@ private function TryFinalizeUnaryInlineLambda(fnParams() as string, byref body a
     SetParseError(expectsUnary)
     return FALSE
   end if
-  if InlineLambdaBodyIsEffectivelyEmpty(body) then
-    SetFunctionBodyIsEmptyError()
-    return FALSE
+  if inlineLambdaSyntaxCheck then
+    if InlineLambdaBodyIsEffectivelyEmpty(body) then
+      SetFunctionBodyIsEmptyError()
+      return FALSE
+    end if
   end if
   '' An unclosed call ends at NUL. Leave that missing-closer error to the caller.
-  if checkSyntax then
-    if SyntaxCheckInlineLambdaBody(body, fnParams()) = FALSE then return FALSE
+  if checkSyntax andalso inlineLambdaSyntaxCheck then
+    if syntaxCheckDeferNestedLambdas then
+      '' Parent SyntaxCheckInlineLambdaBody drains these iteratively.
+      SyntaxCheckEnqueueDeferredLambda(fnParams(), body)
+    else
+      if SyntaxCheckInlineLambdaBody(body, fnParams()) = FALSE then return FALSE
+    end if
   end if
   ValueSetInlineLambda(outV, fnParams(), body)
   CopyUnaryFuncParseColumnsToEvalValue(outV)
@@ -10398,7 +11094,11 @@ private function InvokeUnaryFunctionOnElement(byref funcName as String, byref el
   args(0).flags = 0
   dim fnId as Integer = TryFindBuiltinFunctionId(lcase(funcName))
   if fnId < 0 then
-    if EvaluateUserFunction(funcName, args(), outV) then return TRUE
+    dim savedCb as Boolean = nestInBuiltinCallback
+    nestInBuiltinCallback = TRUE
+    dim ok as Boolean = EvaluateUserFunction(funcName, args(), outV)
+    nestInBuiltinCallback = savedCb
+    if ok then return TRUE
     SetParseError(FB_STR_UNKNOWN_FUNCTION_COLON & funcName)
     return TRUE
   end if
@@ -10820,6 +11520,8 @@ private function PrepareUnaryCallableScalars(byref fnName as String, byref dataA
 end function
 
 private sub EvalUnaryCallableOnScalar(byref fnArg as EvalValue, byval isLambda as Boolean, byref elem as ScalarValue, byref outV as EvalValue, byref expectsUnary as String)
+  dim savedCb as Boolean = nestInBuiltinCallback
+  nestInBuiltinCallback = TRUE
   if isLambda then
     dim la(0 to 0) as EvalValue
     la(0).kind = VK_SCALAR
@@ -10831,7 +11533,183 @@ private sub EvalUnaryCallableOnScalar(byref fnArg as EvalValue, byval isLambda a
   else
     InvokeUnaryFunctionOnElement(fnArg.funcRefName, elem, outV, expectsUnary)
   end if
+  nestInBuiltinCallback = savedCb
 end sub
+
+private function NestHoValidateStored(byval fr as NestFrame ptr, byref v as EvalValue) as Boolean
+  if fr->hoOp = NEST_HO_SORTBY then
+    if v.kind = VK_FUNCTION_REF orelse v.kind = VK_INLINE_LAMBDA orelse (v.kind <> VK_SCALAR andalso v.kind <> VK_ARRAY) then
+      SetParseError(FB_STR_SORTBY_KEY_MUST_BE_SCALAR_OR_ARRAY)
+      return FALSE
+    end if
+    fr->hoKeys(fr->hoIndex) = v
+  else
+    if v.kind <> VK_SCALAR andalso v.kind <> VK_ARRAY then
+      SetParseError(FB_STR_FILTER_PREDICATE_MUST_BE_SCALAR_OR_ARRAY)
+      return FALSE
+    end if
+    if EvalValueIsTruthy(v) then
+      fr->hoKept(fr->hoKeptCount) = fr->hoVals(fr->hoIndex)
+      fr->hoKeptCount += 1
+    end if
+  end if
+  return TRUE
+end function
+
+private function NestHoFinish(byval fr as NestFrame ptr) as Boolean
+  if fr->hoOp = NEST_HO_SORTBY then
+    dim order(0 to fr->hoCount - 1) as Integer
+    if SortbyStableSortIndicesFromEvalKeys(fr->hoKeys(), order(), fr->hoCount) = FALSE then
+      return FALSE
+    end if
+    dim sorted(0 to fr->hoCount - 1) as ScalarValue
+    dim i as Integer
+    for i = 0 to fr->hoCount - 1
+      sorted(i) = fr->hoVals(order(i))
+    next i
+    ValueSetArrayFromScalarValues(fr->hoFinal, sorted())
+  else
+    if fr->hoKeptCount <= 0 then
+      ValueInitArrayLike(fr->hoFinal, 0, -1)
+    else
+      if fr->hoKeptCount < fr->hoCount then redim preserve fr->hoKept(0 to fr->hoKeptCount - 1)
+      ValueSetArrayFromScalarValues(fr->hoFinal, fr->hoKept())
+    end if
+  end if
+  fr->hoFinished = TRUE
+  return TRUE
+end function
+
+private function NestHoPushLambda(byval fr as NestFrame ptr, byref elem as ScalarValue) as Boolean
+  with fr->hoFnArg
+    if InlineLambdaBodyIsEffectivelyEmpty(.lambdaBody) then
+      SetFunctionBodyIsEmptyError()
+      return FALSE
+    end if
+    dim pCount as Integer = 0
+    if ubound(.lambdaParams) >= lbound(.lambdaParams) then
+      pCount = ubound(.lambdaParams) - lbound(.lambdaParams) + 1
+    end if
+    dim la(0 to 0) as EvalValue
+    la(0).kind = VK_SCALAR
+    la(0).scalarValue = elem
+    la(0).flags = 0
+    return NestPushLambdaFrame(.lambdaBody, .lambdaParams(), lbound(.lambdaParams), la(), 0, pCount, -1, TRUE, TRUE)
+  end with
+end function
+
+private function NestHoPushUdf(byval fr as NestFrame ptr, byref elem as ScalarValue) as Boolean
+  dim fnName as String = fr->hoFnArg.funcRefName
+  dim idx as Integer = FindFunctionIndex(fnName)
+  if idx < 0 then
+    SetParseError(FB_STR_UNKNOWN_FUNCTION_COLON & fnName)
+    return FALSE
+  end if
+  dim pCount as Integer = 0
+  if ubound(userFunctions(idx).params) >= lbound(userFunctions(idx).params) then
+    pCount = ubound(userFunctions(idx).params) - lbound(userFunctions(idx).params) + 1
+  end if
+  if pCount <> 1 then
+    SetExactArgCountError(fnName, pCount, 1)
+    return FALSE
+  end if
+  dim lowNm as String = lcase(fnName)
+  dim si as Integer
+  for si = 0 to udfCallStackSp - 1
+    if udfCallStack(si) = lowNm then
+      SetRecursiveUserFunctionCallError(fnName)
+      return FALSE
+    end if
+  next si
+  dim la(0 to 0) as EvalValue
+  la(0).kind = VK_SCALAR
+  la(0).scalarValue = elem
+  la(0).flags = 0
+  return NestPushUdfFrame(lowNm, userFunctions(idx).expr, userFunctions(idx).params(), lbound(userFunctions(idx).params), la(), 0, 1, -1, fnName)
+end function
+
+private function NestHoStartElement(byval fr as NestFrame ptr) as Boolean
+  dim elem as ScalarValue = fr->hoVals(fr->hoIndex)
+  if fr->hoIsLambda then
+    return NestHoPushLambda(fr, elem)
+  end if
+  dim fnName as String = fr->hoFnArg.funcRefName
+  dim fnId as Integer = TryFindBuiltinFunctionId(lcase(fnName))
+  if fnId < 0 then
+    return NestHoPushUdf(fr, elem)
+  end if
+  dim outV as EvalValue
+  InvokeUnaryFunctionOnElement(fnName, elem, outV, fr->hoExpectsUnary)
+  if parseError then return FALSE
+  if NestHoValidateStored(fr, outV) = FALSE then return FALSE
+  fr->hoIndex += 1
+  return TRUE
+end function
+
+private function NestHoDrive(byval fr as NestFrame ptr) as Boolean
+  do while fr->hoIndex < fr->hoCount
+    if NestHoStartElement(fr) = FALSE then return FALSE
+    if nestYield then return TRUE
+  loop
+  return NestHoFinish(fr)
+end function
+
+private function NestHoAcceptChild(byval fr as NestFrame ptr, byref childResult as EvalValue) as Boolean
+  if NestHoValidateStored(fr, childResult) = FALSE then return FALSE
+  fr->hoIndex += 1
+  return NestHoDrive(fr)
+end function
+
+private sub NestHoAbortFrame(byval fr as NestFrame ptr)
+  do while nestStack.Depth() > 0
+    dim t as NestFrame ptr = cast(NestFrame ptr, nestStack.Pop())
+    dim done as Boolean = (t = fr)
+    NestDisposeFrame(t)
+    if done then exit do
+  loop
+  nestYield = FALSE
+end sub
+
+private function NestHoTryBegin(byval op as Integer, byref fnArg as EvalValue, byval isLambda as Boolean, vals() as ScalarValue, byval c as Integer, byref expectsUnary as String, byref outV as EvalValue) as Boolean
+  '' TRUE = yield/direct path handled (caller returns). FALSE = use OS Direct loop.
+  if NestCanYield() = FALSE then return FALSE
+  dim waitOff as Integer = NestTakeCallWaitOffset()
+  if NestTryResumeMemoAt(waitOff, outV) then return TRUE
+  dim parent as NestFrame ptr = cast(NestFrame ptr, nestStack.Top())
+  dim fr as NestFrame ptr = NestNewFrame(NEST_KIND_HO_CONT, "", waitOff, 0)
+  fr->hoOp = op
+  fr->hoIndex = 0
+  fr->hoCount = c
+  fr->hoKeptCount = 0
+  fr->hoIsLambda = isLambda
+  fr->hoFnArg = fnArg
+  fr->hoExpectsUnary = expectsUnary
+  redim fr->hoVals(0 to c - 1)
+  dim i as Integer
+  for i = 0 to c - 1
+    fr->hoVals(i) = vals(i)
+  next i
+  if op = NEST_HO_SORTBY then
+    redim fr->hoKeys(0 to c - 1)
+  else
+    redim fr->hoKept(0 to c - 1)
+  end if
+  NestPushCounted(fr)
+  if NestHoDrive(fr) = FALSE then
+    RemapParseErrorToUnaryFuncColumn(fr->hoFnArg)
+    NestHoAbortFrame(fr)
+    return TRUE
+  end if
+  if fr->hoFinished then
+    if NestFinishHoAndMemo(fr, outV) = FALSE then
+      '' HO was the only frame above... should not happen under a parent; keep outV.
+    end if
+    nestYield = FALSE
+    return TRUE
+  end if
+  '' Child lambda/UDF pushed; trampoline resumes.
+  return TRUE
+end function
 
 private function TryBuiltinFilter(byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
   if ValidateBuiltinCallArity(FUNC_FILTER, fnName, args()) = FALSE then return TRUE
@@ -10844,6 +11722,9 @@ private function TryBuiltinFilter(byref fnName as String, args() as EvalValue, b
     return TRUE
   end if
   if prep <> 0 then return TRUE
+  if NestHoTryBegin(NEST_HO_FILTER, args(1), predIsLambda, vals(), c, FB_STR_FILTER_EXPECTS_UNARY_FUNCTION, outV) then
+    return TRUE
+  end if
   dim kept(0 to c - 1) as ScalarValue
   dim keptCount as Integer = 0
   dim i as Integer
@@ -10883,6 +11764,9 @@ private function TryBuiltinSortby(byref fnName as String, args() as EvalValue, b
     return TRUE
   end if
   if prep <> 0 then return TRUE
+  if NestHoTryBegin(NEST_HO_SORTBY, args(1), keyIsLambda, vals(), c, FB_STR_SORTBY_EXPECTS_UNARY_FUNCTION, outV) then
+    return TRUE
+  end if
   dim keys(0 to c - 1) as EvalValue
   dim i as Integer
   for i = 0 to c - 1
@@ -12029,7 +12913,7 @@ private function TryDispatchBuiltinCall(byval fnId as Integer, byref fnName as S
   return FALSE
 end function
 
-private function ParseIifArgSpans(spanStart() as ZString ptr, byref spanCount as Integer) as Boolean
+private function ParseIifArgSpans(spanStart() as ZString ptr, byref spanCount as Integer, byval validateFrags as Boolean) as Boolean
   spanCount = 0
   if pStream[0] = CHAR_COMMA then
     SetParseErrorById(PARSE_ERR_UNEXPECTED_COMMA)
@@ -12042,10 +12926,43 @@ private function ParseIifArgSpans(spanStart() as ZString ptr, byref spanCount as
     else
       redim preserve spanStart(0 to spanCount)
     end if
-    spanStart(spanCount) = pStream
+    dim armStart as ZString ptr = pStream
+    spanStart(spanCount) = armStart
     spanCount += 1
-    dim ignored as EvalValue = ParseExpression()
+    '' Bracket-scan positions arms without OS-recursing through nested iif.
+    dim fragLen as Integer = 0
+    NestAdvanceExprSpan(fragLen)
     if parseError then return FALSE
+    if validateFrags then
+      dim armEnd as ZString ptr = pStream
+      dim savedStream as ZString ptr = pStream
+      dim savedExprStart as ZString ptr = exprStart
+      dim savedAllow as Boolean = nestAllowYield
+      dim savedByte as UByte = armEnd[0]
+      nestAllowYield = FALSE
+      armEnd[0] = CHAR_NUL
+      pStream = armStart
+      exprStart = pStream
+      dim ignored as EvalValue = ParseExpression()
+      nestAllowYield = savedAllow
+      if parseError then
+        armEnd[0] = savedByte
+        pStream = savedStream
+        exprStart = savedExprStart
+        return FALSE
+      end if
+      SkipSpaces()
+      if pStream[0] <> CHAR_NUL then
+        SetParseErrorById(PARSE_ERR_UNEXPECTED_INPUT)
+        armEnd[0] = savedByte
+        pStream = savedStream
+        exprStart = savedExprStart
+        return FALSE
+      end if
+      armEnd[0] = savedByte
+      pStream = savedStream
+      exprStart = savedExprStart
+    end if
     SkipSpaces()
     dim hasComma as Boolean
     if TryConsumeCommaArgSeparator(hasComma) = FALSE then return FALSE
@@ -12127,7 +13044,7 @@ private function ParseIifCall() as EvalValue
   if syntaxCheckDepth > 0 then
     dim nested() as ZString ptr
     dim nestedCount as Integer = 0
-    if ParseIifArgSpans(nested(), nestedCount) = FALSE then return outV
+    if ParseIifArgSpans(nested(), nestedCount, TRUE) = FALSE then return outV
     if TryConsumeClosingParenOrSetError() = FALSE then return outV
     if parseError then return outV
     if iifDeferCallArity = 0 andalso nestedCount <> 3 then
@@ -12140,7 +13057,8 @@ private function ParseIifCall() as EvalValue
   dim spanCount as Integer = 0
   syntaxCheckDepth += 1
   iifDeferCallArity = 1
-  dim spansOk as Boolean = ParseIifArgSpans(spanStart(), spanCount)
+  '' Extract-only: validating here would OS-recurse through nested iif arms.
+  dim spansOk as Boolean = ParseIifArgSpans(spanStart(), spanCount, FALSE)
   iifDeferCallArity = 0
   syntaxCheckDepth -= 1
   if spansOk = FALSE then return outV
@@ -12152,7 +13070,7 @@ private function ParseIifCall() as EvalValue
   end if
 
   pStream = spanStart(0)
-  dim cond as EvalValue = ParseExpression()
+  dim cond as EvalValue = NestEvalNested()
   pStream = endPtr
   if parseError then return cond
 
@@ -12166,13 +13084,13 @@ private function ParseIifCall() as EvalValue
 
   syntaxCheckDepth += 1
   pStream = spanStart(otherIdx)
-  ParseExpression()
+  NestEvalNested()
   syntaxCheckDepth -= 1
   pStream = endPtr
   if parseError then return outV
 
   pStream = spanStart(selectedIdx)
-  dim branch as EvalValue = ParseExpression()
+  dim branch as EvalValue = NestEvalNested()
   pStream = endPtr
   return branch
 end function
@@ -12631,6 +13549,10 @@ private function ParseFactor() as EvalValue
     dim nam as String = ConsumeIdentTokenFromStream()
     SkipSpaces()
     if pStream[0] = CHAR_LPAREN then
+      if nestActive andalso exprStart <> 0 then
+        nestPendingCallOffset = CInt(identStart - exprStart)
+        nestPendingCallOffsetValid = TRUE
+      end if
       n = ParseFunctionCall(nam)
       if parseError then return n
     else
@@ -12654,7 +13576,7 @@ private function ParseFactor() as EvalValue
       ValueInitArrayLike(n, 0, -1)
       return FinishFactor(n, FALSE, TRUE)
     end if
-    dim firstVal as EvalValue = ParseExpression()
+    dim firstVal as EvalValue = NestEvalNested()
     if parseError then return n
     SkipSpaces()
     if pStream[0] = CHAR_COMMA then
@@ -12667,7 +13589,7 @@ private function ParseFactor() as EvalValue
       do
         if TryConsumeCommaArgSeparator(hasComma) = FALSE then return n
         if hasComma = FALSE then exit do
-        dim nextVal as EvalValue = ParseExpression()
+        dim nextVal as EvalValue = NestEvalNested()
         if parseError then return n
         if elemCount >= elemCap then
           elemCap *= 2
@@ -13165,8 +14087,18 @@ private function ParseLogicalOr() as EvalValue
 end function
 
 private function ParseExpression() as EvalValue
+  dim outV as EvalValue
+  ValueSetSmInt(outV, 0)
+  '' Soft-cap OS-recursive nests (syntax-check / Direct / NestEvalNested fallback).
+  if osParseDepth >= OsParseDepthMaxEffective() then
+    SetParseError(FB_STR_MAX_EVALUATION_DEPTH_REACHED & " (" & ltrim(str(OsParseDepthMaxEffective())) & ")")
+    return outV
+  end if
+  osParseDepth += 1
   wasPercentage = FALSE
-  return ParseLogicalOr()
+  outV = ParseLogicalOr()
+  osParseDepth -= 1
+  return outV
 end function
 
 private function TryValidateUserFunctionBodyExpression(byref body as String, fnParams() as String, byref errText as String) as Boolean
@@ -13181,6 +14113,19 @@ private sub ResetTopLevelEvaluationState(byref exprInput as String)
   udfCallStackSp = 0
   boundEvalDepth = smBoundEvalDepthSeed
   smBoundEvalDepthSeed = 0
+  NestClearStack()
+  nestActive = FALSE
+  nestYield = FALSE
+  nestAllowYield = FALSE
+  nestInBuiltinCallback = FALSE
+  nestPendingCallOffsetValid = FALSE
+  nestEvalSlotCount = 0
+  osParseDepth = 0
+  syntaxCheckDeferNestedLambdas = FALSE
+  SyntaxCheckClearDeferredLambdas()
+  unaryLambdaEvalBodyErrorCol = 0
+  unaryFuncParseErrorCol = 0
+  unaryFuncBodyParseErrorCol = 0
   errorBaseCol = 1
   rootInputExpr = exprInput
   rootErrorLocationEnabled = FALSE
@@ -13840,13 +14785,17 @@ private function TryEvaluateStatementCore(byref exprInput as String, byref resul
   dim savedSuppressTailHint as Boolean = suppressBareFunctionTailHint
   suppressBareFunctionTailHint = suppressTailHint
   dim i as Integer, hasNonSpace as Boolean = FALSE
-  for i = 1 to Len(exprInput)
-    dim c as Integer = Asc(Mid(exprInput, i, 1))
-    if not (c = CHAR_SPACE orelse c = CHAR_TAB orelse c = CHAR_LF orelse c = CHAR_CR) then
-      hasNonSpace = TRUE
-      exit for
-    end if
-  next i
+  dim en as Integer = Len(exprInput)
+  if en > 0 then
+    dim ep as UByte ptr = cast(UByte ptr, StrPtr(exprInput))
+    for i = 0 to en - 1
+      dim c as Integer = ep[i]
+      if not (c = CHAR_SPACE orelse c = CHAR_TAB orelse c = CHAR_LF orelse c = CHAR_CR) then
+        hasNonSpace = TRUE
+        exit for
+      end if
+    next i
+  end if
   if hasNonSpace = FALSE then
     suppressBareFunctionTailHint = savedSuppressTailHint
     return FALSE
@@ -13959,28 +14908,15 @@ private function TryEvaluateStatementCore(byref exprInput as String, byref resul
   exprStart = pStream
   parseError = FALSE
   dim outV as EvalValue
-  outV = ParseExpression()
-  if parseError then
+  dim bodyOff as Integer = CInt(pStream - StrPtr(exprInput))
+  dim bodyText as String = Mid(exprInput, bodyOff + 1)
+  dim nestErr as Boolean = NestEvalTopLevelBody(bodyText, outV)
+  if nestErr orelse parseError then
     suppressBareFunctionTailHint = savedSuppressTailHint
     return FALSE
   end if
-  SkipSpaces()
-  if pStream[0] = CHAR_SEMICOLON then
-    pStream += 1
-    SkipSpaces()
-  end if
-
+  '' NestEvalTopLevelBody evaluates the full remaining body; no trailing-stream walk needed.
   ApplyUnknownNameErrors()
-
-  if pStream[0] <> CHAR_NUL andalso parseError = FALSE then
-    if pStream[0] = CHAR_COMMA then
-      SetParseErrorById(PARSE_ERR_UNEXPECTED_COMMA)
-    elseif pStream[0] = CHAR_RPAREN then
-      SetParseErrorById(PARSE_ERR_MISMATCHED_CLOSING_PARENTHESIS)
-    else
-      SetMismatchedBracketBraceOrUnexpectedToken(asc(pStream[0]))
-    end if
-  end if
   if parseError = TRUE then
     suppressBareFunctionTailHint = savedSuppressTailHint
     return FALSE

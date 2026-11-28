@@ -1,6 +1,22 @@
 # Smoke / Parity Tests (Authoring Expectations)
 
-Load when **adding or reviewing** test expectations, or when any test fails ("Handling a test mismatch"). Not needed when gates only run and pass (build-gates skill). For complex-domain cases, also read complex-support.
+Load when **adding or reviewing** test expectations (including stress), or when any test fails ("Handling a test mismatch"). Not needed when gates only run and pass (build-gates skill). For complex-domain cases, also read complex-support.
+
+## Stress suite (not smoke / not regular C++ tests)
+
+Elevated soft-cap / nest-depth **stress** cases are a separate combined suite. They are **never** added to smoke or to the regular C++ harness.
+
+| Side | Source (combined suite) | Runner | Executable |
+|---|---|---|---|
+| Basic | `tests/StressTest_MathParser.bas` | `RunStressTests.bat` (repo root) | `StressTest_MathParser.exe` |
+| C++ | `cpp/tests/StressTests_MathParser.cpp` | `cpp/RunStressTests_vc2022_x64.bat` | `StressTests_MathParser.exe` |
+
+- **Every new stress case** goes into those two sources (mirrored), not into `tests/SmokeTest_MathParser.bas` or `cpp/tests/Tests_MathParser.cpp`.
+- Those two files are the **only** homes for stress coverage; they form one Basic↔C++ stress suite (parity skill).
+- Production soft-cap **boundary** cases (e.g. 127 / 128 / 129 nest depth) stay in smoke / `Tests_MathParser.cpp`. Stress is for elevated override depths and long-running nest pressure.
+- Basic can push deeper expression nests than C++ (heap trampoline vs recursive AST / native stack). Keep the same scenarios on both sides; expression depths may differ when C++ would overflow the native stack — document the chosen depths in the stress sources.
+- Soft-cap override for stress: Basic `smBoundEvalDepthMaxOverride`; C++ `MathParser::setMaxEvalDepthOverride`. Set the override **above** the expression depth so the soft cap does not fire before the stress depth is reached.
+- Stress gates are separate from smoke / C++ run (build-gates "Gate: Stress").
 
 ## Coverage in `tests/SmokeTest_MathParser.bas`
 
@@ -10,7 +26,7 @@ Load when **adding or reviewing** test expectations, or when any test fails ("Ha
 - Regression cases for fixed defects (fix-behavior flow).
 - When touching compare / sort / unique / clamp / min-max ordering: include regressions that keep distinct exact integers above `2^53` distinct, and time-vs-NaN unordered / NaN-first cases (numeric-behavior "Shared scalar comparison"). Prefer exact-string or `hex`/`uhex` near `2^53` so tolerant float compare cannot hide a demotion.
 - Match existing naming and assertion style. Mirror equivalent cases into `cpp/tests/Tests_MathParser.cpp` (parity skill).
-- **Comments ASCII only:** comments in Basic and C++ tests (including generated `.bas` / `.cpp.inc` tables) must be ASCII only — no en/em dashes, smart quotes, arrows, or other Unicode. If newly written or generated test comments contain Unicode, replace each character with an ASCII equivalent before finishing.
+- **ASCII rule (comments):** test comments (including generated `.bas` / `.cpp.inc` tables) must use only bytes `\x00-\x7F` — coding-standards "ASCII rule". Replace any non-ASCII character with an ASCII equivalent before finishing.
 - The Basic main `tests(1 to N)` table and C++ `expectEval` **skip** a case whose signature duplicates an earlier one. Bump `N` when appending, and check each run's "Detected duplicate cases" count so a new case is not silently skipped.
 - C++ parity rows construct a fresh `MathParser` per case; multi-step state checks (assign, then read) need a dedicated test.
 - Feature flags: time values and lambdas are **on** by default, so ordinary duration and lambda cases belong in the main tables; their option suites (`RunTimeValuesSupportOptionTests`, `RunLambdaFunctionsSupportOptionTests` and the C++ equivalents) are for behavior that depends on the flag. Only complex support is off by default; complex cases follow complex-support isolation. In C++, any case that needs a feature also sits inside that feature's `#if SMARTMATH_*` guard (complex-support flow).
@@ -18,7 +34,7 @@ Load when **adding or reviewing** test expectations, or when any test fails ("Ha
 
 ## External reference for expected values (Required)
 
-Applies to every expectation: `tests/SmokeTest_MathParser.bas`, `cpp/tests/Tests_MathParser.cpp`, generated tables, coverage-audit batches.
+Applies to every expectation: `tests/SmokeTest_MathParser.bas`, `cpp/tests/Tests_MathParser.cpp`, `tests/StressTest_MathParser.bas`, `cpp/tests/StressTests_MathParser.cpp`, generated tables, coverage-audit batches.
 
 - **Never** seed `expected` from current parser output (`Parser_TryEvaluateEx`, `parseAndEvaluate`, `calc.exe`, probes) — that locks bugs in.
 - Derive expectations from:
@@ -71,7 +87,7 @@ Prefer substrings from `USAGE_AND_SYNTAX.md` or documented error policy; do not 
 
 ## Handling a test mismatch (Required)
 
-Applies to every failing expectation in smoke, regression (formatter/copy), band/generated, and C++ tests.
+Applies to every failing expectation in smoke, stress, regression (formatter/copy), band/generated, and C++ tests.
 
 1. **Re-derive the expected value independently** in Python (or the reference order above), from the expression, not from either parser's output. Show the computation in the progress note. Formatter and copy regression tests check formatting and copy normalization, which Python does not model: their reference is the formatter/copy rules and `USAGE_AND_SYNTAX.md`, and they always compare exact strings, so step 3 does not apply to them.
 2. **The expected value was wrong:** correct it in every copy (Basic, C++, generated `.bas` / `.cpp.inc`) and list it in the report as old → new with the Python evidence.

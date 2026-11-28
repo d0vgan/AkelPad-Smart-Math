@@ -78,9 +78,13 @@ Rules:
 - Keep Basic/C++ boundaries and errors aligned; lock display kind (`RSK_SMINT` vs floating) with tests where affected.
 - **Signed `*` SmUInt promote:** when checked SmInt mul fails, try the sign-magnitude product into SmUInt (covers `INT_MIN*(-1)`, neg×neg → `2^63`, and both-nonneg above `INT_MAX`). Negative products promote only when they still fit SmInt (incl. `INT_MIN`). Keep `/`'s `INT_MIN/-1` path; `0-(-INT_MIN)` / `INT_MAX-(-1)` promote via checked add of magnitudes into SmUInt like unary `-INT_MIN`.
 
-## Comments (ASCII only)
+## ASCII rule (comments in source / headers)
 
-Comments in parser source (`MathParser.bas`, included Basic modules, `cpp/MathParser*.hpp` / `.cpp`, and related implementation files) must be ASCII only. Do not put Unicode in comments (no en/em dashes, smart quotes, arrows, math symbols such as `×` / `≤` / `√`, non-Latin letters). If newly written or edited comments contain Unicode, replace each character with an ASCII equivalent (`-`, `->`, `"`, `*`, `<=`, `sqrt`, plain Latin transliteration, etc.) before finishing the edit.
+Every character in a comment in source or header files must be in the byte range `\x00-\x7F` (7-bit ASCII). Applies to Basic and C++ implementation and tests: `MathParser.bas`, included `Inc/*.bi` and other Basic modules, `cpp/MathParser*.hpp` / `.cpp` and related headers/sources, `tests/*.bas`, `cpp/tests/*.cpp`, generated `.bas` / `.cpp.inc` tables, and any other project `.bas` / `.bi` / `.cpp` / `.hpp` / `.h` whose comments you add or change.
+
+- No bytes above `\x7F` in comments: no en/em dashes, smart quotes, arrows, math symbols, non-Latin letters, or other non-ASCII.
+- If a new or edited comment contains a non-ASCII character, replace it with an ASCII equivalent (`-`, `->`, `"`, `*`, `<=`, `sqrt`, plain Latin transliteration, etc.) before finishing the edit.
+- End-user docs ASCII rule for `USAGE_AND_SYNTAX.md`: usage-docs flow.
 
 ## String constants naming
 

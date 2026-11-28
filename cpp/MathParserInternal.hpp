@@ -870,6 +870,18 @@ namespace smartmath_internal {
     int evalDepth = 0;
     /** Nested ``parseExpression`` depth; capped so deep nests fail before native stack overflow. */
     int parseDepth = 0;
+    /**
+     * When true, nested inline-lambda syntax checks enqueue into ``deferredLambdaSyntaxQueue``
+     * instead of OS-recursing (Basic ``syntaxCheckDeferNestedLambdas`` parity).
+     */
+    bool deferNestedLambdaSyntaxCheck = false;
+    struct DeferredLambdaSyntaxCheck {
+      std::vector<std::string> params;
+      std::string body;
+      std::vector<std::string> enclosingBoundNames;
+    };
+    /** Non-owning; set only while a parent lambda syntax-check is draining nested bodies. */
+    std::vector<DeferredLambdaSyntaxCheck>* deferredLambdaSyntaxQueue = nullptr;
     /** Nesting depth of ``[...]`` while parsing; suppresses colon-time literals so ``a[1:30]`` is a slice. */
     int arrayIndexBracketDepth = 0;
     /** Collected like FreeBASIC (non-fatal until end of eval). */

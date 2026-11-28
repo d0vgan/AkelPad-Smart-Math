@@ -111,6 +111,9 @@ public:
   bool getSupportTimeValues() const;
   void setSupportLambdaFunctions(bool enabled);
   bool getSupportLambdaFunctions() const;
+  /** Test-only: when > 0, replaces the nest soft limit for subsequent evaluates; 0 restores default. */
+  void setMaxEvalDepthOverride(int depth);
+  int getMaxEvalDepthOverride() const;
 
   void addConst(const std::string& constName, smartmath::SmInt intValue);
   void addConst(const std::string& constName, smartmath::SmFloat dblValue);
@@ -222,6 +225,12 @@ private:
       std::string&& body,
       const char* expectsUnaryFunction,
       bool syntaxCheckBody);
+  bool drainDeferredLambdaSyntaxChecks(
+      EvalContext& ctx,
+      const std::string& firstBody,
+      const std::vector<std::string>& firstBoundNames,
+      int savedBodyCol,
+      int savedFuncCol);
   EvalValue evalInlineLambdaCall(
       EvalContext& ctx,
       const std::vector<std::string>& paramNames,

@@ -3341,7 +3341,9 @@ private sub RunLambdaFunctionsSupportOptionTests()
   print ""
 end sub
 
-'' Bound-body nesting limit (64), mirrored from C++ kMaxEvalDepth.
+'' Nest soft limit (128), mirrored from C++ kMaxEvalDepth. Heap nest stack + trampoline.
+'' Elevated soft-cap stress lives in tests/StressTest_MathParser.bas (RunStressTests.bat).
+
 private function BuildUdfChainExpr(byval depth as Integer, byval callInnermost as Boolean) as String
   dim expr as String = ""
   dim i as Integer
@@ -3371,17 +3373,63 @@ private function BuildNestedSortbyLambdaExpr(byval depth as Integer) as String
   return expr
 end function
 
+private function BuildNestedAbsExpr(byval depth as Integer) as String
+  dim expr as String = "1"
+  dim i as Integer
+  for i = 1 to depth
+    expr = "abs(" & expr & ")"
+  next i
+  return expr
+end function
+
+'' Nested abs around an identifier (UDF-body syntax-check / OS-parse depth cases).
+private function BuildNestedAbsOnIdent(byval depth as Integer, byref ident as String) as String
+  dim expr as String = ident
+  dim i as Integer
+  for i = 1 to depth
+    expr = "abs(" & expr & ")"
+  next i
+  return expr
+end function
+
+private function BuildNestedParenExpr(byval depth as Integer) as String
+  dim expr as String = "1"
+  dim i as Integer
+  for i = 1 to depth
+    expr = "(" & expr & ")"
+  next i
+  return expr
+end function
+
+private function BuildNestedIifExpr(byval depth as Integer) as String
+  dim expr as String = "1"
+  dim i as Integer
+  for i = 1 to depth
+    expr = "iif(1," & expr & ",0)"
+  next i
+  return expr
+end function
+
+private function BuildNestedIndexExpr(byval depth as Integer) as String
+  '' a[0][0]... needs an array of arrays; use nested index into a flat array via a[a[...]].
+  dim expr as String = "0"
+  dim i as Integer
+  for i = 1 to depth
+    expr = "a[" & expr & "]"
+  next i
+  return "a=(0,1); " & expr
+end function
+
 private sub RunMaxEvaluationDepthTests()
-  print "=== Max evaluation depth (bound body) ==="
+  print "=== Max evaluation depth (nest stack) ==="
   dim subPass as Integer = 0
   dim subFail as Integer = 0
   dim r as SmFloat
   dim rt as String
   dim ia as Boolean
-  '' Limit is 64 (shared with C++). Real 64-frame nests are safe on Basic; 65 must error.
-  const OK_DEPTH as Integer = 40
-  const LIMIT_DEPTH as Integer = 64
-  const OVER_DEPTH as Integer = 65
+  const OK_DEPTH as Integer = 127
+  const LIMIT_DEPTH as Integer = 128
+  const OVER_DEPTH as Integer = 129
 
   dim okChain as String = BuildUdfChainExpr(OK_DEPTH, TRUE)
   if Parser_TryEvaluateEx(okChain, r, rt, ia) = FALSE orelse rt <> "1" then
@@ -3409,11 +3457,11 @@ private sub RunMaxEvaluationDepthTests()
     subFail += 1
   else
     dim errOver as String = lcase(Parser_GetLastError())
-    if instr(errOver, "max evaluation depth reached (64): f65") > 0 then
+    if instr(errOver, "max evaluation depth reached (128): f129") > 0 then
       print "[max-depth] PASS: " & str(OVER_DEPTH) & " UDF chain -> " & Parser_GetLastError()
       subPass += 1
     else
-      print "[max-depth] FAIL: " & str(OVER_DEPTH) & " UDF chain expected max evaluation depth reached (64): f65, got """ & Parser_GetLastError() & """"
+      print "[max-depth] FAIL: " & str(OVER_DEPTH) & " UDF chain expected max evaluation depth reached (128): f129, got """ & Parser_GetLastError() & """"
       subFail += 1
     end if
   end if
@@ -3433,6 +3481,137 @@ private sub RunMaxEvaluationDepthTests()
   end if
   Parser_ClearVariables()
 
+  dim limitLam as String = BuildNestedSortbyLambdaExpr(LIMIT_DEPTH)
+  dim limitLamPass as Boolean = FALSE
+  if Parser_TryEvaluateEx(limitLam, r, rt, ia) then
+    if rt = "(1)" orelse rt = "1" then limitLamPass = TRUE
+  end if
+  if limitLamPass = FALSE then
+    print "[max-depth] FAIL: " & str(LIMIT_DEPTH) & " nested sortby lambdas expected (1), got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: " & str(LIMIT_DEPTH) & " nested sortby lambdas succeed"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  dim overLam as String = BuildNestedSortbyLambdaExpr(OVER_DEPTH)
+  if Parser_TryEvaluateEx(overLam, r, rt, ia) then
+    print "[max-depth] FAIL: " & str(OVER_DEPTH) & " nested sortby lambdas expected max evaluation depth, got """ & rt & """"
+    subFail += 1
+  else
+    dim errOverLam as String = lcase(Parser_GetLastError())
+    if instr(errOverLam, "max evaluation depth reached (128): lambda") > 0 then
+      print "[max-depth] PASS: " & str(OVER_DEPTH) & " nested sortby lambdas -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: " & str(OVER_DEPTH) & " nested sortby lambdas expected max evaluation depth reached (128): lambda, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+  Parser_ClearVariables()
+
+  dim okAbs as String = BuildNestedAbsExpr(OK_DEPTH)
+  if Parser_TryEvaluateEx(okAbs, r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[max-depth] FAIL: " & str(OK_DEPTH) & " nested abs expected 1, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: " & str(OK_DEPTH) & " nested abs succeeds"
+    subPass += 1
+  end if
+
+  '' Call/paren nests use N-1 heap frames for N wrappers (innermost leaf is inline).
+  const EXPR_OVER_DEPTH as Integer = 130
+
+  dim overAbs as String = BuildNestedAbsExpr(EXPR_OVER_DEPTH)
+  if Parser_TryEvaluateEx(overAbs, r, rt, ia) then
+    print "[max-depth] FAIL: " & str(EXPR_OVER_DEPTH) & " nested abs expected max depth, got """ & rt & """"
+    subFail += 1
+  else
+    dim errAbs as String = lcase(Parser_GetLastError())
+    if instr(errAbs, "max evaluation depth reached (128)") > 0 then
+      print "[max-depth] PASS: " & str(EXPR_OVER_DEPTH) & " nested abs -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: " & str(EXPR_OVER_DEPTH) & " nested abs expected max depth, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+
+  dim okParen as String = BuildNestedParenExpr(OK_DEPTH)
+  if Parser_TryEvaluateEx(okParen, r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[max-depth] FAIL: " & str(OK_DEPTH) & " nested parens expected 1, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: " & str(OK_DEPTH) & " nested parens succeed"
+    subPass += 1
+  end if
+
+  dim overParen as String = BuildNestedParenExpr(EXPR_OVER_DEPTH)
+  if Parser_TryEvaluateEx(overParen, r, rt, ia) then
+    print "[max-depth] FAIL: " & str(EXPR_OVER_DEPTH) & " nested parens expected max depth, got """ & rt & """"
+    subFail += 1
+  else
+    dim errParen as String = lcase(Parser_GetLastError())
+    if instr(errParen, "max evaluation depth reached (128)") > 0 then
+      print "[max-depth] PASS: " & str(EXPR_OVER_DEPTH) & " nested parens -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: " & str(EXPR_OVER_DEPTH) & " nested parens expected max depth, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+
+  dim okIif as String = BuildNestedIifExpr(OK_DEPTH)
+  if Parser_TryEvaluateEx(okIif, r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[max-depth] FAIL: " & str(OK_DEPTH) & " nested iif expected 1, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: " & str(OK_DEPTH) & " nested iif succeeds"
+    subPass += 1
+  end if
+
+  dim overIif as String = BuildNestedIifExpr(EXPR_OVER_DEPTH)
+  if Parser_TryEvaluateEx(overIif, r, rt, ia) then
+    print "[max-depth] FAIL: " & str(EXPR_OVER_DEPTH) & " nested iif expected max depth, got """ & rt & """"
+    subFail += 1
+  else
+    dim errIif as String = lcase(Parser_GetLastError())
+    if instr(errIif, "max evaluation depth reached (128)") > 0 then
+      print "[max-depth] PASS: " & str(EXPR_OVER_DEPTH) & " nested iif -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: " & str(EXPR_OVER_DEPTH) & " nested iif expected max depth, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+
+  dim okIdx as String = BuildNestedIndexExpr(OK_DEPTH)
+  if Parser_TryEvaluateEx(okIdx, r, rt, ia) = FALSE orelse rt <> "0" then
+    print "[max-depth] FAIL: " & str(OK_DEPTH) & " nested index expected 0, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: " & str(OK_DEPTH) & " nested index succeeds"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  dim overIdx as String = BuildNestedIndexExpr(EXPR_OVER_DEPTH)
+  if Parser_TryEvaluateEx(overIdx, r, rt, ia) then
+    print "[max-depth] FAIL: " & str(EXPR_OVER_DEPTH) & " nested index expected max depth, got """ & rt & """"
+    subFail += 1
+  else
+    dim errIdx as String = lcase(Parser_GetLastError())
+    if instr(errIdx, "max evaluation depth reached (128)") > 0 then
+      print "[max-depth] PASS: " & str(EXPR_OVER_DEPTH) & " nested index -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: " & str(EXPR_OVER_DEPTH) & " nested index expected max depth, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+  Parser_ClearVariables()
+
   '' Seed depth to the limit without OVER_DEPTH recursive frames (extra safety on thin stacks).
   smBoundEvalDepthSeed = LIMIT_DEPTH
   if Parser_TryEvaluateEx("f(x)=x; f(1)", r, rt, ia) then
@@ -3440,11 +3619,11 @@ private sub RunMaxEvaluationDepthTests()
     subFail += 1
   else
     dim errSeed as String = lcase(Parser_GetLastError())
-    if instr(errSeed, "max evaluation depth reached (64): f") > 0 then
+    if instr(errSeed, "max evaluation depth reached (128): f") > 0 then
       print "[max-depth] PASS: seeded depth " & str(LIMIT_DEPTH) & " UDF call -> " & Parser_GetLastError()
       subPass += 1
     else
-      print "[max-depth] FAIL: seeded depth " & str(LIMIT_DEPTH) & " UDF call expected max evaluation depth reached (64): f, got """ & Parser_GetLastError() & """"
+      print "[max-depth] FAIL: seeded depth " & str(LIMIT_DEPTH) & " UDF call expected max evaluation depth reached (128): f, got """ & Parser_GetLastError() & """"
       subFail += 1
     end if
   end if
@@ -3457,11 +3636,11 @@ private sub RunMaxEvaluationDepthTests()
     subFail += 1
   else
     dim errLam as String = lcase(Parser_GetLastError())
-    if instr(errLam, "max evaluation depth reached (64): lambda") > 0 then
+    if instr(errLam, "max evaluation depth reached (128): lambda") > 0 then
       print "[max-depth] PASS: seeded depth " & str(LIMIT_DEPTH) & " sortby lambda -> " & Parser_GetLastError()
       subPass += 1
     else
-      print "[max-depth] FAIL: seeded depth " & str(LIMIT_DEPTH) & " sortby lambda expected max evaluation depth reached (64): lambda, got """ & Parser_GetLastError() & """"
+      print "[max-depth] FAIL: seeded depth " & str(LIMIT_DEPTH) & " sortby lambda expected max evaluation depth reached (128): lambda, got """ & Parser_GetLastError() & """"
       subFail += 1
     end if
   end if
@@ -3485,10 +3664,10 @@ private sub RunMaxEvaluationDepthTests()
   '' Long cycle past the soft limit must error (not crash), typically via max depth.
   dim longCycle as String = ""
   dim ci as Integer
-  for ci = 0 to 77
-    longCycle &= "f" & right("0" & str(ci), 2) & "(x)=f" & right("0" & str(ci + 1), 2) & "(x); "
+  for ci = 0 to 140
+    longCycle &= "f" & right("00" & str(ci), 3) & "(x)=f" & right("00" & str(ci + 1), 3) & "(x); "
   next ci
-  longCycle &= "f78(x)=f19(x); f19(x)=f20(x); f00(1)"
+  longCycle &= "f141(x)=f020(x); f020(x)=f021(x); f000(1)"
   if Parser_TryEvaluateEx(longCycle, r, rt, ia) then
     print "[max-depth] FAIL: long UDF cycle expected error, got """ & rt & """"
     subFail += 1
@@ -3499,6 +3678,35 @@ private sub RunMaxEvaluationDepthTests()
       subPass += 1
     else
       print "[max-depth] FAIL: long UDF cycle expected max-depth or recursive, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+  Parser_ClearVariables()
+
+  '' UDF-body syntax-check uses OS-recursive ParseExpression (yield off). Cap is OS_PARSE_DEPTH_MAX (64).
+  const OS_PARSE_OK as Integer = 63
+  const OS_PARSE_OVER as Integer = 64
+  dim okBody as String = "f(x)=" & BuildNestedAbsOnIdent(OS_PARSE_OK, "x") & "; f(1)"
+  if Parser_TryEvaluateEx(okBody, r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[max-depth] FAIL: UDF body " & str(OS_PARSE_OK) & " nested abs expected 1, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: UDF body " & str(OS_PARSE_OK) & " nested abs succeeds (OS parse depth)"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  dim overBody as String = "f(x)=" & BuildNestedAbsOnIdent(OS_PARSE_OVER, "x") & "; f(1)"
+  if Parser_TryEvaluateEx(overBody, r, rt, ia) then
+    print "[max-depth] FAIL: UDF body " & str(OS_PARSE_OVER) & " nested abs expected max evaluation depth, got """ & rt & """"
+    subFail += 1
+  else
+    dim errBody as String = lcase(Parser_GetLastError())
+    if instr(errBody, "max evaluation depth reached (64)") > 0 then
+      print "[max-depth] PASS: UDF body " & str(OS_PARSE_OVER) & " nested abs -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: UDF body " & str(OS_PARSE_OVER) & " nested abs expected max evaluation depth reached (64), got """ & Parser_GetLastError() & """"
       subFail += 1
     end if
   end if

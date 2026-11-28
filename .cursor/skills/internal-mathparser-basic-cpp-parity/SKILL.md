@@ -17,7 +17,7 @@ All C++ artifacts (sources, test batches, tools) stay under `cpp/`.
 
 - Port in **both** directions when either parser changes: fixes, refactors, cleanup, hardening, and behavior-preserving rewrites that can still affect edges.
 - A user-function change and a lambda change are one change (user-functions-and-lambdas flow). Mirror both surfaces into the other language.
-- Mirror test expectations and cases in each language's own harness.
+- Mirror test expectations and cases in each language's own harness. Stress cases mirror between `tests/StressTest_MathParser.bas` and `cpp/tests/StressTests_MathParser.cpp` only (smoke-tests "Stress suite"); do not place them in smoke / `Tests_MathParser`.
 - Preserve intent, not only syntax.
 - Implement equivalent logic in the other language; do not call or depend on the other language's runtime, binaries, or test harness.
 - **Independent test sources:** C++ tests build and run without any Basic test source, and Basic tests without C++ sources or binaries. A convenience helper that reads the other side's files must be optional and must not fail when they are missing.
