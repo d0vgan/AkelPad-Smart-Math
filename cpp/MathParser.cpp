@@ -1133,6 +1133,7 @@ constexpr const char* STR_INTERNAL_EVAL_ERROR = "internal eval error";
 constexpr const char* STR_PERCENTAGE_REQUIRES_SCALAR_VALUE = "percentage requires scalar value";
 constexpr const char* STR_TIME_LITERAL_EMPTY_SEGMENT = "time literal: empty segment between colons";
 constexpr const char* STR_TIME_LITERAL_INVALID_SEGMENT = "time literal: invalid segment";
+constexpr const char* STR_TIME_LITERAL_VALUE_OUT_OF_RANGE = "time literal: value out of range";
 constexpr const char* STR_TIME_COMPACT_EXPECTED_UNIT = "compact time literal: expected unit suffix";
 constexpr const char* STR_TIME_COMPACT_UNIT_ORDER = "compact time literal: unit order or duplicate unit";
 constexpr const char* STR_TIME_COMPACT_INVALID_SUFFIX = "compact time literal: invalid suffix";
@@ -2129,7 +2130,7 @@ bool parseTimeLiteralStringToMs(const char* litStart, const char* litEnd, SmInt&
 
   SmInt secMs = 0;
   if (!trySecondsFieldToMsRounded(lastWhole, fracPart, secMs)) {
-    err = STR_TIME_LITERAL_INVALID_SEGMENT;
+    err = STR_TIME_LITERAL_VALUE_OUT_OF_RANGE;
     return false;
   }
   SmFloat t = 0.0;
@@ -2149,11 +2150,11 @@ bool parseTimeLiteralStringToMs(const char* litStart, const char* litEnd, SmInt&
       return false;
   }
   if (!std::isfinite(t)) {
-    err = STR_TIME_LITERAL_INVALID_SEGMENT;
+    err = STR_TIME_LITERAL_VALUE_OUT_OF_RANGE;
     return false;
   }
   if (!tryRoundHalfUpFloatToSmInt(t, outMs)) {
-    err = STR_TIME_LITERAL_INVALID_SEGMENT;
+    err = STR_TIME_LITERAL_VALUE_OUT_OF_RANGE;
     return false;
   }
   return true;
@@ -3243,7 +3244,8 @@ int tryApplyGcdLcmScalars(
   SmUInt bU = 0;
   if (tryGetExactNonNegativeSmUIntFromScalar(a, aU) && tryGetExactNonNegativeSmUIntFromScalar(b, bU)) {
     if (aU == 0u && bU == 0u) {
-      return 2;
+      outV = makeScalarInt(0);
+      return 0;
     }
     if (!doLcm) {
       outV = makeScalarSmUInt(gcdSmUInt(aU, bU));
@@ -3264,7 +3266,8 @@ int tryApplyGcdLcmScalars(
     return 1;
   }
   if (aU == 0u && bU == 0u) {
-    return 2;
+    outV = makeScalarInt(0);
+    return 0;
   }
   if (!doLcm) {
     outV = makeScalarSmUIntPreferInt(gcdSmUInt(aU, bU));
@@ -8506,21 +8509,27 @@ bool MathParser::evalValueInvolvesTime(const EvalValue& v) const {
 #endif
 
 #if SMARTMATH_TIME_VALUES
-bool MathParser::scalarMsForCompare(const EvalValue::ScalarValue& sv, SmInt& outMs) const {
+int MathParser::scalarMsForCompare(const EvalValue::ScalarValue& sv, SmInt& outMs) const {
   if (scalarValueIsTime(sv)) {
     outMs = timeTotalMsFromScalarValue(sv);
-    return true;
+    return 0;
   }
   if (std::isnan(sv.scalar)) {
-    return false;
+    return 2;
+  }
+  // inf saturates. A finite magnitude whose millisecond product overflows does not.
+  if (std::isinf(sv.scalar)) {
+    outMs = (sv.scalar > 0.0) ? kIntMax : kIntMin;
+    return 0;
   }
   const SmFloat ms = sv.scalar * 1000.0;
   if (tryRoundHalfUpFloatToSmInt(ms, outMs)) {
-    return true;
+    return 0;
   }
-  // Saturate so ordering against time values (always in range) stays correct.
-  outMs = (ms > 0.0) ? kIntMax : kIntMin;
-  return true;
+  if (ms < 0.0) {
+    return -1;
+  }
+  return 1;
 }
 #endif
 
@@ -8621,43 +8630,38 @@ bool scalarHasNanForCompare(const smartmath_internal::EvalValue::ScalarValue& s,
   return std::isnan(s.scalar);
 }
 
-// Real-part proxy for cmpRealScalars (keeps exact-int/uint metadata; does not invent it from float).
-smartmath_internal::EvalValue::ScalarValue scalarProxyRealPartForCompare(
-    const smartmath_internal::EvalValue::ScalarValue& src) {
-  smartmath_internal::EvalValue::ScalarValue out = makeScalar(src.scalar).scalarValue;
-  if (src.hasExactSmInt()) {
+// One Cartesian part as a real scalar for cmpRealScalars (keeps exact metadata; does not invent it).
+smartmath_internal::EvalValue::ScalarValue scalarProxyCartesianPartForCompare(
+    const smartmath_internal::EvalValue::ScalarValue& src,
+    bool imagPart) {
+  const bool hasInt = imagPart ? src.hasImagExactSmInt() : src.hasExactSmInt();
+  const bool hasUInt = imagPart ? src.hasImagExactSmUInt() : src.hasExactSmUInt();
+  smartmath_internal::EvalValue::ScalarValue out =
+      makeScalar(imagPart ? src.imag : src.scalar).scalarValue;
+  if (hasInt) {
     out.setExactSmIntValid(true);
-    out.exactInt = src.exactInt;
+    out.exactInt = imagPart ? src.imagExactInt : src.exactInt;
     out.scalarKind = ScalarKind::SmInt;
   }
-  if (src.hasExactSmUInt()) {
+  if (hasUInt) {
     out.setExactSmUIntValid(true);
-    out.exactUInt = src.exactUInt;
-    if (!src.hasExactSmInt()) {
+    out.exactUInt = imagPart ? src.imagExactUInt : src.exactUInt;
+    if (!hasInt) {
       out.scalarKind = ScalarKind::SmUInt;
     }
   }
   return out;
 }
 
+smartmath_internal::EvalValue::ScalarValue scalarProxyRealPartForCompare(
+    const smartmath_internal::EvalValue::ScalarValue& src) {
+  return scalarProxyCartesianPartForCompare(src, false);
+}
+
 #if SMARTMATH_COMPLEX_NUMBERS
-// Imag-part proxy as a real scalar for cmpRealScalars (maps imagExact* onto exact*).
 smartmath_internal::EvalValue::ScalarValue scalarProxyImagPartForCompare(
     const smartmath_internal::EvalValue::ScalarValue& src) {
-  smartmath_internal::EvalValue::ScalarValue out = makeScalar(src.imag).scalarValue;
-  if (src.hasImagExactSmInt()) {
-    out.setExactSmIntValid(true);
-    out.exactInt = src.imagExactInt;
-    out.scalarKind = ScalarKind::SmInt;
-  }
-  if (src.hasImagExactSmUInt()) {
-    out.setExactSmUIntValid(true);
-    out.exactUInt = src.imagExactUInt;
-    if (!src.hasImagExactSmInt()) {
-      out.scalarKind = ScalarKind::SmUInt;
-    }
-  }
-  return out;
+  return scalarProxyCartesianPartForCompare(src, true);
 }
 
 void cmpComplexScalarsViaRealParts(
@@ -8737,15 +8741,29 @@ bool MathParser::cmpScalarValuesForCompare(
     }
     SmInt ams = 0;
     SmInt bms = 0;
+    int aClass = 0;
+    int bClass = 0;
     if (ta) {
       ams = timeTotalMsFromScalarValue(sa);
-    } else if (!scalarMsForCompare(sa, ams)) {
-      ams = 0;
+    } else {
+      aClass = scalarMsForCompare(sa, ams);
+      if (aClass == 2) {
+        ams = 0;
+        aClass = 0;
+      }
     }
     if (tb) {
       bms = timeTotalMsFromScalarValue(sb);
-    } else if (!scalarMsForCompare(sb, bms)) {
-      bms = 0;
+    } else {
+      bClass = scalarMsForCompare(sb, bms);
+      if (bClass == 2) {
+        bms = 0;
+        bClass = 0;
+      }
+    }
+    if (aClass != bClass) {
+      cmpOut = (aClass > bClass) ? 1 : -1;
+      return true;
     }
     if (ams < bms) {
       cmpOut = -1;
@@ -9857,7 +9875,7 @@ bool MathParser::tryParseCompactSuffixTimeLiteral(EvalContext& ctx, EvalValue& o
       if (uv > (kUIntMax - static_cast<SmUInt>(dig)) / 10u) {
         ctx.p = pSave;
         if (comps > 0) {
-          ctx.fail(STR_TIME_LITERAL_INVALID_SEGMENT);
+          ctx.fail(STR_TIME_LITERAL_VALUE_OUT_OF_RANGE);
         }
         return false;
       }
@@ -9905,19 +9923,20 @@ bool MathParser::tryParseCompactSuffixTimeLiteral(EvalContext& ctx, EvalValue& o
     lastUnitRank = ur;
     if (uv > static_cast<SmUInt>(kIntMax)) {
       ctx.p = pSave;
-      ctx.fail(STR_TIME_LITERAL_INVALID_SEGMENT);
+      ctx.fail(STR_TIME_LITERAL_VALUE_OUT_OF_RANGE);
       return false;
     }
     const SmInt cf = static_cast<SmInt>(uv);
     SmInt dlt = 0;
     if (!tryProductCoeffUnitMs(cf, fac, dlt)) {
       ctx.p = pSave;
-      ctx.fail(STR_TIME_LITERAL_INVALID_SEGMENT);
+      ctx.fail(STR_TIME_LITERAL_VALUE_OUT_OF_RANGE);
       return false;
     }
-    if (!tryAddTimeMsChecked(totalMs, dlt, totalMs)) {
+    // Exact SmInt sum. The float time-add path cannot hold every coefficient that fits SmInt.
+    if (!tryAddSmIntChecked(totalMs, dlt, totalMs)) {
       ctx.p = pSave;
-      ctx.fail(STR_TIME_LITERAL_INVALID_SEGMENT);
+      ctx.fail(STR_TIME_LITERAL_VALUE_OUT_OF_RANGE);
       return false;
     }
     ++comps;
@@ -10744,7 +10763,12 @@ bool MathParser::parseProgram(EvalContext& ctx, std::vector<AstStatement>& out) 
   return true;
 }
 
-bool MathParser::exprIsScalarOnly(const Expr& e) const {
+namespace {
+
+// Structural Expr/program queries (cpp-class-design): not MathParser session state.
+bool exprIsScalarOnly(const smartmath_internal::Expr& e) {
+  using Expr = smartmath_internal::Expr;
+  using ValueKind = smartmath_internal::ValueKind;
   switch (e.tag) {
     case Expr::Tag::Literal:
       if (e.literalValue.kind == ValueKind::InlineLambda) {
@@ -10777,7 +10801,8 @@ bool MathParser::exprIsScalarOnly(const Expr& e) const {
   }
 }
 
-bool MathParser::programIsScalarOnly(const std::vector<AstStatement>& program) const {
+bool programIsScalarOnly(const std::vector<smartmath_internal::AstStatement>& program) {
+  using AstStatement = smartmath_internal::AstStatement;
   for (const auto& st : program) {
     if (st.kind == AstStatement::Kind::FunDef || st.kind == AstStatement::Kind::IndexAssign) {
       return false;
@@ -10788,6 +10813,8 @@ bool MathParser::programIsScalarOnly(const std::vector<AstStatement>& program) c
   }
   return true;
 }
+
+}  // namespace
 
 void bindExprVariableRefs(
     smartmath_internal::Expr& e,
@@ -13508,6 +13535,23 @@ MathParser::EvalValue MathParser::builtinSortFamily(
       }
       return uniqueHashKeyFromRealScalar(sv);
     };
+    // A time hashes as its exact millisecond sign-magnitude. A number keeps the
+    // real key mixed with a domain tag, so unique does not merge a time with a number.
+    auto uniqueHashKeyForTimeDomain = [&](const EvalValue::ScalarValue& sv) -> SmUInt {
+#if SMARTMATH_TIME_VALUES
+      if (isTimeScalar(sv)) {
+        const SmInt ms = timeTotalMsFromScalarValue(sv);
+        if (ms < 0) {
+          return uniqueHashKeyFromSignMagnitude(true, uintMagnitudeOfSmInt(ms));
+        }
+        if (ms == 0) {
+          return 0;
+        }
+        return uniqueHashKeyFromSignMagnitude(false, static_cast<SmUInt>(ms));
+      }
+#endif
+      return uniqueHashKeyMix(uniqueHashKeyFromRealScalar(sv), static_cast<SmUInt>(0x6a09e667u));
+    };
 #if SMARTMATH_COMPLEX_NUMBERS
     bool useComplexDedup = false;
     if (getSupportComplexNumbers()) {
@@ -13547,6 +13591,10 @@ MathParser::EvalValue MathParser::builtinSortFamily(
         std::vector<std::size_t>& bucket = buckets[key];
         bool seen = false;
         for (const std::size_t prevIdx : bucket) {
+          // A time and a number stay distinct even when compare treats the number as seconds.
+          if (isTimeScalar(ev.scalarValue) != isTimeScalar(out[prevIdx].scalarValue)) {
+            continue;
+          }
           int cmpDup = 0;
           if (cmpScalarValuesForCompare(
                   nullptr,
@@ -13568,6 +13616,17 @@ MathParser::EvalValue MathParser::builtinSortFamily(
       return;
     }
 #endif
+    bool useTimeDedup = false;
+#if SMARTMATH_TIME_VALUES
+    if (getSupportTimeValues()) {
+      for (const auto& ev : values) {
+        if (isTimeScalar(ev.scalarValue)) {
+          useTimeDedup = true;
+          break;
+        }
+      }
+    }
+#endif
     std::unordered_map<SmUInt, std::vector<std::size_t>> buckets;
     buckets.reserve(values.size() * 2 + 1);
     std::vector<EvalValue> out;
@@ -13582,12 +13641,17 @@ MathParser::EvalValue MathParser::builtinSortFamily(
         continue;
       }
       const SmFloat v = ev.scalarValue.scalar;
-      const SmUInt key = uniqueHashKeyFromScalarValue(ev.scalarValue, false);
-      const bool smallKey = std::fabs(v) < smartmath::kMaxExactIntFromFloat;
+      const SmUInt key = useTimeDedup ? uniqueHashKeyForTimeDomain(ev.scalarValue)
+                                      : uniqueHashKeyFromScalarValue(ev.scalarValue, false);
+      const bool smallKey = !useTimeDedup && std::fabs(v) < smartmath::kMaxExactIntFromFloat;
       std::vector<std::size_t>& bucket = buckets[key];
       bool seen = false;
       for (const std::size_t prevIdx : bucket) {
-        if (smallKey || isTimeScalar(ev.scalarValue) || isTimeScalar(out[prevIdx].scalarValue)) {
+        // A time and a number stay distinct. Same-kind hits confirm with compare.
+        if (isTimeScalar(ev.scalarValue) != isTimeScalar(out[prevIdx].scalarValue)) {
+          continue;
+        }
+        if (!useTimeDedup && smallKey) {
           seen = true;
           break;
         }
@@ -14315,8 +14379,7 @@ bool MathParser::applyUnaryComplexMathOverlay(
         return true;
       }
       if (!isTrigRadiansInRange(aiCx)) {
-        trigOutOfRange = true;
-        outV = makeScalar(0);
+        outV = makeScalarComplexFromFloats(nanv, nanv);
         return true;
       }
       const SmFloat ea = std::exp(arCx);
@@ -14420,6 +14483,9 @@ MathParser::EvalValue MathParser::applyUnaryBuiltin(
 
   switch (kUnaryScalarKind[static_cast<std::size_t>(id)]) {
     case UnaryScalarKind::PrimaryTrig: {
+      if (!std::isfinite(x)) {
+        return makeScalar(std::numeric_limits<SmFloat>::quiet_NaN());
+      }
       if (!isTrigRadiansInRange(x)) {
         trigOutOfRange = true;
         return makeScalar(0);

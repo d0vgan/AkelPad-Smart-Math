@@ -446,8 +446,6 @@ private:
       const EvalValue& left,
       const EvalValue& right,
       Expr::BinaryOp op) const;
-  bool exprIsScalarOnly(const Expr& e) const;
-  bool programIsScalarOnly(const std::vector<AstStatement>& program) const;
   EvalValue runCompiledProgram(
       EvalContext& ctx,
       const std::vector<AstStatement>& program,
@@ -651,7 +649,9 @@ private:
   bool rejectBuiltinArgsWithComplexImaginary(EvalContext& ctx, const std::vector<EvalValue>& args) const;
 #endif
 #if SMARTMATH_TIME_VALUES
-  bool scalarMsForCompare(const EvalValue::ScalarValue& sv, smartmath::SmInt& outMs) const;
+  /// 0 = outMs set (fits SmInt, or +/-inf saturated). 1 = finite above every time.
+  /// -1 = finite below every time. 2 = NaN (outMs unchanged).
+  int scalarMsForCompare(const EvalValue::ScalarValue& sv, smartmath::SmInt& outMs) const;
   EvalValue mapTimeUnitOverArray(
       EvalContext& ctx,
       const std::string& fnName,

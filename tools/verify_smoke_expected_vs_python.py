@@ -357,12 +357,12 @@ def dur_parse_compact(s: str) -> Duration:
     tokens = re.findall(r"-?\d+(?:ms|[dhms])", s0)
     if not tokens:
         raise ValueError("empty compact time")
-    total = 0.0
+    total = 0
     for tok in tokens:
         m = re.fullmatch(r"(-?)(\d+)(ms|[dhms])", tok)
         if not m:
             raise ValueError("bad compact token")
-        sign = -1.0 if m.group(1) == "-" else 1.0
+        sign = -1 if m.group(1) == "-" else 1
         val = int(m.group(2)) * sign
         unit = m.group(3)
         # Each token keeps its own sign, so ``-1s-1m`` is -1 second plus -1 minute.
@@ -1309,6 +1309,22 @@ def exp_sm(x: Any) -> Any:
     if xf == 0.0:
         return 1
     return math.exp(xf)
+
+
+# Real primary trig rejects |theta| >= 2^53. Complex exp uses that bound on the
+# imaginary angle and returns nan (both parts), matching the parser.
+_TRIG_EXACT_LIMIT = float(2**53)
+
+
+def exp_cx_sm(x: Any) -> Any:
+    z = x if isinstance(x, complex) else complex(float(x), 0.0)
+    if (
+        not math.isfinite(z.real)
+        or not math.isfinite(z.imag)
+        or abs(z.imag) >= _TRIG_EXACT_LIMIT
+    ):
+        return complex(math.nan, math.nan)
+    return cmath.exp(z)
 
 
 def dsl_truth(x: Any) -> bool:
@@ -5326,7 +5342,7 @@ def build_ns_complex(ans: Any) -> dict:
             "asinh": _map_unary_cx(cmath.asinh),
             "acosh": _map_unary_cx(cmath.acosh),
             "atanh": _map_unary_cx(cmath.atanh),
-            "exp": _map_unary_cx(cmath.exp),
+            "exp": _map_unary_cx(exp_cx_sm),
             "abs": _map_unary_cx(abs),
             "hex_sm": hex_sm,
             "bin_sm": bin_sm,

@@ -35,9 +35,15 @@ Every scalar comparison, ordering, or equality site must go through the shared e
 
 **Complex:** explicit `<` / `>` stay rejected. Equality and implicit ordering (`sortby`, `unique`, …) compare **per component** via the shared real compare (mixed exact-vs-float included). NaN in any Cartesian part keeps the unordered / sort-unique rules above.
 
-**Time:** same top-level compare entry; early branch compares exact millisecond `SmInt` totals (time↔time and time↔finite/±inf; Inf may saturate). Time vs NaN uses the same NaN policy as reals (ops unordered; sort NaN-first; unique first-NaN) — never map NaN to `0` ms.
+**Time:** same top-level compare entry; early branch compares exact millisecond `SmInt` totals (time↔time, time↔a finite number whose `seconds * 1000` fits `SmInt`, and `±inf`, which may saturate to the extreme millisecond). A finite number whose millisecond total does not fit `SmInt` orders strictly outside every time (positive greater, negative less). Time vs NaN uses the same NaN policy as reals (ops unordered; sort NaN-first; unique first-NaN) — never map NaN to `0` ms.
 
-**`unique` hash:** when exact-int/uint metadata is present and `|v| ≥ 2^53` (and per exact complex component), derive the hash from sign + magnitude (mix re/im the same way as the float Cartesian mix). Keep `+0`/`-0` canonicalization and the first-NaN short-circuit. Equality confirmation still uses the shared compare.
+**`unique` hash:** when exact-int/uint metadata is present and `|v| ≥ 2^53` (and per exact complex component), derive the hash from sign + magnitude (mix re/im the same way as the float Cartesian mix). Keep `+0`/`-0` canonicalization and the first-NaN short-circuit. Equality confirmation still uses the shared compare for two values of the same kind. A time and a number stay distinct elements even when compare treats the number as the same number of seconds (`1s == 1` is still `1`; `unique(1s, 1)` is `(00:01, 1)`). When the set contains a time, hash a time by its exact millisecond sign-magnitude and hash a number with the real key mixed by a domain tag. `unique(1s, 1000)` keeps both. Two times whose millisecond totals differ stay distinct even when `float(ms)` is the same.
+
+**`gcd` / `lcm`:** `gcd(0,0)` and `lcm(0,0)` are exact `0`. An `SmUInt` lcm that does not fit stays a float, not an error.
+
+**Real `sin` / `cos` / `tan`:** `nan` and `±inf` return `nan`. A finite angle with `|theta| >= 2^mantissa` (`SM_MAX_EXACT_INT_FROM_FLOAT`) is `numeric error in sin()` (same text for `cos` and `tan`).
+
+**Complex `exp`:** a non-finite part, or a finite imaginary angle outside that same trig bound, is `nan` (both parts). That matches principal complex power. `exp(0)` stays `1`.
 
 ## Exact-int promote vs false exact (Bound H)
 

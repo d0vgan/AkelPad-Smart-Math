@@ -2150,6 +2150,21 @@ private sub RunComplexNumberSupportOptionTests()
     subPass += 1
   end if
 
+  if Parser_TryEvaluateEx("exp(0+9007199254740992*i)", r, rt, ia) = FALSE orelse rt <> "nan" then
+    print "[complex-opt] FAIL: exp out-of-range imag -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: exp out-of-range imag -> nan"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("exp(0)", r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[complex-opt] FAIL: exp(0) with complex support -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: exp(0) -> 1 with complex support"
+    subPass += 1
+  end if
+
   Parser_SetSupportComplexNumbers(FALSE)
   if Parser_GetSupportComplexNumbers() <> FALSE then
     print "[complex-opt] FAIL: expected support flag OFF after disable"
@@ -4103,7 +4118,7 @@ end sub
 
 sub Main()
 #ifdef SM_BASELINE_WIDTHS
-  dim tests(1 to 2120) as SmokeCase
+  dim tests(1 to 2134) as SmokeCase
   ' Inline tag legend:
   ' [spec] = intended language behavior (primary contract)
   ' [regression-lock] = current behavior intentionally locked for compatibility
@@ -4801,7 +4816,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(648).expr = "x=1.0/0.0; ln(x)": tests(648).expected = "inf"
   tests(649).expr = "z=0.0; ln(z)": tests(649).expected = "-inf"
   tests(650).expr = "x=0.0/0.0; sqrt(x)": tests(650).expected = "nan"
-  tests(651).expr = "x=1.0/0.0; sin(x)": tests(651).expectedErrContains = "numeric error in sin()"
+  tests(651).expr = "x=1.0/0.0; sin(x)": tests(651).expected = "nan" ' [spec] non-finite primary trig is nan
   tests(652).expr = "x=1.0/0.0; frac(x)": tests(652).expected = "nan"
   tests(653).expr = "x=0.0/0.0; not x": tests(653).expected = "1"
   tests(654).expr = "x=1.0/0.0; not x": tests(654).expected = "0"
@@ -4920,7 +4935,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(766).expr = "x=1.0/0.0; atan2(x,1)": tests(766).expected = "1.570796326794897"
   tests(767).expr = "x=-1.0/0.0; atan2(x,1)": tests(767).expected = "-1.570796326794897"
   tests(768).expr = "x=-1.0/0.0; atan2(1,x)": tests(768).expected = "3.141592653589793"
-  tests(769).expr = "x=-1.0/0.0; sin(x)": tests(769).expectedErrContains = "numeric error in sin()"
+  tests(769).expr = "x=-1.0/0.0; sin(x)": tests(769).expected = "nan" ' [spec] non-finite primary trig is nan
   tests(770).expr = "inf+1": tests(770).expected = "inf"
   tests(771).expr = "INF+1": tests(771).expected = "inf"
   tests(772).expr = "inf=1": tests(772).expectedErrContains = "reserved constant name"
@@ -5755,8 +5770,8 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(1579).expr = "npr(-3,2)": tests(1579).expected = "12" ' falling factorial
   tests(1580).expr = "ncr(-3,0)": tests(1580).expected = "1"
   tests(1581).expr = "npr(-3,0)": tests(1581).expected = "1"
-  tests(1582).expr = "gcd(0,0)": tests(1582).expectedErrContains = "numeric error in gcd()"
-  tests(1583).expr = "lcm(0,0)": tests(1583).expectedErrContains = "numeric error in lcm()"
+  tests(1582).expr = "gcd(0,0)": tests(1582).expected = "0" ' [spec] gcd(0,0) is 0
+  tests(1583).expr = "lcm(0,0)": tests(1583).expected = "0" ' [spec] lcm(0,0) is 0
   tests(1584).expr = "gcd(0,5)": tests(1584).expected = "5"
   tests(1585).expr = "lcm(0,5)": tests(1585).expected = "0"
   tests(1586).expr = "asin(2)": tests(1586).expected = "nan" ' real-only inverse stays nan
@@ -6216,7 +6231,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2031).expr = "random(5, 5)": tests(2031).expected = "5" ' [spec] random(a, a) is a
   tests(2032).expr = "1e23": tests(2032).expected = "1e+023" ' [spec] shortest round-trip digits
   tests(2033).expr = "1e22 * 10.0": tests(2033).expected = "1e+023" ' [spec]
-  tests(2034).expr = "1:9300000000000000": tests(2034).expectedErrContains = "time literal: invalid segment" ' [spec] time literal overflow
+  tests(2034).expr = "1:9300000000000000": tests(2034).expectedErrContains = "time literal: value out of range" ' [spec] time literal overflow
   tests(2035).expr = "2 sin(pi/2)": tests(2035).expectedErrContains = "unexpected token" ' [spec] not a compact time literal
   tests(2036).expr = "2 min(1, 2)": tests(2036).expectedErrContains = "unexpected token" ' [spec]
   tests(2037).expr = "5hx": tests(2037).expectedErrContains = "unexpected token" ' [spec]
@@ -6305,6 +6320,20 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2118).expr = "pow(2**63,1)": tests(2118).expected = "9223372036854775808" ' [spec]
   tests(2119).expr = "isinstance(pow(2**63,1/2), int)": tests(2119).expected = "0" ' [spec] non-perfect large uint root stays float
   tests(2120).expr = "uhex(pow(2**63,1))": tests(2120).expected = "0x8000000000000000" ' [spec]
+  tests(2121).expr = "unique(1s, 1000)": tests(2121).expected = "(00:01, 1000)" ' [spec] time vs number, different milliseconds
+  tests(2122).expr = "unique(1s, 1)": tests(2122).expected = "(00:01, 1)" ' [spec] a time and a number stay distinct
+  tests(2123).expr = "len(unique(9007199254740992ms, 9007199254740993ms))": tests(2123).expected = "2" ' [spec] distinct times that share a float(ms)
+  tests(2124).expr = "1e16 > 9223372036854775807ms": tests(2124).expected = "1" ' [spec] finite past the time range
+  tests(2125).expr = "1e16 == 9223372036854775807ms": tests(2125).expected = "0" ' [spec]
+  tests(2126).expr = "1s < 2s": tests(2126).expected = "1" ' [spec] in-range time compare
+  tests(2127).expr = "inf > 1s": tests(2127).expected = "1" ' [spec] inf still saturates above a small time
+  tests(2128).expr = "x=0.0/0.0; sin(x)": tests(2128).expected = "nan" ' [spec]
+  tests(2129).expr = "x=0.0/0.0; cos(x)": tests(2129).expected = "nan" ' [spec]
+  tests(2130).expr = "x=0.0/0.0; tan(x)": tests(2130).expected = "nan" ' [spec]
+  tests(2131).expr = "x=1.0/0.0; cos(x)": tests(2131).expected = "nan" ' [spec]
+  tests(2132).expr = "x=1.0/0.0; tan(x)": tests(2132).expected = "nan" ' [spec]
+  tests(2133).expr = "x=-1.0/0.0; cos(x)": tests(2133).expected = "nan" ' [spec]
+  tests(2134).expr = "sin(9007199254740992)": tests(2134).expectedErrContains = "numeric error in sin()" ' [spec] finite |theta| >= 2^53 stays an error
 
   dim uniqueTotal as Integer
   dim duplicateTotal as Integer

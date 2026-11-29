@@ -1809,7 +1809,7 @@ std::vector<TestCase> buildNanInfCases() {
   t.push_back({"naninf/sin +inf", [kPosInf](std::string& why) {
                  MathParser p;
                  addConstTracked(p, "x", kPosInf);
-                 return expectEvalErrorContains(p, "sin(x)", "numeric error in sin()", why);
+                 return expectEval(p, "sin(x)", "nan", why);
                }});
 
   t.push_back({"naninf/frac +inf", [kPosInf](std::string& why) {
@@ -2187,7 +2187,7 @@ std::vector<TestCase> buildNanInfCases() {
   t.push_back({"naninf/sin -inf", [kNegInf](std::string& why) {
                  MathParser p;
                  addConstTracked(p, "x", kNegInf);
-                 return expectEvalErrorContains(p, "sin(x)", "numeric error in sin()", why);
+                 return expectEval(p, "sin(x)", "nan", why);
                }});
 
   t.push_back({"naninf/int accepts -inf", [kNegInf](std::string& why) {
@@ -4162,10 +4162,25 @@ std::vector<TestCase> buildRegressionCases() {
                 if (!expectEval(p, "1e23", "1e+23", why)) return false;
                 return expectEval(p, "1e22 * 10.0", "1e+23", why);
               }});
+  t.push_back({"regression/time unique and out-of-range compare", [](std::string& why) {
+                MathParser p;
+#if SMARTMATH_TIME_VALUES
+                if (!expectEval(p, "unique(1s, 1000)", "(00:01, 1000)", why)) return false;
+                if (!expectEval(p, "unique(1s, 1)", "(00:01, 1)", why)) return false;
+                if (!expectEval(p, "len(unique(9007199254740992ms, 9007199254740993ms))", "2", why)) return false;
+                if (!expectEval(p, "1e16 > 9223372036854775807ms", "1", why)) return false;
+                if (!expectEval(p, "1e16 == 9223372036854775807ms", "0", why)) return false;
+                if (!expectEval(p, "1s < 2s", "1", why)) return false;
+                if (!expectEval(p, "inf > 1s", "1", why)) return false;
+#endif
+                if (!expectEval(p, "x=0.0/0.0; cos(x)", "nan", why)) return false;
+                if (!expectEval(p, "x=0.0/0.0; tan(x)", "nan", why)) return false;
+                return expectEvalErrorContains(p, "sin(9007199254740992)", "numeric error in sin()", why);
+              }});
   t.push_back({"stage2/time literal overflow and non-unit suffix errors", [](std::string& why) {
                 MathParser p;
 #if SMARTMATH_TIME_VALUES
-                if (!expectEvalErrorContains(p, "1:9300000000000000", "time literal: invalid segment", why)) return false;
+                if (!expectEvalErrorContains(p, "1:9300000000000000", "time literal: value out of range", why)) return false;
 #endif
                 if (!expectEvalErrorContains(p, "2 sin(pi/2)", "unexpected token", why)) return false;
                 if (!expectEvalErrorContains(p, "2 min(1, 2)", "unexpected token", why)) return false;
@@ -5233,8 +5248,8 @@ static const ParityBasicCase kParityBasicFromSmokeCases[] = {
     {ParityBasicCase::Kind::Expected, "npr(-3,2)", "12"} ,
     {ParityBasicCase::Kind::Expected, "ncr(-3,0)", "1"} ,
     {ParityBasicCase::Kind::Expected, "npr(-3,0)", "1"} ,
-    {ParityBasicCase::Kind::ErrorContains, "gcd(0,0)", "numeric error in gcd()"} ,
-    {ParityBasicCase::Kind::ErrorContains, "lcm(0,0)", "numeric error in lcm()"} ,
+    {ParityBasicCase::Kind::Expected, "gcd(0,0)", "0"} ,
+    {ParityBasicCase::Kind::Expected, "lcm(0,0)", "0"} ,
     {ParityBasicCase::Kind::Expected, "gcd(0,5)", "5"} ,
     {ParityBasicCase::Kind::Expected, "lcm(0,5)", "0"} ,
     {ParityBasicCase::Kind::Expected, "asin(2)", "nan"} ,
@@ -6588,6 +6603,13 @@ std::vector<TestCase> buildComplexNumberSupportOptionCases() {
 #if !SMARTMATH_COMPLEX_NUMBERS
   return t;
 #endif
+  t.push_back({"complex-opt: exp imag outside the trig range is nan",
+               [](std::string& why) {
+                 MathParser p;
+                 p.setSupportComplexNumbers(true);
+                 if (!expectEval(p, "exp(0+9007199254740992*i)", "nan", why)) return false;
+                 return expectEval(p, "exp(0)", "1", why);
+               }});
   t.push_back({"complex-opt: fact maps a real array with complex support on",
                [](std::string& why) {
                  MathParser p;
