@@ -3,13 +3,13 @@
 
 const PTR_ARRAY_CHUNK as Integer = 16
 
-type PtrDeleterType as sub(byval as Any Ptr)
-type PtrMatcherType as function(byval as Any Ptr, byval as Any Ptr) as Boolean
+type PtrArrayDeleterType as sub(byval as Any Ptr)
+type PtrArrayMatcherType as function(byval as Any Ptr, byval as Any Ptr) as Boolean
 
 type PtrArray
 public:
   declare constructor()
-  declare constructor(byval customDeleter as PtrDeleterType, byval customMatcher as PtrMatcherType)
+  declare constructor(byval customDeleter as PtrArrayDeleterType, byval customMatcher as PtrArrayMatcherType)
   declare destructor()
   declare operator [](byval index as Integer) as Any Ptr
   declare sub Clear()
@@ -27,8 +27,8 @@ private:
   m_items(any) as Any Ptr
   m_count as Integer
   m_capacity as Integer
-  m_deleter as PtrDeleterType
-  m_matcher as PtrMatcherType
+  m_deleter as PtrArrayDeleterType
+  m_matcher as PtrArrayMatcherType
 end type
 
 constructor PtrArray()
@@ -39,7 +39,7 @@ constructor PtrArray()
   redim m_items(0 to m_capacity - 1)
 end constructor
 
-constructor PtrArray(byval customDeleter as PtrDeleterType, byval customMatcher as PtrMatcherType)
+constructor PtrArray(byval customDeleter as PtrArrayDeleterType, byval customMatcher as PtrArrayMatcherType)
   m_count = 0
   m_capacity = PTR_ARRAY_CHUNK
   m_deleter = customDeleter
