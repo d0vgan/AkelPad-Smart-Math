@@ -2,6 +2,8 @@
 
 Load when writing or editing Basic/C++ parser implementation (skip for docs-only or gate-only work). This file is the single home for the rules below; other flows link here instead of restating them.
 
+Architecture and design patterns while analyzing, planning, or editing: `.cursor/skills/mathparser-add-or-fix/flows/design-practices.md` (report better approaches for existing code; apply them automatically to new code).
+
 ## Helper reuse and optimization
 
 - Search for an existing helper that covers or nearly covers the need before adding one.

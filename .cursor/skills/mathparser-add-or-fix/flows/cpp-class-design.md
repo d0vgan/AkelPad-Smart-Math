@@ -2,7 +2,7 @@
 
 Load when editing `cpp/MathParser.hpp` or `cpp/MathParser.cpp`, adding a C++ helper, or moving C++ parser code. Basic stays procedural. This flow does not apply to `MathParser.bas`.
 
-Behavior, error text, and exact-int metadata stay mirrored with Basic (parity skill). Type and file layout do not.
+Architecture while analyzing or editing: design-practices (report better approaches for existing layout; apply suitable patterns to new helpers/types automatically). Behavior, error text, and exact-int metadata stay mirrored with Basic (parity skill). Type and file layout do not.
 
 ## What MathParser is
 

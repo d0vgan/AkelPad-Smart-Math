@@ -43,6 +43,7 @@ Ask concise clarifying questions if ambiguous.
 
 | If the task… | Read now |
 |---|---|
+| Analyzes code, plans changes, or updates parser/test code (architecture / patterns) | `.cursor/skills/mathparser-add-or-fix/flows/design-practices.md` |
 | Plans or implements parser behavior, or investigates results, errors, or limits | `.cursor/skills/mathparser-add-or-fix/flows/raise-concerns.md` |
 | Edits any source file or script (parser, test, generated test data, `.bat`, `.py`); not docs | `.cursor/skills/internal-mathparser-protect-workspace/SKILL.md` **before first edit** (and for **stage checkpoints** on multi-stage work) |
 | Adds/changes a builtin **function** or an **operator** | `.cursor/skills/mathparser-add-or-fix/flows/implement-function.md` |
@@ -64,16 +65,18 @@ Ask concise clarifying questions if ambiguous.
 Follow in order. Skip a step only when its trigger does not apply.
 
 1. **Concerns** — throughout planning and implementation, raise-concerns. A rejection, limit, or mathematical mismatch found in reasoning is raised with a proposed fix and before/after examples, and waited on before the plan or the edit treats it as settled.
-2. **Protect** — before the first source/script edit. On multi-stage work (plan steps or judged self-sufficient stages), also take a **stage checkpoint** after each successful stage per protect-workspace "Stage checkpoints" — before the next stage starts — so later reverts do not wipe verified progress.
-3. **Implement** — every table row that applies to the edit. After a self-sufficient implementation stage succeeds, checkpoint before tests/docs/further clusters when more stages remain.
-4. **Tests** — for any new or changed function, operator, constant, or behavior, mirrored in C++. A user function or lambda change includes both surfaces (user-functions-and-lambdas flow). Checkpoint after tests when skills/docs/gates still follow as separate stages.
-5. **Docs** — when **end-user** documented behavior is added or changes (usage-docs "Audience"). Technical edge cases and numeric limits go to numeric-behavior (and tests), not into USAGE function bullets. Skill/flow updates that are their own stage get a stage checkpoint of those files.
-6. **Gates** — before finishing any change; build-gates decides which apply (a docs-only change that touches the Quick index still runs the docs index check). No checkpoint for a pure gate run; checkpoint before gate-driven fix edits if a prior stage was already complete.
-7. **Reflect** — when either parser or its tests changed: parity skill reflection gate (it owns the gate-rerun rule).
+2. **Design practices** — throughout analysis, planning, and implementation, design-practices: guided by software design best practices and design patterns; report better approaches for _existing_ code (with explanation and examples); apply better approaches automatically to _new_ code.
+3. **Protect** — before the first source/script edit. On multi-stage work (plan steps or judged self-sufficient stages), also take a **stage checkpoint** after each successful stage per protect-workspace "Stage checkpoints" — before the next stage starts — so later reverts do not wipe verified progress.
+4. **Implement** — every table row that applies to the edit. After a self-sufficient implementation stage succeeds, checkpoint before tests/docs/further clusters when more stages remain.
+5. **Tests** — for any new or changed function, operator, constant, or behavior, mirrored in C++. A user function or lambda change includes both surfaces (user-functions-and-lambdas flow). Checkpoint after tests when skills/docs/gates still follow as separate stages.
+6. **Docs** — when **end-user** documented behavior is added or changes (usage-docs "Audience"). Technical edge cases and numeric limits go to numeric-behavior (and tests), not into USAGE function bullets. Skill/flow updates that are their own stage get a stage checkpoint of those files.
+7. **Gates** — before finishing any change; build-gates decides which apply (a docs-only change that touches the Quick index still runs the docs index check). No checkpoint for a pure gate run; checkpoint before gate-driven fix edits if a prior stage was already complete.
+8. **Reflect** — when either parser or its tests changed: parity skill reflection gate (it owns the gate-rerun rule).
 
 ## Validation Checklist
 
 - Concerns found in reasoning were raised per raise-concerns, each with a proposed fix and before/after examples, and the user decided each one before it was treated as settled.
+- Design-practices: existing-architecture opportunities were reported to the user with explanation and examples; new code used a suitable design without waiting for a separate ask.
 - Multi-stage work used protect-workspace stage checkpoints after each successful self-sufficient stage (not mid-feature, not excessively often).
 - Required gates from build-gates ran; Basic passed before any required C++; no build printed a new compiler warning (build-gates "Warnings"), and the C++ analyze gate is clean when C++ changed.
 - Parity complete (parity skill reflection gate).
@@ -97,5 +100,6 @@ Report:
 - concise behavior summary (when a user function or a lambda was in scope: both surfaces, and the shared helper that owns the rule);
 - test coverage added, and any existing expectations corrected (with the reference that justified each correction);
 - one pass/fail line for each gate that ran (gate names as in build-gates "Invocation"), plus any warnings found, whether each was fixed or already existed;
-- concerns raised to the user, and the decision for each; or that none were identified
+- concerns raised to the user, and the decision for each; or that none were identified;
+- existing-architecture design opportunities reported (per design-practices), or that none were identified;
 - remaining Basic/C++ or Python differences (noting which are allowed floating-point inaccuracy) and assumptions from missing requirements. A rejection or limit appears here only after the user has decided to keep it.

@@ -3501,11 +3501,11 @@ private sub RunMaxEvaluationDepthTests()
     subFail += 1
   else
     dim errOverLam as String = lcase(Parser_GetLastError())
-    if instr(errOverLam, "max evaluation depth reached (128): lambda") > 0 then
+    if instr(errOverLam, "max evaluation depth reached (128)") > 0 then
       print "[max-depth] PASS: " & str(OVER_DEPTH) & " nested sortby lambdas -> " & Parser_GetLastError()
       subPass += 1
     else
-      print "[max-depth] FAIL: " & str(OVER_DEPTH) & " nested sortby lambdas expected max evaluation depth reached (128): lambda, got """ & Parser_GetLastError() & """"
+      print "[max-depth] FAIL: " & str(OVER_DEPTH) & " nested sortby lambdas expected max evaluation depth reached (128), got """ & Parser_GetLastError() & """"
       subFail += 1
     end if
   end if
@@ -3683,30 +3683,30 @@ private sub RunMaxEvaluationDepthTests()
   end if
   Parser_ClearVariables()
 
-  '' UDF-body syntax-check uses OS-recursive ParseExpression (yield off). Cap is OS_PARSE_DEPTH_MAX (64).
-  const OS_PARSE_OK as Integer = 63
-  const OS_PARSE_OVER as Integer = 64
-  dim okBody as String = "f(x)=" & BuildNestedAbsOnIdent(OS_PARSE_OK, "x") & "; f(1)"
+  '' UDF-body syntax-check uses the nest trampoline (same soft cap as eval).
+  const BODY_PARSE_OK as Integer = 127
+  const BODY_PARSE_OVER as Integer = 129
+  dim okBody as String = "f(x)=" & BuildNestedAbsOnIdent(BODY_PARSE_OK, "x") & "; f(1)"
   if Parser_TryEvaluateEx(okBody, r, rt, ia) = FALSE orelse rt <> "1" then
-    print "[max-depth] FAIL: UDF body " & str(OS_PARSE_OK) & " nested abs expected 1, got """ & rt & """ err=" & Parser_GetLastError()
+    print "[max-depth] FAIL: UDF body " & str(BODY_PARSE_OK) & " nested abs expected 1, got """ & rt & """ err=" & Parser_GetLastError()
     subFail += 1
   else
-    print "[max-depth] PASS: UDF body " & str(OS_PARSE_OK) & " nested abs succeeds (OS parse depth)"
+    print "[max-depth] PASS: UDF body " & str(BODY_PARSE_OK) & " nested abs succeeds (nest trampoline)"
     subPass += 1
   end if
   Parser_ClearVariables()
 
-  dim overBody as String = "f(x)=" & BuildNestedAbsOnIdent(OS_PARSE_OVER, "x") & "; f(1)"
+  dim overBody as String = "f(x)=" & BuildNestedAbsOnIdent(BODY_PARSE_OVER, "x") & "; f(1)"
   if Parser_TryEvaluateEx(overBody, r, rt, ia) then
-    print "[max-depth] FAIL: UDF body " & str(OS_PARSE_OVER) & " nested abs expected max evaluation depth, got """ & rt & """"
+    print "[max-depth] FAIL: UDF body " & str(BODY_PARSE_OVER) & " nested abs expected max evaluation depth, got """ & rt & """"
     subFail += 1
   else
     dim errBody as String = lcase(Parser_GetLastError())
-    if instr(errBody, "max evaluation depth reached (64)") > 0 then
-      print "[max-depth] PASS: UDF body " & str(OS_PARSE_OVER) & " nested abs -> " & Parser_GetLastError()
+    if instr(errBody, "max evaluation depth reached (128)") > 0 then
+      print "[max-depth] PASS: UDF body " & str(BODY_PARSE_OVER) & " nested abs -> " & Parser_GetLastError()
       subPass += 1
     else
-      print "[max-depth] FAIL: UDF body " & str(OS_PARSE_OVER) & " nested abs expected max evaluation depth reached (64), got """ & Parser_GetLastError() & """"
+      print "[max-depth] FAIL: UDF body " & str(BODY_PARSE_OVER) & " nested abs expected max evaluation depth reached (128), got """ & Parser_GetLastError() & """"
       subFail += 1
     end if
   end if

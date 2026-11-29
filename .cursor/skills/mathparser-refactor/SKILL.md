@@ -25,6 +25,7 @@ Read on demand:
 
 | When | Read |
 |---|---|
+| Analyzing code, planning changes, or updating parser/test code (architecture / patterns) | `.cursor/skills/mathparser-add-or-fix/flows/design-practices.md` |
 | Before first edit, and after each successful multi-stage / cluster stage (stage checkpoints) | `.cursor/skills/internal-mathparser-protect-workspace/SKILL.md` |
 | Planning or reviewing behavior, including a defect found during the refactor | `.cursor/skills/mathparser-add-or-fix/flows/raise-concerns.md` |
 | Editing helpers / int metadata / string constants / non-finite handling | `.cursor/skills/mathparser-add-or-fix/flows/coding-standards.md` |
@@ -39,9 +40,10 @@ Do not load the full `mathparser-add-or-fix` skill unless the task becomes a fea
 
 ## What to optimize
 
-1. Extract/reuse helpers for duplicate logic (repeated loops, branches, validation, error text); extend existing helpers before adding new ones. User-function and lambda rules already share helpers; extend those, and do not leave a second copy on the other surface (user-functions-and-lambdas flow). Collapse duplicate scalar compare / hash sites into the shared compare helpers (numeric-behavior / coding-standards); keep exact-int metadata through those paths.
-2. Simplify control flow; cut maintenance burden.
-3. Remove dead/unused code only with evidence.
+1. Follow design-practices throughout analysis, planning, and edits: software design best practices and design patterns; report better approaches for _existing_ code (explanation and examples); apply better approaches automatically to _new_ code.
+2. Extract/reuse helpers for duplicate logic (repeated loops, branches, validation, error text); extend existing helpers before adding new ones. User-function and lambda rules already share helpers; extend those, and do not leave a second copy on the other surface (user-functions-and-lambdas flow). Collapse duplicate scalar compare / hash sites into the shared compare helpers (numeric-behavior / coding-standards); keep exact-int metadata through those paths.
+3. Simplify control flow; cut maintenance burden.
+4. Remove dead/unused code only with evidence.
 
 All of it within the hard constraints below.
 
@@ -60,8 +62,8 @@ All of it within the hard constraints below.
 ## Refactor workflow
 
 1. Protect-workspace before the first edit.
-2. Inventory duplicates (impact / risk / testability).
-3. Choose helper strategy (reuse → extend → narrow new helper) per coding-standards and cpp-class-design.
+2. Inventory duplicates and design smells (impact / risk / testability); report existing-architecture opportunities per design-practices.
+3. Choose helper strategy (reuse → extend → narrow new helper) per coding-standards, cpp-class-design, and design-practices (apply suitable patterns to new helpers/paths automatically).
 4. Preserve efficiency: single-pass walks, pre-count + one allocation, scratch-buffer reuse in C++, no extra hot-path temps. For hot-path clusters, record a perf baseline before the first edit and compare after (build-gates "Performance").
 5. Apply one logical cluster at a time. Between clusters, compile the side you touched when practical (build-gates compile, error and warning discipline on a failure or any new warning). After a cluster succeeds and more clusters remain, take a protect-workspace **stage checkpoint** of the files that cluster completed (importance/completeness — not mid-cluster, not every tiny edit).
 6. Remove dead code only when unused/unreachable/superseded is confirmed; otherwise list it as a candidate.
@@ -79,4 +81,4 @@ Record a short justification per removal.
 
 ## Completion report format
 
-Report: files changed; duplicates eliminated; helper reuse/extraction; when a user function or a lambda was in scope, both surfaces checked and which shared helper owns the rule; dead code removed + reason; dead-code candidates kept (and why); warnings found and fixed (or confirmed pre-existing); efficiency notes (why no slowdown, with perf baseline numbers when measured); concerns raised to the user, and the decision for each, or that none were identified; one pass/fail line per gate that ran; defects found but not fixed.
+Report: files changed; duplicates eliminated; helper reuse/extraction; when a user function or a lambda was in scope, both surfaces checked and which shared helper owns the rule; dead code removed + reason; dead-code candidates kept (and why); existing-architecture design opportunities reported (per design-practices), or that none were identified; warnings found and fixed (or confirmed pre-existing); efficiency notes (why no slowdown, with perf baseline numbers when measured); concerns raised to the user, and the decision for each, or that none were identified; one pass/fail line per gate that ran; defects found but not fixed.
