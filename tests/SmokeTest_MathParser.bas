@@ -4118,7 +4118,7 @@ end sub
 
 sub Main()
 #ifdef SM_BASELINE_WIDTHS
-  dim tests(1 to 2134) as SmokeCase
+  dim tests(1 to 2163) as SmokeCase
   ' Inline tag legend:
   ' [spec] = intended language behavior (primary contract)
   ' [regression-lock] = current behavior intentionally locked for compatibility
@@ -4152,9 +4152,9 @@ sub Main()
   tests(21).expr = "8.1>>1":            tests(21).expectedErrContains = "bitwise operands must be integer values" ' [spec][type-int-only]
   tests(22).expr = "8<<1.2":            tests(22).expectedErrContains = "bitwise operands must be integer values" ' [spec][type-int-only]
   tests(23).expr = "~2.5":              tests(23).expectedErrContains = "bitwise operands must be integer values" ' [spec][type-int-only]
-  tests(24).expr = "5.5%2":             tests(24).expectedErrContains = "modulo operands must be integer values" ' [spec][type-int-only]
-  tests(25).expr = "5%2.2":             tests(25).expectedErrContains = "modulo operands must be integer values" ' [spec][type-int-only]
-  tests(26).expr = "2(1+2.5)%4.2":      tests(26).expectedErrContains = "modulo operands must be integer values" ' [spec][type-int-only]
+  tests(24).expr = "5.5%2":             tests(24).expected = "1.5" ' [spec][ok-core] fmod, sign of dividend
+  tests(25).expr = "5%2.2":             tests(25).expected = "0.5999999999999996" ' [spec][ok-core]
+  tests(26).expr = "2(1+2.5)%4.2":      tests(26).expected = "2.8" ' [spec][ok-core]
 
   ' === B) [spec] Function hints, comments, parser diagnostics, and literal parsing ===
   tests(27).expr = "pow(2,3)":          tests(27).expected = "8" ' [ok-func]
@@ -4849,7 +4849,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(681).expr = "gcd(18446744073709551615,3)": tests(681).expected = "3"
   tests(682).expr = "lcm(18446744073709551615,3)": tests(682).expected = "18446744073709551615"
   tests(683).expr = "18446744073709551615%3": tests(683).expected = "0"
-  tests(684).expr = "a=100.5; mod(a,3)": tests(684).expectedErrContains = "mod() expects integer values"
+  tests(684).expr = "a=100.5; mod(a,3)": tests(684).expected = "1.5" ' [spec] float mod
   tests(685).expr = "mod(18446744073709551615,3)": tests(685).expected = "0"
   tests(686).expr = "a=100.5; a&7": tests(686).expectedErrContains = "bitwise operands must be integer values"
   tests(687).expr = "mod(7,(2,3))": tests(687).expected = "(1,1)"
@@ -4857,7 +4857,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(689).expr = "a=(1,2)<<64": tests(689).expectedErrContains = "incompatible operands"
   tests(690).expr = "x=0.0/0.0; hex(x)": tests(690).expected = "nan"
   tests(691).expr = "x=-1.0/0.0; oct(x)": tests(691).expected = "-inf"
-  tests(692).expr = "x=0.0/0.0; mod(x,3)": tests(692).expectedErrContains = "mod() expects integer values"
+  tests(692).expr = "x=0.0/0.0; mod(x,3)": tests(692).expected = "nan" ' [spec] NaN dividend
   tests(693).expr = "x=0.0/0.0; gcd(x,1)": tests(693).expectedErrContains = "gcd() expects integer values"
   tests(694).expr = "x=0.0/0.0; x&1": tests(694).expectedErrContains = "bitwise operands must be integer values"
   tests(695).expr = "clamp(5,1,(4,7))": tests(695).expectedErrContains = "clamp() expects scalar min/max"
@@ -4899,7 +4899,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(730).expr = "a=reverse((18446744073709551615,2)); uhex(a[1])": tests(730).expected = "0xFFFFFFFFFFFFFFFF"
   tests(731).expr = "a=unique((18446744073709551615,18446744073709551615,2)); uhex(a[0])": tests(731).expected = "0xFFFFFFFFFFFFFFFF"
   tests(732).expr = "a=(1.0/0.0,2,3); sum(a)": tests(732).expected = "inf"
-  tests(733).expr = "a=(1.0/0.0,2); mod(a,3)": tests(733).expectedErrContains = "mod() expects integer values"
+  tests(733).expr = "a=(1.0/0.0,2); mod(a,3)": tests(733).expected = "(nan,2)" ' [spec] inf element
   tests(734).expr = "x=1.0/0.0; hypot(x,3)": tests(734).expected = "inf"
   tests(735).expr = "x=1.0/0.0; clamp(x,0,7)": tests(735).expected = "7"
   tests(736).expr = "x=1.0/0.0; f(a)=a+1; f(x)": tests(736).expected = "inf"
@@ -4913,7 +4913,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(744).expr = "x=1.0/0.0; avg(1,x,3)": tests(744).expected = "inf"
   tests(745).expr = "x=1.0/0.0; x==(1.0/0.0)": tests(745).expected = "1"
   tests(746).expr = "a=(-1.0/0.0,2,3); sum(a)": tests(746).expected = "-inf"
-  tests(747).expr = "a=(-1.0/0.0,2); mod(a,3)": tests(747).expectedErrContains = "mod() expects integer values"
+  tests(747).expr = "a=(-1.0/0.0,2); mod(a,3)": tests(747).expected = "(nan,2)" ' [spec] -inf element
   tests(748).expr = "x=-1.0/0.0; hypot(x,3)": tests(748).expected = "inf"
   tests(749).expr = "x=-1.0/0.0; clamp(x,0,7)": tests(749).expected = "0"
   tests(750).expr = "x=-1.0/0.0; f(a)=a+1; f(x)": tests(750).expected = "-inf"
@@ -5099,13 +5099,13 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(922).expr = "0x7FFFFFFFFFFFFFFF**2": tests(922).expected = "8.507059173023462e+037"
   tests(923).expr = "-0xFFFFFFFFFFFFFFFF+2": tests(923).expected = "-1.844674407370955e+019"
   tests(924).expr = "-0xFFFFFFFFFFFFFFFF-2": tests(924).expected = "-1.844674407370955e+019"
-  tests(925).expr = "(-0xFFFFFFFFFFFFFFFF)%2": tests(925).expectedErrContains = "modulo operands must be integer values"
+  tests(925).expr = "(-0xFFFFFFFFFFFFFFFF)%2": tests(925).expectedErrContains = "numeric error in expression" ' [spec] rounded float -2^64 is past 2^53
   tests(926).expr = "(-0xFFFFFFFFFFFFFFFF)>>1": tests(926).expectedErrContains = "bitwise operands must be integer values"
   tests(927).expr = "-0x7FFFFFFFFFFFFFFF+2": tests(927).expected = "-9223372036854775805"
   tests(928).expr = "0x7FFFFFFFFFFFFFFF+2": tests(928).expected = "9223372036854775809"
   tests(929).expr = "0x7FFFFFFFFFFFFFFF-2": tests(929).expected = "9223372036854775805"
   tests(930).expr = "0x7FFFFFFFFFFFFFFF<<1": tests(930).expected = "18446744073709551614"
-  tests(931).expr = "a=(-0xFFFFFFFFFFFFFFFF,-0x7FFFFFFFFFFFFFFF,0x7FFFFFFFFFFFFFFF); mod(a,2)": tests(931).expectedErrContains = "mod() expects integer values"
+  tests(931).expr = "a=(-0xFFFFFFFFFFFFFFFF,-0x7FFFFFFFFFFFFFFF,0x7FFFFFFFFFFFFFFF); mod(a,2)": tests(931).expectedErrContains = "numeric error in mod()" ' [spec] first element is past 2^53
   tests(932).expr = "a=(-0x7FFFFFFFFFFFFFFF,0x7FFFFFFFFFFFFFFF); a>>1": tests(932).expected = "(-4611686018427387904, 4611686018427387903)"
   tests(933).expr = "a=(0x7FFFFFFFFFFFFFFF,0x7FFFFFFFFFFFFFFF); b=(2,2); a+b": tests(933).expected = "(9223372036854775809, 9223372036854775809)"
   tests(934).expr = "-0x7FFFFFFFFFFFFFFF-2": tests(934).expected = "-9.223372036854776e+018"
@@ -5120,7 +5120,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(943).expr = "3.68934881474191e+19>>1": tests(943).expectedErrContains = "bitwise operands must be integer values"
   tests(944).expr = "3.68934881474191e+19/2": tests(944).expected = "1.844674407370955e+019"
   tests(945).expr = "3.68934881474191e+19**0.5": tests(945).expected = "6074000999.952098"
-  tests(946).expr = "3.68934881474191e+19%3": tests(946).expectedErrContains = "modulo operands must be integer values"
+  tests(946).expr = "3.68934881474191e+19%3": tests(946).expectedErrContains = "numeric error in expression" ' [spec] float past 2^53
   tests(947).expr = "sum(18446744073709551614,1)": tests(947).expected = "18446744073709551615"
   tests(948).expr = "max(3,18446744073709551615)": tests(948).expected = "18446744073709551615"
   tests(949).expr = "min(18446744073709551615,5)": tests(949).expected = "5"
@@ -6334,6 +6334,35 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2132).expr = "x=1.0/0.0; tan(x)": tests(2132).expected = "nan" ' [spec]
   tests(2133).expr = "x=-1.0/0.0; cos(x)": tests(2133).expected = "nan" ' [spec]
   tests(2134).expr = "sin(9007199254740992)": tests(2134).expectedErrContains = "numeric error in sin()" ' [spec] finite |theta| >= 2^53 stays an error
+  tests(2135).expr = "5.5%(-2)": tests(2135).expected = "1.5" ' [spec] fmod sign follows the dividend
+  tests(2136).expr = "(-5.5)%2": tests(2136).expected = "-1.5" ' [spec]
+  tests(2137).expr = "7.5%2.5": tests(2137).expected = "0" ' [spec] zero remainder is exact 0
+  tests(2138).expr = "5.5%1.5": tests(2138).expected = "1" ' [spec] Bound H
+  tests(2139).expr = "1e20%3": tests(2139).expectedErrContains = "numeric error in expression" ' [spec] float past 2^53
+  tests(2140).expr = "mod(2**60,3)": tests(2140).expected = "1" ' [spec] both exact ints
+  tests(2141).expr = "mod(2**60,3.0)": tests(2141).expected = "1" ' [spec] 3.0 is exact
+  tests(2142).expr = "mod(2**53-1,1.5)": tests(2142).expected = "1" ' [spec] below the 2^53 cutoff
+  tests(2143).expr = "mod(2**53,1.5)": tests(2143).expectedErrContains = "numeric error in mod()" ' [spec]
+  tests(2144).expr = "(2**53)%1.5": tests(2144).expectedErrContains = "numeric error in expression" ' [spec]
+  tests(2145).expr = "mod(2**60,1.5)": tests(2145).expectedErrContains = "numeric error in mod()" ' [spec]
+  tests(2146).expr = "(2**60)%1.5": tests(2146).expectedErrContains = "numeric error in expression" ' [spec]
+  tests(2147).expr = "mod(2**60,inf)": tests(2147).expected = "1152921504606846976" ' [spec] inf divisor returns the dividend
+  tests(2148).expr = "mod(2**60,-inf)": tests(2148).expected = "1152921504606846976" ' [spec]
+  tests(2149).expr = "mod(nan,2**60)": tests(2149).expected = "nan" ' [spec] NaN before the wide-int check
+  tests(2150).expr = "mod(inf,2**60)": tests(2150).expected = "nan" ' [spec] inf dividend before the wide-int check
+  tests(2151).expr = "mod((5.5,7),2)": tests(2151).expected = "(1.5,1)" ' [spec] elementwise
+  tests(2152).expr = "mod((),1.5)": tests(2152).expected = "()" ' [spec]
+  tests(2153).expr = "()%1.5": tests(2153).expected = "()" ' [spec]
+  tests(2154).expr = "mod(1.5,0)": tests(2154).expectedErrContains = "numeric error in mod()" ' [spec]
+  tests(2155).expr = "1.5%0": tests(2155).expectedErrContains = "incompatible operands" ' [spec]
+  tests(2156).expr = "mod(inf,0)": tests(2156).expected = "nan" ' [spec] inf dividend before zero
+  tests(2157).expr = "mod(5.5,-2)": tests(2157).expected = "1.5" ' [spec] function matches the operator
+  tests(2158).expr = "mod(2**64,7)": tests(2158).expectedErrContains = "numeric error in mod()" ' [spec] float past 2^53
+  tests(2159).expr = "mod(2**100,7)": tests(2159).expectedErrContains = "numeric error in mod()" ' [spec]
+  tests(2160).expr = "(2**100)%7": tests(2160).expectedErrContains = "numeric error in expression" ' [spec]
+  tests(2161).expr = "mod(1.5,2**100)": tests(2161).expectedErrContains = "numeric error in mod()" ' [spec] wide float divisor
+  tests(2162).expr = "mod(-(2**100),7)": tests(2162).expectedErrContains = "numeric error in mod()" ' [spec]
+  tests(2163).expr = "mod(1e20,inf)": tests(2163).expected = "1.000000000000000e+20" ' [spec] inf divisor returns the wide float
 
   dim uniqueTotal as Integer
   dim duplicateTotal as Integer

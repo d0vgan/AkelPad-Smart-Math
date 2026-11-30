@@ -1244,10 +1244,10 @@ std::vector<TestCase> buildEdgeIntFloatCases() {
                  addConstTracked(p, "a", 100.0);
                  return expectEval(p, "mod(a,3)", "1", why);
                }});
-  t.push_back({"edge/mod double const fractional rejects", [](std::string& why) {
+  t.push_back({"edge/mod double const fractional", [](std::string& why) {
                  MathParser p;
                  addConstTracked(p, "a", 100.5);
-                 return expectEvalErrorContains(p, "mod(a,3)", "mod() expects integer values", why);
+                 return expectEval(p, "mod(a,3)", "1.5", why);
                }});
   t.push_back({"edge/mod builtin uint64-above-signed-range accepted", [](std::string& why) {
                 MathParser p;
@@ -1667,9 +1667,9 @@ std::vector<TestCase> buildEdgeIntFloatCases() {
                 MathParser p;
                 return expectEvalErrorContains(p, "a=(18446744073709551615,1); b=(1,2); c=a+b; c[0]&1", "bitwise operands must be integer values", why);
               }});
-  t.push_back({"edge/array mul uint64 max promotes to floating", [](std::string& why) {
+  t.push_back({"edge/array mul uint64 max modulo rejects wide float", [](std::string& why) {
                 MathParser p;
-                return expectEvalErrorContains(p, "a=(18446744073709551615,3); b=(3,4); c=a*b; mod(c[0],5)", "mod() expects integer values", why);
+                return expectEvalErrorContains(p, "a=(18446744073709551615,3); b=(3,4); c=a*b; mod(c[0],5)", "numeric error in mod()", why);
               }});
   t.push_back({"edge/scalar 2^53 float path restores signed exact int", [](std::string& why) {
                 MathParser p;
@@ -1843,15 +1843,15 @@ std::vector<TestCase> buildNanInfCases() {
                  addConstTracked(p, "x", kPosInf);
                  return expectEval(p, "uhex(x)", "inf", why);
                }});
-  t.push_back({"naninf/mod NaN rejects", [kQNaN](std::string& why) {
+  t.push_back({"naninf/mod NaN", [kQNaN](std::string& why) {
                  MathParser p;
                  addConstTracked(p, "x", kQNaN);
-                 return expectEvalErrorContains(p, "mod(x,3)", "mod() expects integer values", why);
+                 return expectEval(p, "mod(x,3)", "nan", why);
                }});
-  t.push_back({"naninf/mod +inf rejects", [kPosInf](std::string& why) {
+  t.push_back({"naninf/mod +inf", [kPosInf](std::string& why) {
                  MathParser p;
                  addConstTracked(p, "x", kPosInf);
-                 return expectEvalErrorContains(p, "mod(x,3)", "mod() expects integer values", why);
+                 return expectEval(p, "mod(x,3)", "nan", why);
                }});
   t.push_back({"naninf/gcd NaN rejects", [kQNaN](std::string& why) {
                  MathParser p;
@@ -1999,10 +1999,10 @@ std::vector<TestCase> buildNanInfCases() {
                  if (!expectEval(p, "sorted((nan,-3,4,inf,-inf))", "(nan,-inf,-3,4,inf)", why)) return false;
                  return true;
                }});
-  t.push_back({"naninf/array arg mod rejects +inf", [kPosInf](std::string& why) {
+  t.push_back({"naninf/array arg mod +inf", [kPosInf](std::string& why) {
                  MathParser p;
                  addConstTracked(p, "x", kPosInf);
-                 return expectEvalErrorContains(p, "mod((x,2),3)", "mod() expects integer values", why);
+                 return expectEval(p, "mod((x,2),3)", "(nan,2)", why);
                }});
   t.push_back({"naninf/2arg function hypot(+inf,3)", [kPosInf](std::string& why) {
                  MathParser p;
@@ -2071,10 +2071,10 @@ std::vector<TestCase> buildNanInfCases() {
                  addConstTracked(p, "x", kNegInf);
                  return expectEval(p, "sum((x,2,3))", "-inf", why);
                }});
-  t.push_back({"naninf/array arg mod rejects -inf", [kNegInf](std::string& why) {
+  t.push_back({"naninf/array arg mod -inf", [kNegInf](std::string& why) {
                  MathParser p;
                  addConstTracked(p, "x", kNegInf);
-                 return expectEvalErrorContains(p, "mod((x,2),3)", "mod() expects integer values", why);
+                 return expectEval(p, "mod((x,2),3)", "(nan,2)", why);
                }});
   t.push_back({"naninf/2arg function hypot(-inf,3)", [kNegInf](std::string& why) {
                  MathParser p;
@@ -4638,9 +4638,9 @@ static const ParityBasicCase kParityBasicFromSmokeCases[] = {
     {ParityBasicCase::Kind::ErrorContains, "8.1>>1", "bitwise operands must be integer values"} ,
     {ParityBasicCase::Kind::ErrorContains, "8<<1.2", "bitwise operands must be integer values"} ,
     {ParityBasicCase::Kind::ErrorContains, "~2.5", "bitwise operands must be integer values"} ,
-    {ParityBasicCase::Kind::ErrorContains, "5.5%2", "modulo operands must be integer values"} ,
-    {ParityBasicCase::Kind::ErrorContains, "5%2.2", "modulo operands must be integer values"} ,
-    {ParityBasicCase::Kind::ErrorContains, "2(1+2.5)%4.2", "modulo operands must be integer values"} ,
+    {ParityBasicCase::Kind::Expected, "5.5%2", "1.5"} ,
+    {ParityBasicCase::Kind::Expected, "5%2.2", "0.5999999999999996"} ,
+    {ParityBasicCase::Kind::Expected, "2(1+2.5)%4.2", "2.8"} ,
     {ParityBasicCase::Kind::Expected, "pow(2,3)", "8"} ,
     {ParityBasicCase::Kind::Expected, "prod(2,3,4)", "24"} ,
     {ParityBasicCase::Kind::ErrorContains, "pow", "function: pow("} ,
@@ -4766,7 +4766,7 @@ static const ParityBasicCase kParityBasicFromSmokeCases[] = {
     {ParityBasicCase::Kind::Expected, "0x7FFFFFFFFFFFFFFF**2", "8.507059173023462e+037"} ,
     {ParityBasicCase::Kind::Expected, "-0xFFFFFFFFFFFFFFFF+2", "-1.844674407370955e+019"} ,
     {ParityBasicCase::Kind::Expected, "-0xFFFFFFFFFFFFFFFF-2", "-1.844674407370955e+019"} ,
-    {ParityBasicCase::Kind::ErrorContains, "(-0xFFFFFFFFFFFFFFFF)%2", "modulo operands must be integer values"} ,
+    {ParityBasicCase::Kind::ErrorContains, "(-0xFFFFFFFFFFFFFFFF)%2", "numeric error in expression"} ,
     {ParityBasicCase::Kind::ErrorContains, "(-0xFFFFFFFFFFFFFFFF)>>1", "bitwise operands must be integer values"} ,
     {ParityBasicCase::Kind::Expected, "-0x7FFFFFFFFFFFFFFF+2", "-9223372036854775805"} ,
     {ParityBasicCase::Kind::Expected, "0xFFFFFFFFFFFFFFFF+0", "18446744073709551615"} ,
@@ -4784,14 +4784,14 @@ static const ParityBasicCase kParityBasicFromSmokeCases[] = {
     {ParityBasicCase::Kind::Expected, "0x7FFFFFFFFFFFFFFF*2", "18446744073709551614"} ,
     {ParityBasicCase::Kind::Expected, "a=(-0xFFFFFFFFFFFFFFFF,-0x7FFFFFFFFFFFFFFF,0x7FFFFFFFFFFFFFFF); b=(2,2,2); a+b", "(-1.844674407370955e+019, -9223372036854775805, 9223372036854775809)"} ,
     {ParityBasicCase::Kind::Expected, "a=(-0xFFFFFFFFFFFFFFFF,-0x7FFFFFFFFFFFFFFF,0x7FFFFFFFFFFFFFFF); b=(2,2,2); a*b", "(-3.689348814741911e+019, -1.844674407370955e+019, 18446744073709551614)"} ,
-    {ParityBasicCase::Kind::ErrorContains, "a=(-0xFFFFFFFFFFFFFFFF,-0x7FFFFFFFFFFFFFFF,0x7FFFFFFFFFFFFFFF); mod(a,2)", "mod() expects integer values"} ,
+    {ParityBasicCase::Kind::ErrorContains, "a=(-0xFFFFFFFFFFFFFFFF,-0x7FFFFFFFFFFFFFFF,0x7FFFFFFFFFFFFFFF); mod(a,2)", "numeric error in mod()"} ,
     {ParityBasicCase::Kind::ErrorContains, "a=(-0xFFFFFFFFFFFFFFFF,-0x7FFFFFFFFFFFFFFF,0x7FFFFFFFFFFFFFFF); a>>1", "bitwise operands must be integer values"} ,
     {ParityBasicCase::Kind::Expected, "a=(0xFFFFFFFFFFFFFFFF,0x7FFFFFFFFFFFFFFF,0x7FFFFFFFFFFFFFF); a>>1", "(9223372036854775807, 4611686018427387903, 288230376151711743)"} ,
     {ParityBasicCase::Kind::Expected, "a=(0xFFFFFFFFFFFFFFFF,0x7FFFFFFFFFFFFFFF,0x7FFFFFFFFFFFFFF); a<<1", "(3.68934881474191e+19, 18446744073709551614, 1152921504606846974)"} ,
     {ParityBasicCase::Kind::ErrorContains, "3.68934881474191e+19>>1", "bitwise operands must be integer values"} ,
     {ParityBasicCase::Kind::Expected, "3.68934881474191e+19/2", "1.844674407370955e+019"} ,
     {ParityBasicCase::Kind::Expected, "3.68934881474191e+19**0.5", "6074000999.952098"} ,
-    {ParityBasicCase::Kind::ErrorContains, "3.68934881474191e+19%3", "modulo operands must be integer values"} ,
+    {ParityBasicCase::Kind::ErrorContains, "3.68934881474191e+19%3", "numeric error in expression"} ,
     {ParityBasicCase::Kind::Expected, "uhex(product(18446744073709551615,1))", "0xFFFFFFFFFFFFFFFF"} ,
     {ParityBasicCase::Kind::Expected, "prod(-9223372036854775807,1)&1", "1"} ,
     {ParityBasicCase::Kind::Expected, "uhex(product(-9223372036854775807-1,-1))", "0x8000000000000000"} ,
@@ -5811,6 +5811,35 @@ static const ParityBasicCase kParityBasicFromSmokeCases[] = {
     {ParityBasicCase::Kind::ErrorContains, "dec(1:00)", "dec() expects integer values"} ,
     {ParityBasicCase::Kind::ErrorContains, "udec(1:00)", "udec() expects integer values"} ,
 #endif
+    {ParityBasicCase::Kind::Expected, "5.5%(-2)", "1.5"} ,
+    {ParityBasicCase::Kind::Expected, "(-5.5)%2", "-1.5"} ,
+    {ParityBasicCase::Kind::Expected, "7.5%2.5", "0"} ,
+    {ParityBasicCase::Kind::Expected, "5.5%1.5", "1"} ,
+    {ParityBasicCase::Kind::ErrorContains, "1e20%3", "numeric error in expression"} ,
+    {ParityBasicCase::Kind::Expected, "mod(2**60,3)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "mod(2**60,3.0)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "mod(2**53-1,1.5)", "1"} ,
+    {ParityBasicCase::Kind::ErrorContains, "mod(2**53,1.5)", "numeric error in mod()"} ,
+    {ParityBasicCase::Kind::ErrorContains, "(2**53)%1.5", "numeric error in expression"} ,
+    {ParityBasicCase::Kind::ErrorContains, "mod(2**60,1.5)", "numeric error in mod()"} ,
+    {ParityBasicCase::Kind::ErrorContains, "(2**60)%1.5", "numeric error in expression"} ,
+    {ParityBasicCase::Kind::Expected, "mod(2**60,inf)", "1152921504606846976"} ,
+    {ParityBasicCase::Kind::Expected, "mod(2**60,-inf)", "1152921504606846976"} ,
+    {ParityBasicCase::Kind::Expected, "mod(nan,2**60)", "nan"} ,
+    {ParityBasicCase::Kind::Expected, "mod(inf,2**60)", "nan"} ,
+    {ParityBasicCase::Kind::Expected, "mod((5.5,7),2)", "(1.5,1)"} ,
+    {ParityBasicCase::Kind::Expected, "mod((),1.5)", "()"} ,
+    {ParityBasicCase::Kind::Expected, "()%1.5", "()"} ,
+    {ParityBasicCase::Kind::ErrorContains, "mod(1.5,0)", "numeric error in mod()"} ,
+    {ParityBasicCase::Kind::ErrorContains, "1.5%0", "incompatible operands"} ,
+    {ParityBasicCase::Kind::Expected, "mod(inf,0)", "nan"} ,
+    {ParityBasicCase::Kind::Expected, "mod(5.5,-2)", "1.5"} ,
+    {ParityBasicCase::Kind::ErrorContains, "mod(2**64,7)", "numeric error in mod()"} ,
+    {ParityBasicCase::Kind::ErrorContains, "mod(2**100,7)", "numeric error in mod()"} ,
+    {ParityBasicCase::Kind::ErrorContains, "(2**100)%7", "numeric error in expression"} ,
+    {ParityBasicCase::Kind::ErrorContains, "mod(1.5,2**100)", "numeric error in mod()"} ,
+    {ParityBasicCase::Kind::ErrorContains, "mod(-(2**100),7)", "numeric error in mod()"} ,
+    {ParityBasicCase::Kind::Expected, "mod(1e20,inf)", "1.000000000000000e+20"} ,
 };
 
 static const ParityBasicCase kParityTimeFromSmokeCases[] = {

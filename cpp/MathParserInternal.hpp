@@ -428,6 +428,19 @@ namespace smartmath_internal {
   bool tryGetSignedIntFromScalar(const EvalValue::ScalarValue& s, SmInt& outI);
   bool tryGetExactSignMagnitudeFromScalar(const EvalValue::ScalarValue& s, bool& isNeg, SmUInt& mag);
   EvalValue makeScalarFromSignMagnitude(bool isNeg, SmUInt mag);
+  /// Float `%` / `mod` after the integer path declines the pair.
+  /// Applied: `out` set. ZeroDivisor / NumericRange: caller chooses the error text.
+  /// NotApplicable: time, a nonzero imaginary part, or both operands are exact ints.
+  enum class FloatModuloStatus {
+    Applied,
+    ZeroDivisor,
+    NumericRange,
+    NotApplicable
+  };
+  FloatModuloStatus tryApplyFloatModulo(
+      const EvalValue::ScalarValue& dividend,
+      const EvalValue::ScalarValue& divisor,
+      EvalValue& out);
   bool tryGetBothExactSignedIntNoSmUIntWrapFromScalars(
     const EvalValue::ScalarValue& a,
     const EvalValue::ScalarValue& b,

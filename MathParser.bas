@@ -15,6 +15,8 @@ declare function libc_tan alias "tan" (byval x as double) as double
 declare function libc_log10 alias "log10" (byval x as double) as double
 declare function libc_frexp alias "frexp" (byval x as double, byref ex as long) as double
 declare function libc_ldexp alias "ldexp" (byval x as double, byval ex as long) as double
+'' CRT fmod, not FB's float Mod (same large-magnitude reason as sin/cos/tan).
+declare function libc_fmod alias "fmod" (byval x as double, byval y as double) as double
 end extern
 '' SM_FIXED_WIDTH_END
 
@@ -40,6 +42,10 @@ end function
 
 private function LibLdexp(byval x as SmFloat, byval ex as Long) as SmFloat
   return libc_ldexp(x, ex)
+end function
+
+private function LibFmod(byval x as SmFloat, byval y as SmFloat) as SmFloat
+  return libc_fmod(x, y)
 end function
 
 const FB_STR_AT as string = " at "
@@ -1443,7 +1449,7 @@ dim shared as BuiltinMetaRow K_BUILTIN_META_ROWS(0 to FUNC__COUNT - 1) = { _
   (BUILTIN_FLAG_UNARY or BUILTIN_FLAG_INTEGER_ONLY, 1, 1, BHK_N, USK_NONE, BC_FACTORINT), _ ' Factorint
   (0u, 1, BUILTIN_META_ARITY_UNBOUNDED, BHK_DOTDOTDOT, USK_NONE, BC_AGGREGATE), _ ' Avg
   (0u, 1, BUILTIN_META_ARITY_UNBOUNDED, BHK_DOTDOTDOT, USK_NONE, BC_AGGREGATE), _ ' Mean
-  (BUILTIN_FLAG_INTEGER_ONLY, 2, 2, BHK_VALUE_DIVISOR, USK_NONE, BC_MOD), _ ' Mod
+  (0u, 2, 2, BHK_VALUE_DIVISOR, USK_NONE, BC_MOD), _ ' Mod
   (0u, 3, 3, BHK_VALUE_MIN_MAX, USK_NONE, BC_SCALAR_BINARY), _ ' Clamp
   (0u, 2, 2, BHK_X_Y, USK_NONE, BC_SCALAR_BINARY), _ ' Hypot
   (BUILTIN_FLAG_INTEGER_ONLY, 2, 2, BHK_A_B, USK_NONE, BC_SCALAR_BINARY), _ ' Gcd
@@ -9030,7 +9036,7 @@ private function ValueApplyBinaryScalars(byref leftS as ScalarValue, byref right
   return TRUE
 end function
 
-declare function ValueApplyBinarySmIntScalars(byref leftS as ScalarValue, byref rightS as ScalarValue, byval op as OperatorBitNameId, byref outV as EvalValue) as Boolean
+declare function ValueApplyBinarySmIntScalars(byref leftS as ScalarValue, byref rightS as ScalarValue, byval op as OperatorBitNameId, byref outV as EvalValue) as Integer
 declare function ApplyScalarBinaryMathFunctionScalars(byref leftS as ScalarValue, byref rightS as ScalarValue, byval fnId as Integer, byref outV as EvalValue) as Boolean
 
 private const MAP_BINARY_OP_NUMERIC as Integer = 1
@@ -9051,7 +9057,17 @@ declare function MapBinaryBroadcastScalarsImpl( _
   byval op as UByte, _
   byval intOp as OperatorBitNameId, _
   byval fnId as Integer, _
-  byref outV as EvalValue) as Boolean
+  byref outV as EvalValue) as Integer
+
+'' Status for this broadcast only. 0 is success. FreeBASIC TRUE is -1, so test status = APPLY_OK.
+private const APPLY_OK as Integer = 0
+private const APPLY_FAIL as Integer = 1
+private const MOD_ERR_RANGE as Integer = 2
+
+private function ApplyStatusFromBoolean(byval ok as Boolean) as Integer
+  if ok then return APPLY_OK
+  return APPLY_FAIL
+end function
 
 private function RejectSmIntBinaryOperands(byref leftV as EvalValue, byref rightV as EvalValue, byval isModulo as Boolean) as Boolean
   if Parser_SupportTimeValues then
@@ -9073,15 +9089,15 @@ private function RejectSmIntBinaryOperands(byref leftV as EvalValue, byref right
   return FALSE
 end function
 
-private function ApplyBinaryEvalPolicy(byval kind as Integer, byref leftV as EvalValue, byref rightV as EvalValue, byval op as UByte, byval intOp as OperatorBitNameId, byval fnId as Integer, byref outV as EvalValue, byval tryTimeFirst as Boolean) as Boolean
+private function ApplyBinaryEvalPolicy(byval kind as Integer, byref leftV as EvalValue, byref rightV as EvalValue, byval op as UByte, byval intOp as OperatorBitNameId, byval fnId as Integer, byref outV as EvalValue, byval tryTimeFirst as Boolean) as Integer
   if tryTimeFirst then
     if ValueApplyBinaryTimeAware(leftV, rightV, op, outV) then
-      return (gSession.parseError = FALSE)
+      return ApplyStatusFromBoolean(gSession.parseError = FALSE)
     end if
   end if
   if kind = BSD_INT then
     if RejectSmIntBinaryOperands(leftV, rightV, intOp = OP_BIT_MOD) then
-      return FALSE
+      return APPLY_FAIL
     end if
   end if
   dim mode as Integer = MAP_BINARY_OP_NUMERIC
@@ -9089,67 +9105,68 @@ private function ApplyBinaryEvalPolicy(byval kind as Integer, byref leftV as Eva
     case BSD_NUMERIC: mode = MAP_BINARY_OP_NUMERIC
     case BSD_INT: mode = MAP_BINARY_OP_SMINT
     case BSD_SCALAR_MATH: mode = MAP_BINARY_OP_SCALAR_MATH
-    case else: return FALSE
+    case else: return APPLY_FAIL
   end select
   return MapBinaryBroadcastScalarsImpl(FALSE, mode, leftV, rightV, op, intOp, fnId, outV)
 end function
 
-private function TryMapBinaryPair(byval mode as Integer, byref leftS as ScalarValue, byref rightS as ScalarValue, byval op as UByte, byval intOp as OperatorBitNameId, byval fnId as Integer, byref outV as EvalValue) as Boolean
+private function TryMapBinaryPair(byval mode as Integer, byref leftS as ScalarValue, byref rightS as ScalarValue, byval op as UByte, byval intOp as OperatorBitNameId, byval fnId as Integer, byref outV as EvalValue) as Integer
   select case mode
     case MAP_BINARY_OP_NUMERIC
-      return ValueApplyBinaryScalars(leftS, rightS, op, outV)
+      return ApplyStatusFromBoolean(ValueApplyBinaryScalars(leftS, rightS, op, outV))
     case MAP_BINARY_OP_SMINT
       return ValueApplyBinarySmIntScalars(leftS, rightS, intOp, outV)
     case MAP_BINARY_OP_SCALAR_MATH
-      return ApplyScalarBinaryMathFunctionScalars(leftS, rightS, fnId, outV)
+      return ApplyStatusFromBoolean(ApplyScalarBinaryMathFunctionScalars(leftS, rightS, fnId, outV))
   end select
-  return FALSE
+  return APPLY_FAIL
 end function
 
-private function MapBinaryBroadcastPair(byval useTimeOps as Boolean, byval mode as Integer, byref leftS as ScalarValue, byref rightS as ScalarValue, byval op as UByte, byval intOp as OperatorBitNameId, byval fnId as Integer, byref outV as EvalValue) as Boolean
+private function MapBinaryBroadcastPair(byval useTimeOps as Boolean, byval mode as Integer, byref leftS as ScalarValue, byref rightS as ScalarValue, byval op as UByte, byval intOp as OperatorBitNameId, byval fnId as Integer, byref outV as EvalValue) as Integer
   '' A mixed array is a duration on some elements only. A pair with no duration uses
   '' numeric arithmetic. A failed duration pair (duration*duration, plain/duration)
   '' must not fall through to that numeric path.
   if useTimeOps then
     if ScalarIsTime(leftS) orelse ScalarIsTime(rightS) then
-      return ApplyTimeBinaryScalars(leftS, rightS, op, outV)
+      return ApplyStatusFromBoolean(ApplyTimeBinaryScalars(leftS, rightS, op, outV))
     end if
   end if
   return TryMapBinaryPair(mode, leftS, rightS, op, intOp, fnId, outV)
 end function
 
-private function MapBinaryBroadcastArrayPair(byval useTimeOps as Boolean, byval mode as Integer, byref leftArr as EvalValue, byref rightArr as EvalValue, byval op as UByte, byval intOp as OperatorBitNameId, byval fnId as Integer, byref outV as EvalValue) as Boolean
-  if ValueArrayLen(leftArr) <> ValueArrayLen(rightArr) then return FALSE
+private function MapBinaryBroadcastArrayPair(byval useTimeOps as Boolean, byval mode as Integer, byref leftArr as EvalValue, byref rightArr as EvalValue, byval op as UByte, byval intOp as OperatorBitNameId, byval fnId as Integer, byref outV as EvalValue) as Integer
+  if ValueArrayLen(leftArr) <> ValueArrayLen(rightArr) then return APPLY_FAIL
   dim lb as Integer = lbound(leftArr.arr)
   dim ub as Integer = ubound(leftArr.arr)
   ValueInitArrayLike(outV, lb, ub)
   for i as Integer = lb to ub
     dim r as EvalValue
-    if MapBinaryBroadcastPair(useTimeOps, mode, leftArr.arr(i), rightArr.arr(i), op, intOp, fnId, r) = FALSE then return FALSE
+    dim st as Integer = MapBinaryBroadcastPair(useTimeOps, mode, leftArr.arr(i), rightArr.arr(i), op, intOp, fnId, r)
+    if st <> APPLY_OK then return st
     ValueSetArrayElemFromScalar(outV, i, r)
   next i
-  return TRUE
+  return APPLY_OK
 end function
 
-private function MapBinaryBroadcastArrayScalar(byval useTimeOps as Boolean, byval mode as Integer, byref arrV as EvalValue, byref scalarS as ScalarValue, byval scalarOnLeft as Boolean, byval op as UByte, byval intOp as OperatorBitNameId, byval fnId as Integer, byref outV as EvalValue) as Boolean
+private function MapBinaryBroadcastArrayScalar(byval useTimeOps as Boolean, byval mode as Integer, byref arrV as EvalValue, byref scalarS as ScalarValue, byval scalarOnLeft as Boolean, byval op as UByte, byval intOp as OperatorBitNameId, byval fnId as Integer, byref outV as EvalValue) as Integer
   dim lb as Integer = lbound(arrV.arr)
   dim ub as Integer = ubound(arrV.arr)
   ValueInitArrayLike(outV, lb, ub)
   for i as Integer = lb to ub
     dim r as EvalValue
-    dim ok as Boolean
+    dim st as Integer
     if scalarOnLeft then
-      ok = MapBinaryBroadcastPair(useTimeOps, mode, scalarS, arrV.arr(i), op, intOp, fnId, r)
+      st = MapBinaryBroadcastPair(useTimeOps, mode, scalarS, arrV.arr(i), op, intOp, fnId, r)
     else
-      ok = MapBinaryBroadcastPair(useTimeOps, mode, arrV.arr(i), scalarS, op, intOp, fnId, r)
+      st = MapBinaryBroadcastPair(useTimeOps, mode, arrV.arr(i), scalarS, op, intOp, fnId, r)
     end if
-    if ok = FALSE then return FALSE
+    if st <> APPLY_OK then return st
     ValueSetArrayElemFromScalar(outV, i, r)
   next i
-  return TRUE
+  return APPLY_OK
 end function
 
-private function MapBinaryBroadcastScalarsImpl(byval useTimeOps as Boolean, byval mode as Integer, byref leftV as EvalValue, byref rightV as EvalValue, byval op as UByte, byval intOp as OperatorBitNameId, byval fnId as Integer, byref outV as EvalValue) as Boolean
+private function MapBinaryBroadcastScalarsImpl(byval useTimeOps as Boolean, byval mode as Integer, byref leftV as EvalValue, byref rightV as EvalValue, byval op as UByte, byval intOp as OperatorBitNameId, byval fnId as Integer, byref outV as EvalValue) as Integer
   if leftV.kind = VK_SCALAR andalso rightV.kind = VK_SCALAR then
     return MapBinaryBroadcastPair(useTimeOps, mode, leftV.scalarValue, rightV.scalarValue, op, intOp, fnId, outV)
   end if
@@ -9163,7 +9180,7 @@ private function MapBinaryBroadcastScalarsImpl(byval useTimeOps as Boolean, byva
 end function
 
 private function MapTimeBinaryBroadcastScalars(byref leftV as EvalValue, byref rightV as EvalValue, byval op as UByte, byref outV as EvalValue) as Boolean
-  return MapBinaryBroadcastScalarsImpl(TRUE, MAP_BINARY_OP_NUMERIC, leftV, rightV, op, OP_BIT_NONE, -1, outV)
+  return MapBinaryBroadcastScalarsImpl(TRUE, MAP_BINARY_OP_NUMERIC, leftV, rightV, op, OP_BIT_NONE, -1, outV) = APPLY_OK
 end function
 
 private function ApplyTimeBinaryScalars(byref leftS as ScalarValue, byref rightS as ScalarValue, byval op as UByte, byref outV as EvalValue) as Boolean
@@ -9257,7 +9274,7 @@ private function ValueApplyBinaryTimeAware(byref leftV as EvalValue, byref right
 end function
 
 private function ValueApplyBinary(byref leftV as EvalValue, byref rightV as EvalValue, byval op as UByte, byref outV as EvalValue) as Boolean
-  return ApplyBinaryEvalPolicy(BSD_NUMERIC, leftV, rightV, op, OP_BIT_NONE, -1, outV, FALSE)
+  return ApplyBinaryEvalPolicy(BSD_NUMERIC, leftV, rightV, op, OP_BIT_NONE, -1, outV, FALSE) = APPLY_OK
 end function
 
 private function ApplyScalarBinaryMathFunctionScalars(byref leftS as ScalarValue, byref rightS as ScalarValue, byval fnId as Integer, byref outV as EvalValue) as Boolean
@@ -9329,7 +9346,73 @@ private function ApplyScalarBinaryMathFunctionScalars(byref leftS as ScalarValue
 end function
 
 private function ApplyScalarBinaryMathFunctionValues(byref leftV as EvalValue, byref rightV as EvalValue, byval fnId as Integer, byref outV as EvalValue) as Boolean
-  return ApplyBinaryEvalPolicy(BSD_SCALAR_MATH, leftV, rightV, 0, OP_BIT_NONE, fnId, outV, FALSE)
+  return ApplyBinaryEvalPolicy(BSD_SCALAR_MATH, leftV, rightV, 0, OP_BIT_NONE, fnId, outV, FALSE) = APPLY_OK
+end function
+
+private const FLOAT_MOD_SKIP as Integer = 0
+private const FLOAT_MOD_APPLIED as Integer = 1
+private const FLOAT_MOD_ZERO as Integer = 2
+private const FLOAT_MOD_RANGE as Integer = 3
+
+'' Exact magnitude below 2^mantissa, with the dividend/divisor sign. Caller checks the limit.
+private function SmFloatFromExactMag(byval isNeg as Boolean, byval mag as SmUInt) as SmFloat
+  dim f as SmFloat = SmCFloat(mag)
+  if isNeg then return -f
+  return f
+end function
+
+'' Float remainder. Both-exact pairs stay on the integer path (return SKIP).
+private function TryApplyFloatModulo(byref dividend as ScalarValue, byref divisor as ScalarValue, byref outV as EvalValue) as Integer
+  if ScalarIsTime(dividend) orelse ScalarIsTime(divisor) then return FLOAT_MOD_SKIP
+  if Parser_SupportComplexNumbers then
+    if ScalarHasNonzeroImaginaryPart(dividend) orelse ScalarHasNonzeroImaginaryPart(divisor) then return FLOAT_MOD_SKIP
+  end if
+
+  if IsNaNValue(dividend.scalar) orelse IsNaNValue(divisor.scalar) then
+    ValueSetScalar(outV, MakeNaN())
+    return FLOAT_MOD_APPLIED
+  end if
+  if IsInfValue(dividend.scalar) then
+    ValueSetScalar(outV, MakeNaN())
+    return FLOAT_MOD_APPLIED
+  end if
+  if IsInfValue(divisor.scalar) then
+    EvalScalarFromScalarValue(dividend, outV)
+    return FLOAT_MOD_APPLIED
+  end if
+
+  dim aNeg as Boolean, bNeg as Boolean
+  dim aMag as SmUInt, bMag as SmUInt
+  dim aExact as Boolean = TryGetExactSignMagnitudeScalar(dividend, aNeg, aMag)
+  dim bExact as Boolean = TryGetExactSignMagnitudeScalar(divisor, bNeg, bMag)
+  if aExact andalso bExact then return FLOAT_MOD_SKIP
+
+  dim divisorZero as Boolean
+  if bExact then
+    divisorZero = (bMag = SmCUInt(0))
+  else
+    divisorZero = (divisor.scalar = 0.0)
+  end if
+  if divisorZero then return FLOAT_MOD_ZERO
+
+  '' Same cutoff as sin: |v| >= 2^53 has lost low integer bits, exact int or float.
+  if aExact then
+    if IsMagBelowExactFloatLimit(aMag) = FALSE then return FLOAT_MOD_RANGE
+  elseif abs(dividend.scalar) >= SM_MAX_EXACT_INT_FROM_FLOAT then
+    return FLOAT_MOD_RANGE
+  end if
+  if bExact then
+    if IsMagBelowExactFloatLimit(bMag) = FALSE then return FLOAT_MOD_RANGE
+  elseif abs(divisor.scalar) >= SM_MAX_EXACT_INT_FROM_FLOAT then
+    return FLOAT_MOD_RANGE
+  end if
+
+  dim af as SmFloat = dividend.scalar
+  dim bf as SmFloat = divisor.scalar
+  if aExact then af = SmFloatFromExactMag(aNeg, aMag)
+  if bExact then bf = SmFloatFromExactMag(bNeg, bMag)
+  ValueSetScalarMaybeExact(outV, LibFmod(af, bf))
+  return FLOAT_MOD_APPLIED
 end function
 
 private function TryShiftLeftSmUIntMaybeExact( _
@@ -9346,14 +9429,14 @@ private function TryShiftLeftSmUIntMaybeExact( _
   return TRUE
 end function
 
-private function ValueApplyBinarySmIntScalars(byref leftS as ScalarValue, byref rightS as ScalarValue, byval op as OperatorBitNameId, byref outV as EvalValue) as Boolean
+private function ValueApplyBinarySmIntScalars(byref leftS as ScalarValue, byref rightS as ScalarValue, byval op as OperatorBitNameId, byref outV as EvalValue) as Integer
   dim requiresIntegers as Boolean = (op = OP_BIT_SHL orelse op = OP_BIT_SHR orelse op = OP_BIT_AND orelse op = OP_BIT_XOR orelse op = OP_BIT_OR)
   dim l as SmInt, r as SmInt
 
   if op = OP_BIT_SHL then
     dim luShl as SmUInt, ruShl as SmUInt
     if TryGetExactNonNegativeSmUIntScalar(leftS, luShl) andalso TryGetExactNonNegativeSmUIntScalar(rightS, ruShl) then
-      return TryShiftLeftSmUIntMaybeExact(outV, luShl, leftS.scalar, ruShl)
+      return ApplyStatusFromBoolean(TryShiftLeftSmUIntMaybeExact(outV, luShl, leftS.scalar, ruShl))
     end if
   end if
 
@@ -9362,49 +9445,53 @@ private function ValueApplyBinarySmIntScalars(byref leftS as ScalarValue, byref 
     dim ru as SmUInt = rightS.exactUInt
     select case op
       case OP_BIT_SHL
-        return TryShiftLeftSmUIntMaybeExact(outV, lu, leftS.scalar, ru)
+        return ApplyStatusFromBoolean(TryShiftLeftSmUIntMaybeExact(outV, lu, leftS.scalar, ru))
       case OP_BIT_SHR
-        if ru > SmCUInt(SM_MAX_SHIFT) then return FALSE
+        if ru > SmCUInt(SM_MAX_SHIFT) then return APPLY_FAIL
         ValueSetSmUInt(outV, lu shr CInt(ru))
-        return TRUE
+        return APPLY_OK
       case OP_BIT_AND
         ValueSetSmUInt(outV, lu and ru)
-        return TRUE
+        return APPLY_OK
       case OP_BIT_XOR
         ValueSetSmUInt(outV, lu xor ru)
-        return TRUE
+        return APPLY_OK
       case OP_BIT_OR
         ValueSetSmUInt(outV, lu or ru)
-        return TRUE
+        return APPLY_OK
       case OP_BIT_MOD
-        if ru = SmCUInt(0) then return FALSE
+        if ru = SmCUInt(0) then return APPLY_FAIL
         ValueSetSmUInt(outV, lu mod ru)
-        return TRUE
+        return APPLY_OK
     end select
   end if
 
   if op = OP_BIT_MOD then
     dim lNeg as Boolean, rNeg as Boolean
     dim lMag as SmUInt, rMag as SmUInt
-    if (TryGetExactSignMagnitudeScalar(leftS, lNeg, lMag) = FALSE) orelse (TryGetExactSignMagnitudeScalar(rightS, rNeg, rMag) = FALSE) then
-      SetParseErrorById(PARSE_ERR_MODULO_INTEGER_OPERANDS)
-      return FALSE
+    if TryGetExactSignMagnitudeScalar(leftS, lNeg, lMag) andalso TryGetExactSignMagnitudeScalar(rightS, rNeg, rMag) then
+      if rMag = SmCUInt(0) then return APPLY_FAIL
+      ValueSetFromSignMagnitude(outV, lNeg, lMag mod rMag)
+      return APPLY_OK
     end if
-    if rMag = SmCUInt(0) then return FALSE
-    ValueSetFromSignMagnitude(outV, lNeg, lMag mod rMag)
-    return TRUE
+    dim floatMod as Integer = TryApplyFloatModulo(leftS, rightS, outV)
+    if floatMod = FLOAT_MOD_APPLIED then return APPLY_OK
+    if floatMod = FLOAT_MOD_ZERO then return APPLY_FAIL
+    if floatMod = FLOAT_MOD_RANGE then return MOD_ERR_RANGE
+    SetParseErrorById(PARSE_ERR_MODULO_INTEGER_OPERANDS)
+    return APPLY_FAIL
   end if
 
   if requiresIntegers then
     if (TryGetExactSmIntScalar(leftS, l) = FALSE) orelse (TryGetExactSmIntScalar(rightS, r) = FALSE) then
       SetParseErrorById(PARSE_ERR_BITWISE_INTEGER_OPERANDS)
-      return FALSE
+      return APPLY_FAIL
     end if
   end if
 
   select case op
     case OP_BIT_SHL
-      if r < 0 orelse r > SM_MAX_SHIFT then return FALSE
+      if r < 0 orelse r > SM_MAX_SHIFT then return APPLY_FAIL
       '' Out of SmInt range: float l * 2^r, same as the SmUInt overflow path.
       '' Bounds go through variables: fbc -arch x86_64 shifts the SM_INT_MIN const logically.
       dim shlLo as SmInt = SM_INT_MIN
@@ -9417,7 +9504,7 @@ private function ValueApplyBinarySmIntScalars(byref leftS as ScalarValue, byref 
         ValueSetSmInt(outV, l shl r)
       end if
     case OP_BIT_SHR
-      if r < 0 orelse r > SM_MAX_SHIFT then return FALSE
+      if r < 0 orelse r > SM_MAX_SHIFT then return APPLY_FAIL
       ValueSetSmInt(outV, l shr r)
     case OP_BIT_AND
       ValueSetSmInt(outV, l and r)
@@ -9426,12 +9513,12 @@ private function ValueApplyBinarySmIntScalars(byref leftS as ScalarValue, byref 
     case OP_BIT_OR
       ValueSetSmInt(outV, l or r)
     case else
-      return FALSE
+      return APPLY_FAIL
   end select
-  return TRUE
+  return APPLY_OK
 end function
 
-private function ValueApplyBinarySmInt(byref leftV as EvalValue, byref rightV as EvalValue, byval op as OperatorBitNameId, byref outV as EvalValue) as Boolean
+private function ValueApplyBinarySmInt(byref leftV as EvalValue, byref rightV as EvalValue, byval op as OperatorBitNameId, byref outV as EvalValue) as Integer
   return ApplyBinaryEvalPolicy(BSD_INT, leftV, rightV, 0, op, -1, outV, FALSE)
 end function
 
@@ -9849,8 +9936,13 @@ private function ApplySmIntParserOp(byref leftV as EvalValue, byref rightV as Ev
     ValueSetSmInt(outV, 0)
     return TRUE
   end if
-  if ValueApplyBinarySmInt(leftV, rightV, op, outV) = FALSE then
-    SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
+  dim st as Integer = ValueApplyBinarySmInt(leftV, rightV, op, outV)
+  if st <> APPLY_OK then
+    if gSession.parseError = FALSE andalso op = OP_BIT_MOD andalso st = MOD_ERR_RANGE then
+      SetParseErrorById(PARSE_ERR_NUMERIC_ERROR_IN_EXPRESSION)
+    else
+      SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
+    end if
     return FALSE
   end if
   return TRUE
@@ -9861,7 +9953,7 @@ private function ApplyBinaryParserOp(byref leftV as EvalValue, byref rightV as E
     ValueSetSmInt(outV, 0)
     return TRUE
   end if
-  if ApplyBinaryEvalPolicy(BSD_NUMERIC, leftV, rightV, op, OP_BIT_NONE, -1, outV, TRUE) = FALSE then
+  if ApplyBinaryEvalPolicy(BSD_NUMERIC, leftV, rightV, op, OP_BIT_NONE, -1, outV, TRUE) <> APPLY_OK then
     SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
     return FALSE
   end if
@@ -12823,7 +12915,7 @@ private function TryHandleBuiltinScalarBinary(byval fnId as Integer, byref fnNam
       end if
       return TRUE
     case FUNC_MOD
-      if ValueApplyBinarySmInt(args(0), args(1), OP_BIT_MOD, outV) = FALSE andalso gSession.parseError = FALSE then
+      if ValueApplyBinarySmInt(args(0), args(1), OP_BIT_MOD, outV) <> APPLY_OK andalso gSession.parseError = FALSE then
         SetBinaryBuiltinBroadcastFailure(fnName, args(0), args(1), 2)
       end if
       return TRUE

@@ -54,6 +54,26 @@ coding-standards owns the two-tier rule (provenance preserve vs float promote). 
 - **Must stay float (no exact metadata):** large integer-looking float products near mantissa loss, e.g. `(2**51-8)*((5/2)+1e-12)`; any float-op result with `|v| ≥ B` even if `v == trunc(v)`; non-integer input decimals (`1.5`).
 - **Provenance still exact at full SmInt/SmUInt range:** `1+1`, `sqrt(81)`, `hypot(3,4)`, all-exact `sum(1,2)`, `floor(1.7)`, digit-exact literals (`1`, `1.0`, `67108864.0`, `0.123e4`), and verified reconstruct including large unsigned bases (`pow(2**62,1/2)`, `pow((2**32-1)**2,1/2)`) — Bound H does not apply to that stamp. Non-perfect large roots stay float (`pow(2**63,1/2)`).
 
+## `%` and `mod`
+
+One float helper per language (`TryApplyFloatModulo` / `tryApplyFloatModulo`), used by both the operator and `mod()`. Arrays stay elementwise; `mod((), 1.5)` and `() % 1.5` stay `()`. Complex values and durations stay rejected. Do not call `fmod` for the cases below that return early or error.
+
+Per pair, in order:
+
+1. Either argument NaN → `nan` (including a NaN beside an exact int past `2^53`).
+2. Dividend `±inf` → `nan` (including `mod(inf, 0)` and `mod(inf, 2**60)`).
+3. Divisor `±inf` and a finite dividend → that dividend, exact int metadata included. `mod(2**60, inf)` is the exact integer `2**60`.
+4. Both sides have exact int/uint metadata → existing sign-magnitude trunc remainder (sign of the dividend). `3.0` is exact, so `mod(2**60, 3.0)` stays integer modulo. `5 % -2` stays `1`. `mod(10, 0)` is `numeric error in mod()`. `5%0` is `incompatible operands`.
+5. Divisor `±0` → the same errors as integer zero. Do not call `fmod` (it would return NaN and raise invalid).
+6. A finite operand whose magnitude is not below `IsMagBelowExactFloatLimit` / `isMagBelowExactFloatLimit` (magnitude `>= 2^53`, same cutoff as `sin`) → numeric error, unless step 4 already handled an exact-int pair. This includes a wide exact int mixed with a non-exact float, and a float that itself is that wide: `mod(2**53, 1.5)`, `mod(2**60, 1.5)`, `mod(2**64, 7)`, `mod(2**100, 7)`, `mod(1.123e+197, 7)`, `1e20%3`, and `mod(1.5, 2**100)`. `mod(2**53-1, 1.5)` is computed. `mod(1.123e-20, 7)` is computed. Function text: `numeric error in mod()`. Operator text: `numeric error in expression`.
+7. Otherwise convert an exact int with magnitude `< 2^53` to that exact float, call `fmod`, and store the result with `ValueSetScalarMaybeExact` / `makeScalarMaybeExact` (Bound H). `7.5 % 2.5` is exact `0`. `5.5 % 1.5` is exact `1`. A zero remainder, including `-0`, promotes to exact `0`.
+
+The remainder sign follows the dividend (`math.fmod`), not Python `%`. `5.5 % -2` and `mod(5.5, -2)` are `1.5`. `-5.5 % 2` is `-1.5`.
+
+`fmod` runs only when both finite operands are below `2^53`. It is exact for those stored values. A tiny divisor can still make `|x/y|` exceed `2^53`, so the call stays `fmod` rather than `x - trunc(x/y)*y`. Basic calls libc `fmod` through `LibFmod`. C++ calls `std::fmod`. Expectations for the pairs that still call `fmod` come from Python `math.fmod`, then Bound H. If either CRT disagrees with that reference, stop and report it.
+
+Operator `1:00%2` is `modulo operands must be integer values`. `mod(1+2i, 2)` is `incompatible operands`. A complex whose real and imag are both NaN is stored as a real NaN before the operator runs, so `(nan+nan*i)%3` is `nan`. Function `mod(1:00, 2)` keeps the text each side already produced: Basic `modulo operands must be integer values`, C++ `mod() expects integer values`.
+
 ## Aggregates: `sum`, `avg`/`mean`, `median`, `unique`, compares/sorts
 
 - **`sum` / `product`:** all-exact-int folds keep exact metadata. Floating finishes use MaybeExact (Bound H; Neumaier for sum) so `sum(1.5,1.5)` matches `1.5+1.5` under H. Compensated example: `sum(1e100, 1, -1e100)` → `1`; `sum(0.1, 0.2, 0.3)` → `0.6`.

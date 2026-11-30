@@ -405,6 +405,7 @@ Recommendation: use `==` for equality checks to avoid confusion.
 
 - Binary modulo:
   - `17%5` -> `2`
+  - `5.5%2` -> `1.5`
 - Postfix percent:
   - `200+15%` -> `230`
 - Percentage math and precedence:
@@ -662,6 +663,7 @@ Purpose: rounding, bounds, integer helpers, factorial.
 - Examples:
   - `round(2.5)` -> `3`
   - `clamp(15,0,10)` -> `10`
+  - `mod(5.5,2)` -> `1.5`
   - `gcd(84,30)` -> `6`
   - `ncr(5,2)` -> `10`
   - `npr(5,2)` -> `20`
@@ -962,8 +964,8 @@ These behaviors may differ from other tools/languages.
   - Fix: use integer inputs.
 
 - `modulo operands must be integer values`
-  - Example: `5.2 % 2`
-  - Fix: use integer inputs.
+  - Example: `1:00 % 2`
+  - Fix: use numbers. A time value is not accepted.
 
 - `... expects N argument(s)`
   - Example: `pow(2)`

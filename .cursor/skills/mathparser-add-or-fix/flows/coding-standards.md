@@ -18,6 +18,21 @@ Architecture and design patterns while analyzing, planning, or editing: `.cursor
 
 C++ helper placement follows `.cursor/skills/mathparser-add-or-fix/flows/cpp-class-design.md`: a `MathParser` method only when it reads or writes session state. Basic stays procedural; do not restructure `MathParser.bas` to match C++ types.
 
+## Per-evaluation state (Basic)
+
+`ParserSession` (`gSession` in `MathParser.bas`) is the per-evaluation parse, nest, and error context. There is one module instance; it is not a multi-session type.
+
+Prefer a return status when only the caller, or a short chain, needs the code. The codes belong to that function: `0` is success, and each non-zero value is an error that function's own caller understands. Do not add a process-wide code table for a status that one chain uses. `ValueApplyBinarySmInt` is the example: it returns `0` for success, `1` for a plain failure, and `2` for a wide-float `%` range error. Test an Integer status with `= 0`. In FreeBASIC a Boolean success is `-1`, so the status must not be used as a Boolean.
+
+Use a `ParserSession` field when many distant readers share the same fact (`parseError`, `lastErrorText`, nest, stream, syntax check). Do not add a `dim shared` for either a return status or a session field.
+
+Stay module-level (not on the session):
+
+- Process-wide tables and feature knobs: `variables`, `userFunctions`, `Parser_SupportComplexNumbers`, `Parser_SupportTimeValues`, `Parser_SupportLambdaFunctions`, `Parser_ShowErrorLine`.
+- `nestStack`, because `PtrStack` is non-copyable. It is session-owned storage kept beside `gSession`.
+
+C++ keeps a typed enum for the same choice (`FloatModuloStatus` from `tryApplyFloatModulo`). It does not copy Basic's integer numbers. Do not add a `MathParser` member or a file-scope static to mirror a call result (cpp-class-design).
+
 ## Non-finite values
 
 For a new operator or builtin, or a touched path whose behavior changes: whether `inf` / `-inf` / `nan` are accepted or rejected is a raise-concerns decision (standard math and typical calculator behavior). After the user decides, keep Basic/C++ parity and lock the decision with tests (including error text when rejecting). Settled per-function NaN rules (e.g. `sign(nan)`, `median` with any `nan`) and related numeric edge behavior live in `numeric-behavior.md` — do not expand them into `USAGE_AND_SYNTAX.md` function bullets (usage-docs "Audience").

@@ -60,6 +60,11 @@ Smart-Math rules plain Python does not model:
   * Postfix ``%`` binds under ``**`` and unary ``+ - ~ !``, and over ``* /`` modulo.
     ``2%**3`` is ``(2%)**3``. A ``+``/``-`` whose whole right-hand side is a percent
     term scales that side by the left (``200+15%``, ``10+2**3%``).
+  * ``%`` / ``mod`` use trunc-remainder for two exact ints (sign of the dividend).
+    A finite float below ``2**53`` uses ``math.fmod`` (sign of the dividend), then Bound H.
+    NaN yields ``nan``; an infinite dividend yields ``nan``; an infinite divisor
+    returns the finite dividend. A zero divisor is an error. A finite value at or
+    above ``2**53`` that is not in an exact-int pair is a numeric error.
   * ``name[index] = value`` updates that array element (an empty value deletes it).
     ``(name)[index] = value`` and ``name[index] == value`` stay comparisons.
   * ``iif`` evaluates only the chosen branch. ``isinstance(value, type)`` uses a
@@ -4247,12 +4252,86 @@ def _trunc_div_int(a_i: int, b_i: int) -> int:
     return q
 
 
+# Same cutoff as sin: an exact int at or above this magnitude is not an exact float.
+_EXACT_FLOAT_MAG = 1 << 53
+
+
+def _fits_sm_exact_int(n: int) -> bool:
+    return _INT64_MIN <= n <= _UINT64_MAX
+
+
+def _as_exact_mod_int(x: Any) -> Optional[int]:
+    """Exact SmInt/SmUInt, including an integer-valued float such as ``3.0``."""
+    if isinstance(x, bool):
+        x = int(x)
+    if isinstance(x, int):
+        return x if _fits_sm_exact_int(x) else None
+    if isinstance(x, float) and math.isfinite(x) and x.is_integer():
+        r = int(x)
+        if _fits_sm_exact_int(r) and float(r) == x:
+            return r
+    if isinstance(x, ExactComplex) and x.imag == 0 and _fits_sm_exact_int(x.real):
+        return x.real
+    return None
+
+
+def _mod_real(x: Any) -> Any:
+    """Reject complex and duration operands; a zero imag is the real part."""
+    if isinstance(x, Duration):
+        raise ValueError("modulo operands must be integer values")
+    if isinstance(x, ExactComplex):
+        if x.imag != 0:
+            raise ValueError("modulo operands must be integer values")
+        return x.real
+    if isinstance(x, complex):
+        if math.isnan(x.imag) or math.isinf(x.imag) or x.imag != 0.0:
+            raise ValueError("modulo operands must be integer values")
+        return x.real
+    return x
+
+
+def _mod_past_exact_accuracy(x: Any, exact: Optional[int]) -> bool:
+    """True when this finite operand is at or above 2^53 and not an exact pair."""
+    if exact is not None:
+        return abs(exact) >= _EXACT_FLOAT_MAG
+    if isinstance(x, bool):
+        return False
+    xf = float(x) if isinstance(x, int) else x if isinstance(x, float) else float(x)
+    return math.isfinite(xf) and abs(xf) >= float(_EXACT_FLOAT_MAG)
+
+
 def _mod_scalar(a, b):
-    """FreeBASIC ``mod`` / ``%``: remainder with sign of dividend."""
-    a_i, b_i = int(a), int(b)
-    if b_i == 0:
+    """``%`` / ``mod``: exact ints use trunc-remainder; otherwise ``math.fmod``.
+
+    Order matches the parsers: NaN, infinite dividend, infinite divisor,
+    both exact, zero divisor, then a finite value at or above 2^53. Below that
+    cutoff, ``fmod`` is promoted with Bound H. A zero remainder, including ``-0``,
+    becomes exact ``0``.
+    """
+    a = _mod_real(a)
+    b = _mod_real(b)
+    if (isinstance(a, float) and math.isnan(a)) or (isinstance(b, float) and math.isnan(b)):
+        return math.nan
+    if isinstance(a, float) and math.isinf(a):
+        return math.nan
+    if isinstance(b, float) and math.isinf(b):
+        exact_a = _as_exact_mod_int(a)
+        return exact_a if exact_a is not None else float(a)
+
+    ea = _as_exact_mod_int(a)
+    eb = _as_exact_mod_int(b)
+    if ea is not None and eb is not None:
+        if eb == 0:
+            raise ValueError("mod")
+        return ea - eb * _trunc_div_int(ea, eb)
+    if eb == 0 or (isinstance(b, float) and b == 0.0):
         raise ValueError("mod")
-    return a_i - b_i * _trunc_div_int(a_i, b_i)
+    if _mod_past_exact_accuracy(a, ea) or _mod_past_exact_accuracy(b, eb):
+        raise ValueError("numeric error")
+
+    af = float(ea) if ea is not None else float(a)
+    bf = float(eb) if eb is not None else float(b)
+    return _maybe_exact_from_float(math.fmod(af, bf))
 
 
 def mod_sm(a, b):

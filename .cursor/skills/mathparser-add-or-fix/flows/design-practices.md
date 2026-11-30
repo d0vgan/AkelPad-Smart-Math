@@ -15,6 +15,10 @@ When analyzing the code and/or planning changes to the code or updating the code
 
 "New code" includes a greenfield helper and a new branch that could be structured cleanly without forcing a drive-by rewrite of untouched call sites. Prefer extending an existing shared helper (coding-standards) when that is the suitable pattern.
 
+## Where new evaluation state goes
+
+Prefer a return status when only the caller, or a short chain, needs the code. Use a `ParserSession` field (`gSession`) when many distant readers share the same fact. Do not add a new module `dim shared` for either. The full rule is coding-standards "Per-evaluation state (Basic)". Apply that rule to new code.
+
 ## Interaction with other rules
 
 - Behavior, limits, and mathematical mismatches still go through raise-concerns; design-pattern reports are separate and do not wait on raise-concerns unless the better design would change user-visible results or errors.

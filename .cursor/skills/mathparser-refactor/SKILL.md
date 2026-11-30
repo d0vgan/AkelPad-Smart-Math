@@ -50,6 +50,7 @@ All of it within the hard constraints below.
 ## Hard constraints
 
 - No behavior change unless explicitly requested. Keep the exact-int/exact-uint behavior the path already had; do not add metadata it did not keep.
+- Prefer a return status when only the caller, or a short chain, needs the code. Use a `ParserSession` field when many distant readers share the fact. Do not add a `dim shared` for either (coding-standards "Per-evaluation state (Basic)").
 - User functions and lambdas stay one callable. Edit the shared helper, then review both surfaces (user-functions-and-lambdas flow). A cleanup of one surface that leaves the other with its own copy is incomplete.
 - Do not change `()` results. Behavior changes go through mathparser-add-or-fix and its empty-array policy.
 - No user-visible error message drift unless explicitly requested.

@@ -38,6 +38,8 @@ Do not pass `const MathParser&` into a helper to reach one lookup or one flag. P
 
 A `const` method whose only effect is writing `EvalContext` is not session logic. `const` means the session object is unchanged.
 
+Basic's matching context is `ParserSession` (`gSession`); see coding-standards "Per-evaluation state (Basic)". When only the caller, or a short chain, needs to know why this call failed, return a status (`FloatModuloStatus`). Do not add a `MathParser` field or a file-scope static for that.
+
 ## Where operations live
 
 Move operations off `MathParser` as functions first. Leave the nested types in place while doing that. `EvalValue` stays internal. `RawResult` stays a public nested type. A namespace-scope alias is only for a later move that would otherwise break `MathParser::EvalValue` spellings inside the parser.

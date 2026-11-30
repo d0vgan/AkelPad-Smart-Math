@@ -39,6 +39,8 @@ using smartmath_internal::tryGetExactNonNegativeSmUIntFromScalar;
 using smartmath_internal::tryGetSignedIntFromScalar;
 using smartmath_internal::tryGetExactSignMagnitudeFromScalar;
 using smartmath_internal::makeScalarFromSignMagnitude;
+using smartmath_internal::FloatModuloStatus;
+using smartmath_internal::tryApplyFloatModulo;
 using smartmath_internal::uintMagnitudeOfSmInt;
 using smartmath_internal::smIntFromNegatedMagnitude;
 using smartmath_internal::tryGetBothExactSignedIntNoSmUIntWrapFromScalars;
@@ -245,7 +247,7 @@ const smartmath_internal::BuiltinMetaRow kBuiltinMeta[] = {
 #endif
     { BF::None, 1, kBuiltinArityUnbounded, BHK::DotDotDot, BC::Aggregate },  // Avg
     { BF::None, 1, kBuiltinArityUnbounded, BHK::DotDotDot, BC::Aggregate },  // Mean
-    { BF::IntegerOnly, 2, 2, BHK::ValueDivisor, BC::Mod },  // Mod
+    { BF::None, 2, 2, BHK::ValueDivisor, BC::Mod },  // Mod
     { BF::None, 3, 3, BHK::ValueMinMax, BC::ScalarBinary },  // Clamp
     { BF::None, 2, 2, BHK::XY, BC::ScalarBinary },  // Hypot
     { BF::IntegerOnly, 2, 2, BHK::AB, BC::ScalarBinary },  // Gcd
@@ -3681,16 +3683,24 @@ bool tryApplyModScalars(
   bool bNeg = false;
   SmUInt aMag = 0;
   SmUInt bMag = 0;
-  if (!tryGetExactSignMagnitudeFromScalar(aS, aNeg, aMag) || !tryGetExactSignMagnitudeFromScalar(bS, bNeg, bMag)) {
-    ctx.failCall(CallErrorId::IntegerValues, fnName);
-    return false;
+  if (tryGetExactSignMagnitudeFromScalar(aS, aNeg, aMag) && tryGetExactSignMagnitudeFromScalar(bS, bNeg, bMag)) {
+    if (bMag == 0u) {
+      ctx.failCall(CallErrorId::Numeric, fnName);
+      return false;
+    }
+    outS = makeScalarFromSignMagnitude(aNeg, aMag % bMag);
+    return true;
   }
-  if (bMag == 0u) {
+  const FloatModuloStatus floatMod = tryApplyFloatModulo(aS, bS, outS);
+  if (floatMod == FloatModuloStatus::Applied) {
+    return true;
+  }
+  if (floatMod == FloatModuloStatus::ZeroDivisor || floatMod == FloatModuloStatus::NumericRange) {
     ctx.failCall(CallErrorId::Numeric, fnName);
     return false;
   }
-  outS = makeScalarFromSignMagnitude(aNeg, aMag % bMag);
-  return true;
+  ctx.failCall(CallErrorId::IntegerValues, fnName);
+  return false;
 }
 
 EvalValue mapBinaryBuiltinMathFunction(
@@ -5250,6 +5260,90 @@ EvalValue makeScalarFromSignMagnitude(bool isNeg, SmUInt mag) {
     return makeScalarInt(smIntFromNegatedMagnitude(mag));
   }
   return makeScalarSmUIntPreferInt(mag);
+}
+
+namespace {
+
+bool scalarImagBlocksFloatModulo(const EvalValue::ScalarValue& s) {
+  if (s.imag != 0.0) {
+    return true;
+  }
+  return s.hasImagExactSmInt() && s.imagExactInt != 0;
+}
+
+SmFloat smFloatFromExactMag(bool isNeg, SmUInt mag) {
+  SmFloat f = static_cast<SmFloat>(mag);
+  if (isNeg) {
+    f = -f;
+  }
+  return f;
+}
+
+}  // namespace
+
+FloatModuloStatus tryApplyFloatModulo(
+    const EvalValue::ScalarValue& dividend,
+    const EvalValue::ScalarValue& divisor,
+    EvalValue& out) {
+  if (dividend.scalarKind == ScalarKind::Time || divisor.scalarKind == ScalarKind::Time) {
+    return FloatModuloStatus::NotApplicable;
+  }
+  if (scalarImagBlocksFloatModulo(dividend) || scalarImagBlocksFloatModulo(divisor)) {
+    return FloatModuloStatus::NotApplicable;
+  }
+
+  const bool dividendNan = std::isnan(dividend.scalar);
+  const bool divisorNan = std::isnan(divisor.scalar);
+  if (dividendNan || divisorNan) {
+    out = makeScalar(std::numeric_limits<SmFloat>::quiet_NaN());
+    return FloatModuloStatus::Applied;
+  }
+  if (std::isinf(dividend.scalar)) {
+    out = makeScalar(std::numeric_limits<SmFloat>::quiet_NaN());
+    return FloatModuloStatus::Applied;
+  }
+  if (std::isinf(divisor.scalar)) {
+    out = EvalValue{};
+    out.kind = ValueKind::Scalar;
+    out.scalarValue = dividend;
+    return FloatModuloStatus::Applied;
+  }
+
+  bool aNeg = false;
+  bool bNeg = false;
+  SmUInt aMag = 0;
+  SmUInt bMag = 0;
+  const bool aExact = tryGetExactSignMagnitudeFromScalar(dividend, aNeg, aMag);
+  const bool bExact = tryGetExactSignMagnitudeFromScalar(divisor, bNeg, bMag);
+  if (aExact && bExact) {
+    return FloatModuloStatus::NotApplicable;
+  }
+
+  const bool divisorZero = bExact ? (bMag == 0u) : (divisor.scalar == 0.0);
+  if (divisorZero) {
+    return FloatModuloStatus::ZeroDivisor;
+  }
+
+  // Same cutoff as sin: |v| >= 2^53 has lost low integer bits, exact int or float.
+  if (aExact) {
+    if (!smartmath::isMagBelowExactFloatLimit(aMag)) {
+      return FloatModuloStatus::NumericRange;
+    }
+  } else if (std::fabs(dividend.scalar) >= smartmath::kMaxExactIntFromFloat) {
+    return FloatModuloStatus::NumericRange;
+  }
+  if (bExact) {
+    if (!smartmath::isMagBelowExactFloatLimit(bMag)) {
+      return FloatModuloStatus::NumericRange;
+    }
+  } else if (std::fabs(divisor.scalar) >= smartmath::kMaxExactIntFromFloat) {
+    return FloatModuloStatus::NumericRange;
+  }
+
+  const SmFloat af = aExact ? smFloatFromExactMag(aNeg, aMag) : dividend.scalar;
+  const SmFloat bf = bExact ? smFloatFromExactMag(bNeg, bMag) : divisor.scalar;
+  out = makeScalarMaybeExact(std::fmod(af, bf));
+  return FloatModuloStatus::Applied;
 }
 
 bool parseSmUIntFromFloat(SmFloat v, SmUInt& out) {
@@ -11019,18 +11113,30 @@ inline bool applyIntBitwiseOrModulo(
   if (isModulo) {
     bool aNeg = false, bNeg = false;
     SmUInt aMag = 0, bMag = 0;
-    if (!tryGetExactSignMagnitudeFromScalar(lv, aNeg, aMag) || !tryGetExactSignMagnitudeFromScalar(rv, bNeg, bMag)) {
-      if (reportIntegerOperandError) {
-        ctx.fail(ParseErrorId::ModuloIntegerOperands);
+    if (tryGetExactSignMagnitudeFromScalar(lv, aNeg, aMag) && tryGetExactSignMagnitudeFromScalar(rv, bNeg, bMag)) {
+      if (bMag == 0u) {
+        ctx.fail(ParseErrorId::IncompatibleOperands);
+        return false;
       }
-      return false;
+      outS = makeScalarFromSignMagnitude(aNeg, aMag % bMag);
+      return true;
     }
-    if (bMag == 0u) {
+    const FloatModuloStatus floatMod = tryApplyFloatModulo(lv, rv, outS);
+    if (floatMod == FloatModuloStatus::Applied) {
+      return true;
+    }
+    if (floatMod == FloatModuloStatus::ZeroDivisor) {
       ctx.fail(ParseErrorId::IncompatibleOperands);
       return false;
     }
-    outS = makeScalarFromSignMagnitude(aNeg, aMag % bMag);
-    return true;
+    if (floatMod == FloatModuloStatus::NumericRange) {
+      ctx.fail(ParseErrorId::NumericErrorInExpression);
+      return false;
+    }
+    if (reportIntegerOperandError) {
+      ctx.fail(ParseErrorId::ModuloIntegerOperands);
+    }
+    return false;
   }
   SmInt a = 0, b = 0;
   if (!tryGetSignedIntFromScalar(lv, a) || !tryGetSignedIntFromScalar(rv, b)) {
