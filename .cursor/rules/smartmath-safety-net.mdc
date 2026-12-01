@@ -1,0 +1,23 @@
+---
+description: Always-on Smart Math invariants; load entry skills for real work; skills remain authoritative
+alwaysApply: true
+---
+
+# Smart Math — always-on safety net
+
+Skills and flows under `.cursor/skills/` are the **authoritative** full requirements. These bullets are an early safety net only. Do **not** treat this rule as a substitute for loading the matching skill/flow. Do **not** soften skill/flow text when editing `.cursor/`.
+
+## When work starts
+
+- Parser behavior add/fix (builtins, operators, constants, signatures, reserved names, results/errors, tests, USAGE, complex flag): load `.cursor/skills/mathparser-add-or-fix/SKILL.md` and follow its routing table.
+- Behavior-preserving refactor / dead-code cleanup: load `.cursor/skills/mathparser-refactor/SKILL.md`.
+- Internal skills (`internal-mathparser-*`) are dependencies, not entry points — load only when an entry skill/flow says to.
+
+## Hard invariants (required)
+
+- **Protect before edit:** before the first edit to any source or script (parser, SmartMath plugin, tests, generated tables, `.bat`, `.py` — not plain docs), follow `.cursor/skills/internal-mathparser-protect-workspace/SKILL.md` (dirty-tree backup; stage checkpoints on multi-stage work). Forbidden without explicit user request: `git checkout` / `git restore` / `git stash push` that overwrite the user's uncommitted work.
+- **Basic ↔ C++ parity:** changes to either parser or its tests mirror both ways; all C++ artifacts stay under `cpp/`. Calc twins `cpp/calc.cpp` and `tools/calc.bas` stay synchronized. Details: `.cursor/skills/internal-mathparser-basic-cpp-parity/SKILL.md`.
+- **User functions and lambdas are one callable:** a change, review, test, or fix of either surface covers the other and reuses shared helpers (add-or-fix / refactor skills).
+- **Never seed expectations from live parser output** (`Parser_TryEvaluateEx`, `parseAndEvaluate`, `calc.exe`, probes). Derive from Python/docs/skills; probes only reproduce/verify. Details: `mathparser-add-or-fix/flows/smoke-tests.md`. Generated tables that call probes are the documented exception — keep reference values for known differences.
+- **Gates before finish:** choose and run gates from `.cursor/skills/internal-mathparser-build-gates/SKILL.md` (Basic before required C++; no new compiler warnings; bitness / type-profile / perf when that skill says so).
+- **Wide surface:** MathParser core, SmartMath editor plugin, `Run*Tests.bat` / Compile bats, win32 and x64 C++ builds, tools (`verify_smoke_expected_vs_python.py`, `build_web_calc.py`, gen/calc probes), user docs (`USAGE_AND_SYNTAX.md`, `AkelFiles/Docs/SmartMath-Eng.md`), and `.cursor/` skills/flows/rules are all in scope when the task touches them — do not assume "parser-only."

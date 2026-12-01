@@ -1,0 +1,20 @@
+---
+description: MathParser and SmartMath implementation constraints (types, ASCII, helpers, C++ shape)
+globs: MathParser*,SmartMath*,Inc/**,cpp/MathParser*,cpp/calc.cpp
+alwaysApply: false
+---
+
+# Implementation constraints
+
+Authoritative detail: `.cursor/skills/mathparser-add-or-fix/flows/coding-standards.md`, `cpp-class-design.md`, `design-practices.md`, and the entry skill for the task.
+
+## Required
+
+- Use only `SmFloat` / `SmInt` / `SmUInt` and limits from `cpp/MathParserTypes.hpp` / `Inc/MathParserTypes.bi`. Never write `double`, `long long`, `int64_t`, `Double`, `LongInt`, `ULongInt`, or width literals like `2^53` / `9223372036854775807` in parser code outside marked `SM_FIXED_WIDTH` regions. Run `tools/check_type_literals.ps1 -Strict` when touching types/limits.
+- **ASCII in comments:** every comment byte in source/headers/tests must be `\x00-\x7F`. Replace non-ASCII before finishing.
+- Prefer existing helpers; extend shared compare helpers for scalar compare/order/dedupe — no site-local float `<` / `==` for scalars.
+- Exact-int / exact-uint metadata: provenance preserve vs Bound-H MaybeExact promote — do not conflate (coding-standards).
+- No UB: use the checked overflow / sign-magnitude / float-to-int helpers from coding-standards.
+- C++: a `MathParser` method only when it reads/writes session state (cpp-class-design). Basic stays procedural; do not restructure `MathParser.bas` to match C++ types.
+- SmartMath (`SmartMath*.bas`, plugin/format/copy paths) stays the AkelPad integration layer; keep Compile32/Compile64 and formatter/copy regression in mind when plugin behavior changes (build-gates inventories).
+- Design-practices: report better approaches for **existing** architecture; apply suitable approaches automatically to **new** code, within skill hard constraints.

@@ -1,0 +1,16 @@
+---
+description: End-user documentation constraints for USAGE_AND_SYNTAX and SmartMath-Eng
+globs: USAGE_AND_SYNTAX.md,AkelFiles/Docs/SmartMath-Eng.md
+alwaysApply: false
+---
+
+# User-delivered documentation
+
+Authoritative detail: `.cursor/skills/mathparser-add-or-fix/flows/usage-docs.md`.
+
+## Required
+
+- `USAGE_AND_SYNTAX.md` is end-user documentation only. Do **not** paste agent/internal numeric edge rules, NaN matrices, or implementation limits into function bullets — those stay in `numeric-behavior.md` / coding-standards / tests.
+- **ASCII (whole file):** every character in `USAGE_AND_SYNTAX.md` must be bytes `\x00-\x7F`. Replace non-ASCII before finishing.
+- Keep `AkelFiles/Docs/SmartMath-Eng.md` in sync with the same ASCII text when USAGE content that it carries changes.
+- Quick index / `FunctionNames` changes trigger the docs index gate (`cpp/CheckDocsFunctionIndex.bat`) per build-gates.

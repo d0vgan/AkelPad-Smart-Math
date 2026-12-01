@@ -1,0 +1,19 @@
+---
+description: Test expectations, stress suite homes, tools, and gate/bitness reminders
+globs: tests/**,cpp/tests/**,tools/**,Run*Tests.bat,RunTypeProfileTests.bat,Compile*.bat,cpp/Build*.bat,cpp/Run*.bat,cpp/CheckDocsFunctionIndex.bat
+alwaysApply: false
+---
+
+# Tests, tools, and gates
+
+Authoritative detail: `.cursor/skills/mathparser-add-or-fix/flows/smoke-tests.md` and `.cursor/skills/internal-mathparser-build-gates/SKILL.md`.
+
+## Required
+
+- **Never** seed `expected` from current parser output. Prefer `tools/verify_smoke_expected_vs_python.py` / Python; project semantics from skills/flows; USAGE only for end-user semantics it states. Handle every failure via smoke-tests "Handling a test mismatch" before changing code or expectations.
+- Stress cases live **only** in `tests/StressTest_MathParser.bas` and `cpp/tests/StressTests_MathParser.cpp` (mirrored). Never add elevated stress to smoke / `Tests_MathParser`. Soft-cap boundary cases (127/128/129) stay in smoke / regular C++ tests.
+- Mirror equivalent cases Basic ↔ C++ in each harness; independent test sources (neither side requires the other's sources/binaries to build).
+- `tools/gen_*.py` that call probes may take rows from parser output — keep reference values for parity/bitness known differences; do not "fix" tables by copying a buggy probe.
+- Calc / probe tools verify behavior; they do **not** authorize new exact-string expectations. After editing either calc tool, rebuild and compare both (parity "Calc tools").
+- Bitness: smoke may be 32- or 64-bit; plugin ships both. For numeric / literal / shift / overflow work, probe both Basic bitnesses and C++ win32 when build-gates "Bitness" applies. Type-profile: `RunTypeProfileTests.bat` / `check_type_literals.ps1 -Strict` when numeric types/limits/tests change.
+- Run bats non-interactively (`< nul`); gate choice and inventories are owned by build-gates — when unsure whether a file triggers a gate, treat it as a trigger.

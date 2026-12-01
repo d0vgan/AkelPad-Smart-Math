@@ -3,6 +3,7 @@
 *.obj
 *.exe
 *.zip
+*.nativecodeanalysis.xml
 tools/backup/*
 tools/__pycache__/*
 tools/_site/
