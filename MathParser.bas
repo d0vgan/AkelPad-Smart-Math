@@ -19,7 +19,6 @@ declare function libc_fmod alias "fmod" (byval x as double, byval y as double) a
 '' Exact x*y+z rounded once. The trig multiple test must not use x - n*x_mult (x87 widens that).
 declare function libc_fma alias "fma" (byval x as double, byval y as double, byval z as double) as double
 end extern
-'' SM_FIXED_WIDTH_END
 
 private function CrtLibm() as any ptr
   static h as any ptr = 0
@@ -38,6 +37,7 @@ private function LibCos(byval x as SmFloat) as SmFloat
   if fn = 0 then fn = dylibsymbol(CrtLibm(), "cos")
   return fn(x)
 end function
+'' SM_FIXED_WIDTH_END
 
 private function LibTan(byval x as SmFloat) as SmFloat
   return libc_tan(x)
