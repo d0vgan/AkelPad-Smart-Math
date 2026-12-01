@@ -50,8 +50,10 @@ Smart-Math rules plain Python does not model:
     ``sum(1e100, 1, -1e100)`` is ``1``; plain ``sum`` on older Python loses the ``1``.
   * ``median`` averages the two middle values without overflowing
     (``median(1e308,1.5e308)`` -> ``1.25e+308``); integer middles stay exact.
-  * ``cos`` / ``sin`` / ``tan`` snap exact ``pi/2`` multiples to ``0`` / ``+-1`` /
-    ``+-inf`` (e.g. ``cos(1e12*pi)`` -> ``1``); plain ``math.cos`` does not.
+  * ``cos`` / ``sin`` / ``tan`` snap a proved ``pi/2`` multiple to ``0`` / ``+-1`` /
+    ``+-inf``. The proof is an FMA remainder inside the tolerance and
+    ``|k| <= 9.007e6``. ``cos(1e12*pi)`` is the library value; plain ``math.cos``
+    is the reference only when the snap does not fire.
   * Arrays are flattened as they are built, so a result never contains a nested array.
   * No scalars left yields ``()`` (``sum(())``, ``prod(())``, ``sin(())``), not Python's
     ``sum([]) == 0`` or ``math.prod([]) == 1``. An empty ``range`` span is ``()``,
@@ -115,7 +117,7 @@ import threading
 import time
 import warnings
 from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 from fractions import Fraction
 from typing import Any, Optional
 
@@ -1255,45 +1257,79 @@ def round_half_away_from_zero(x: float) -> float:
     return float(Decimal(str(xf)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
+def _round_half_away(q: float) -> float:
+    """Match ``std::round`` / FreeBASIC ``round`` (half away from zero)."""
+    if q >= 0.0:
+        return math.floor(q + 0.5)
+    return math.ceil(q - 0.5)
+
+
+def _fma_residual(x: float, n: float, x_mult: float) -> float:
+    """Correctly rounded ``x - n*x_mult``, matching ``fma(-n, x_mult, x)``."""
+    with localcontext() as ctx:
+        ctx.prec = 50
+        return float(Decimal(x) - Decimal(n) * Decimal(x_mult))
+
+
 def is_multiple_of(x: float, x_mult: float) -> bool:
-    """Mirror MathParser ``IsMultipleOf`` (round quotient + residual)."""
+    """Mirror ``TryMultipleQuotient``: FMA remainder, then the stored-constant proof bound."""
     if x_mult == 0.0:
         return False
     q = x / x_mult
     if not math.isfinite(q):
         return False
-    n = round(q)
-    if abs(q - n) > 1e-9:
+    n = _round_half_away(q)
+    if n == 0.0:
         return False
-    residual = abs(x - n * x_mult)
-    eps = max(1e-14 * abs(x_mult), 8.0 * EPS * abs(x_mult))
-    return residual <= eps
+    tol_q = min(16.0 * EPS * abs(n), 1e-9)
+    resid = _fma_residual(x, n, x_mult)
+    if not math.isfinite(resid) or abs(resid) > tol_q * abs(x_mult):
+        return False
+    if abs(n) * (EPS * 0.5) > tol_q:
+        return False
+    return True
+
+
+def _half_pi_residue(x: float) -> int | None:
+    """k mod 4 when x is a proved multiple of pi/2, else None."""
+    half = math.pi / 2.0
+    if not is_multiple_of(x, half):
+        return None
+    q = _round_half_away(x / half)
+    if abs(q) >= float(1 << 53):
+        return None
+    r = int(q) % 4
+    if r < 0:
+        r += 4
+    return r
 
 
 def sin_sm(x: float) -> Any:
     if x == 0.0:
         return 0
-    if math.isfinite(x) and is_multiple_of(x, math.pi):
-        return 0
+    if math.isfinite(x):
+        if is_multiple_of(x, math.pi):
+            return 0
+        r = _half_pi_residue(x)
+        if r == 1:
+            return 1
+        if r == 3:
+            return -1
+        if r == 0 or r == 2:
+            return 0
     return math.sin(x)
 
 
 def cos_sm(x: float) -> Any:
     """Mirror CalcCos: multiples of pi/2 map to exact 0, +-1 (cos(n*pi) = (-1)^n)."""
     if math.isfinite(x):
-        half = math.pi / 2.0
-        if is_multiple_of(x, half):
-            q = round(x / half)
-            # Same gate as TryTrigHalfPiQuotient: |k| must fit exact-int-from-float.
-            if abs(q) < float(1 << 53):
-                r = int(q) % 4
-                if r < 0:
-                    r += 4
-                if r == 0:
-                    return 1
-                if r == 2:
-                    return -1
-                return 0
+        r = _half_pi_residue(x)
+        if r == 0:
+            return 1
+        if r == 2:
+            return -1
+        if r == 1 or r == 3:
+            return 0
     return math.cos(x)
 
 
@@ -1303,9 +1339,10 @@ def tan_sm(x: float) -> float:
     if math.isfinite(x):
         if is_multiple_of(x, math.pi):
             return 0.0
-        if is_multiple_of(x, math.pi / 2.0):
-            t = math.tan(x)
-            return math.inf if t > 0.0 else -math.inf
+        half = math.pi / 2.0
+        if is_multiple_of(x, half):
+            k = _round_half_away(x / half)
+            return math.inf if k > 0.0 else -math.inf
     return math.tan(x)
 
 

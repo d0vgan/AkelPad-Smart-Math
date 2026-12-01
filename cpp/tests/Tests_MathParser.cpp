@@ -359,6 +359,47 @@ bool smokeResultCloseEnough(const std::string& actual, const std::string& expect
   return smokeScalarCloseEnough(actual, expected);
 }
 
+// 32-bit libm and the 64-bit/Python value differ by at most about 9.3e-5 on these rows.
+// 2e-4 covers that. An exact 0, +/-1, or +/-inf still fails.
+bool trigLargeLibmCloseEnough(const std::string& actual, const std::string& expected) {
+  if (!smokeExpectedRequiresStrictScalarMatch(expected) && smokeExpectedRequiresStrictScalarMatch(actual)) {
+    return false;
+  }
+  if (smokeResultCloseEnough(actual, expected)) {
+    return true;
+  }
+  double da = 0.0;
+  double de = 0.0;
+  if (!tryParseFullFloat(trimSmokeToken(actual), da) || !tryParseFullFloat(trimSmokeToken(expected), de)) {
+    return false;
+  }
+  if (!std::isfinite(da) || !std::isfinite(de)) {
+    return false;
+  }
+  const double scale = std::max(std::fabs(da), std::fabs(de));
+  if (scale == 0.0) {
+    return false;
+  }
+  return std::fabs(da - de) <= 2e-4 * scale;
+}
+
+bool expectTrigLargeLibm(
+    MathParser& p,
+    const std::string& expr,
+    const std::string& expected,
+    std::string& why) {
+  p.parseAndEvaluate(expr);
+  if (!p.getError().empty()) {
+    why = "unexpected error: " + p.getError();
+    return false;
+  }
+  if (!trigLargeLibmCloseEnough(p.getResult(), expected)) {
+    why = "expected \"" + expected + "\", got \"" + p.getResult() + "\"";
+    return false;
+  }
+  return true;
+}
+
 bool expectEval(
     MathParser& p,
     const std::string& expr,
@@ -4198,7 +4239,7 @@ std::vector<TestCase> buildRegressionCases() {
                     {"sin(pi)", "0"},
                     {"cos(pi)", "-1"},
                     {"cos(2*pi)", "1"},
-                    {"cos(1e12*pi)", "1"},
+                    {"cos(1e12*pi)", "0.9999999636275452"},
                     {"cos(-pi)", "-1"},
                     {"cos(3.14) != -1", "1"},
                     {"abs(cos(3.14) + 1) > 1e-9", "1"},
@@ -4206,7 +4247,11 @@ std::vector<TestCase> buildRegressionCases() {
                     {"sin(3**32) != 0", "1"},
                 };
                 for (const auto& row : kRows) {
-                  if (!expectEval(p, row[0], row[1], why)) return false;
+                  if (std::string(row[0]) == "cos(1e12*pi)") {
+                    if (!expectTrigLargeLibm(p, row[0], row[1], why)) return false;
+                  } else if (!expectEval(p, row[0], row[1], why)) {
+                    return false;
+                  }
                 }
                 return true;
               }});
@@ -6465,6 +6510,40 @@ std::vector<TestCase> buildTrigAngleReductionCases() {
       {"tan(3*pi/4)", "-1"},
       {"tan(-pi/4)", "-1"},
       {"tan(-3*pi/4)", "1"},
+      {"cos(pi)", "-1"},
+      {"cos(2*pi)", "1"},
+      {"cos(-pi)", "-1"},
+      {"sin(900721*pi/2)", "1"},
+      {"sin(900719*pi/2)", "-1"},
+      {"cos(900720*pi/2)", "1"},
+      {"cos(900718*pi/2)", "-1"},
+      {"tan(900721*pi/2)", "inf"},
+      {"tan(-900721*pi/2)", "-inf"},
+      {"sin(9007197*pi/2)", "1"},
+      {"tan(9007197*pi/2)", "inf"},
+      {"sin(9007201*pi/2)", "1"},
+      {"cos(90071992*pi/2)", "1"},
+      {"cos(90071994*pi/2)", "-1"},
+      {"sin(90071991*pi/2)", "-1"},
+  };
+  static const ExactRow kNear[] = {
+      {"sin(2**51-1)", "0.038875808631976275"},
+      {"cos(2**51-1)", "0.9992440500214199"},
+      {"tan(2**51-1)", "0.03890521903146977"},
+      {"sin(2**51-17)", "0.2504558894673495"},
+      {"cos(2**51-17)", "-0.9681280119029295"},
+      {"tan(2**51-17)", "-0.2587012113977151"},
+      {"cos(1e12*pi)", "0.9999999636275452"},
+      {"tan(9007201*pi/2)", "5095127173.618661"},
+      {"sin(90071993*pi/2)", "0.9999999999999999"},
+      {"tan(90071993*pi/2)", "89492659.80075437"},
+      {"tan(90071991*pi/2)", "108814950.92291278"},
+      {"sin(9007199253*pi/2)", "0.9999999999996898"},
+      {"sin(9007199255*pi/2)", "-0.9999999999989982"},
+      {"cos(9007199256*pi/2)", "0.9999999999996991"},
+      {"cos(9007199254*pi/2)", "-0.999999999999989"},
+      {"tan(9007199253*pi/2)", "1269583.939403665"},
+      {"tan(9007199255*pi/2)", "706467.852855273"},
   };
   std::vector<TestCase> t;
   for (const char* expr : kNonzero) {
@@ -6516,6 +6595,15 @@ std::vector<TestCase> buildTrigAngleReductionCases() {
                  [expr, expected](std::string& why) {
                    MathParser p;
                    return expectEval(p, expr, expected, why);
+                 }});
+  }
+  for (const ExactRow& row : kNear) {
+    const std::string expr = row.expr;
+    const std::string expected = row.expect;
+    t.push_back({std::string("trig-reduction/near/") + expr,
+                 [expr, expected](std::string& why) {
+                   MathParser p;
+                   return expectTrigLargeLibm(p, expr, expected, why);
                  }});
   }
   return t;

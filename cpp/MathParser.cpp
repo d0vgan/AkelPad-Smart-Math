@@ -466,11 +466,18 @@ bool tryMultipleQuotient(SmFloat x, SmFloat x_mult, SmFloat& outN)
   const SmFloat n = std::round(q);
   // Tiny |x| is not a multiple (sin(1e-10) stays 1e-10); the rest must agree to a few ulps of N, which covers
   // pi, rad(180), N*pi but not decimal approximations such as 3.14159265359.
+  // The residual is fma(-n, x_mult, x): q - round(q) loses a fraction once ulp(q) exceeds the tolerance.
+  // Half an ulp of |n|*|x_mult| is at most |n|*epsilon*|x_mult|/2. Above that the 1e-9 cap cannot
+  // prove the multiple (for pi/2, |n| >= 9007200).
   if (n == 0.0) {
     return false;
   }
-  const SmFloat tol = std::min(static_cast<SmFloat>(16) * std::numeric_limits<SmFloat>::epsilon() * std::fabs(n), kTolLost6);
-  if (std::fabs(q - n) > tol) {
+  const SmFloat tolQ = std::min(static_cast<SmFloat>(16) * std::numeric_limits<SmFloat>::epsilon() * std::fabs(n), kTolLost6);
+  const SmFloat resid = std::fma(-n, x_mult, x);
+  if (!std::isfinite(resid) || std::fabs(resid) > tolQ * std::fabs(x_mult)) {
+    return false;
+  }
+  if (std::fabs(n) * (std::numeric_limits<SmFloat>::epsilon() * static_cast<SmFloat>(0.5)) > tolQ) {
     return false;
   }
   outN = n;

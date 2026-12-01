@@ -605,6 +605,23 @@ private function TrigEvalAbs(byval expr as String) as SmFloat
   return abs(r)
 end function
 
+'' 32-bit libm and the 64-bit/Python value differ by at most about 9.3e-5 on these rows.
+'' 2e-4 covers that. An exact 0, +/-1, or +/-inf still fails.
+private function TrigLargeLibmCloseEnough(byref actual as String, byref expected as String) as Boolean
+  if SmokeExpectedRequiresStrictScalarMatch(expected) = FALSE then
+    if SmokeExpectedRequiresStrictScalarMatch(actual) then return FALSE
+  end if
+  if ResultCloseEnough(actual, expected) then return TRUE
+  dim da as SmFloat
+  dim de as SmFloat
+  if TryParseDecimalToken(actual, da) = FALSE then return FALSE
+  if TryParseDecimalToken(expected, de) = FALSE then return FALSE
+  dim scale as SmFloat = abs(da)
+  if abs(de) > scale then scale = abs(de)
+  if scale = 0.0 then return FALSE
+  return abs(da - de) <= 2e-4 * scale
+end function
+
 '' sin/cos/tan: large integers must not hit the false N*pi shortcut (IsMultipleOf fmod fix).
 private sub RunTrigAngleReductionTests()
   print "=== Trig angle-reduction (large integers vs exact multiples) ==="
@@ -630,17 +647,46 @@ private sub RunTrigAngleReductionTests()
   nearZeroExpr(4) = "cos(3*pi/2)"
   nearZeroExpr(5) = "tan(pi)"
   nearZeroExpr(6) = "tan(2*pi)"
-  dim exactOneExpr(1 to 8) as String
-  dim exactOneExpect(1 to 8) as String
-  '' Angle reduction returns the float 1, not an exact int, so the display keeps ".0".
+  dim exactOneExpr(1 to 19) as String
+  dim exactOneExpect(1 to 19) as String
   exactOneExpr(1) = "tan(pi/4)": exactOneExpect(1) = "1"
   exactOneExpr(2) = "tan(3*pi/4)": exactOneExpect(2) = "-1"
   exactOneExpr(3) = "tan(-pi/4)": exactOneExpect(3) = "-1"
   exactOneExpr(4) = "tan(-3*pi/4)": exactOneExpect(4) = "1"
   exactOneExpr(5) = "cos(pi)": exactOneExpect(5) = "-1"
   exactOneExpr(6) = "cos(2*pi)": exactOneExpect(6) = "1"
-  exactOneExpr(7) = "cos(1e12*pi)": exactOneExpect(7) = "1"
-  exactOneExpr(8) = "cos(-pi)": exactOneExpect(8) = "-1"
+  exactOneExpr(7) = "cos(-pi)": exactOneExpect(7) = "-1"
+  exactOneExpr(8) = "sin(900721*pi/2)": exactOneExpect(8) = "1"
+  exactOneExpr(9) = "sin(900719*pi/2)": exactOneExpect(9) = "-1"
+  exactOneExpr(10) = "cos(900720*pi/2)": exactOneExpect(10) = "1"
+  exactOneExpr(11) = "cos(900718*pi/2)": exactOneExpect(11) = "-1"
+  exactOneExpr(12) = "tan(900721*pi/2)": exactOneExpect(12) = "inf"
+  exactOneExpr(13) = "tan(-900721*pi/2)": exactOneExpect(13) = "-inf"
+  exactOneExpr(14) = "sin(9007197*pi/2)": exactOneExpect(14) = "1"
+  exactOneExpr(15) = "tan(9007197*pi/2)": exactOneExpect(15) = "inf"
+  exactOneExpr(16) = "sin(9007201*pi/2)": exactOneExpect(16) = "1"
+  exactOneExpr(17) = "cos(90071992*pi/2)": exactOneExpect(17) = "1"
+  exactOneExpr(18) = "cos(90071994*pi/2)": exactOneExpect(18) = "-1"
+  exactOneExpr(19) = "sin(90071991*pi/2)": exactOneExpect(19) = "-1"
+  dim nearExpr(1 to 17) as String
+  dim nearExpect(1 to 17) as String
+  nearExpr(1) = "sin(2**51-1)": nearExpect(1) = "0.038875808631976275"
+  nearExpr(2) = "cos(2**51-1)": nearExpect(2) = "0.9992440500214199"
+  nearExpr(3) = "tan(2**51-1)": nearExpect(3) = "0.03890521903146977"
+  nearExpr(4) = "sin(2**51-17)": nearExpect(4) = "0.2504558894673495"
+  nearExpr(5) = "cos(2**51-17)": nearExpect(5) = "-0.9681280119029295"
+  nearExpr(6) = "tan(2**51-17)": nearExpect(6) = "-0.2587012113977151"
+  nearExpr(7) = "cos(1e12*pi)": nearExpect(7) = "0.9999999636275452"
+  nearExpr(8) = "tan(9007201*pi/2)": nearExpect(8) = "5095127173.618661"
+  nearExpr(9) = "sin(90071993*pi/2)": nearExpect(9) = "0.9999999999999999"
+  nearExpr(10) = "tan(90071993*pi/2)": nearExpect(10) = "89492659.80075437"
+  nearExpr(11) = "tan(90071991*pi/2)": nearExpect(11) = "108814950.92291278"
+  nearExpr(12) = "sin(9007199253*pi/2)": nearExpect(12) = "0.9999999999996898"
+  nearExpr(13) = "sin(9007199255*pi/2)": nearExpect(13) = "-0.9999999999989982"
+  nearExpr(14) = "cos(9007199256*pi/2)": nearExpect(14) = "0.9999999999996991"
+  nearExpr(15) = "cos(9007199254*pi/2)": nearExpect(15) = "-0.999999999999989"
+  nearExpr(16) = "tan(9007199253*pi/2)": nearExpect(16) = "1269583.939403665"
+  nearExpr(17) = "tan(9007199255*pi/2)": nearExpect(17) = "706467.852855273"
   dim ti as Integer
   dim mag as SmFloat
   for ti = 1 to 12
@@ -663,7 +709,7 @@ private sub RunTrigAngleReductionTests()
       subPass += 1
     end if
   next ti
-  for ti = 1 to 8
+  for ti = 1 to 19
     dim tr as SmFloat
     dim trt as String
     dim tia as Boolean
@@ -672,6 +718,22 @@ private sub RunTrigAngleReductionTests()
       subFail += 1
     else
       print "[trig-reduction] PASS: """ & exactOneExpr(ti) & """ -> """ & trt & """"
+      subPass += 1
+    end if
+  next ti
+  for ti = 1 to 17
+    dim nr as SmFloat
+    dim nrt as String
+    dim nia as Boolean
+    dim nearOk as Boolean = Parser_TryEvaluateEx(nearExpr(ti), nr, nrt, nia)
+    if nearOk then
+      if TrigLargeLibmCloseEnough(nrt, nearExpect(ti)) = FALSE then nearOk = FALSE
+    end if
+    if nearOk = FALSE then
+      print "[trig-reduction] FAIL: """ & nearExpr(ti) & """ -> """ & nrt & """ (expected """ & nearExpect(ti) & """)"
+      subFail += 1
+    else
+      print "[trig-reduction] PASS: """ & nearExpr(ti) & """ -> """ & nrt & """"
       subPass += 1
     end if
   next ti

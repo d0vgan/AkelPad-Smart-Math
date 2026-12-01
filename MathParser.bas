@@ -8,24 +8,35 @@ extern "C"
 declare function acosh (byval x as double) as double
 declare function asinh (byval x as double) as double
 declare function atanh (byval x as double) as double
-'' CRT libm (not FB intrinsics: built-in sin/cos/tan mishandle |x| >= 2^63).
-declare function libc_sin alias "sin" (byval x as double) as double
-declare function libc_cos alias "cos" (byval x as double) as double
+'' CRT tan. sin/cos are loaded from msvcrt at runtime: the mingw import spills to x87 fsin/fcos.
+'' The pointer is cdecl. A plain function pointer is stdcall on 32-bit and crashes the gcc DLL build.
 declare function libc_tan alias "tan" (byval x as double) as double
 declare function libc_log10 alias "log10" (byval x as double) as double
 declare function libc_frexp alias "frexp" (byval x as double, byref ex as long) as double
 declare function libc_ldexp alias "ldexp" (byval x as double, byval ex as long) as double
 '' CRT fmod, not FB's float Mod (same large-magnitude reason as sin/cos/tan).
 declare function libc_fmod alias "fmod" (byval x as double, byval y as double) as double
+'' Exact x*y+z rounded once. The trig multiple test must not use x - n*x_mult (x87 widens that).
+declare function libc_fma alias "fma" (byval x as double, byval y as double, byval z as double) as double
 end extern
 '' SM_FIXED_WIDTH_END
 
+private function CrtLibm() as any ptr
+  static h as any ptr = 0
+  if h = 0 then h = dylibload("msvcrt.dll")
+  return h
+end function
+
 private function LibSin(byval x as SmFloat) as SmFloat
-  return libc_sin(x)
+  static fn as function cdecl(byval as double) as double = 0
+  if fn = 0 then fn = dylibsymbol(CrtLibm(), "sin")
+  return fn(x)
 end function
 
 private function LibCos(byval x as SmFloat) as SmFloat
-  return libc_cos(x)
+  static fn as function cdecl(byval as double) as double = 0
+  if fn = 0 then fn = dylibsymbol(CrtLibm(), "cos")
+  return fn(x)
 end function
 
 private function LibTan(byval x as SmFloat) as SmFloat
@@ -46,6 +57,10 @@ end function
 
 private function LibFmod(byval x as SmFloat, byval y as SmFloat) as SmFloat
   return libc_fmod(x, y)
+end function
+
+private function LibFma(byval x as SmFloat, byval y as SmFloat, byval z as SmFloat) as SmFloat
+  return libc_fma(x, y, z)
 end function
 
 const FB_STR_AT as string = " at "
@@ -6732,6 +6747,9 @@ private function TryApplyScalarBinaryIntegerBuiltin(byval fnId as Integer, byref
 end function
 
 '' When TRUE, outN is the nearest integer quotient x/x_mult (same N used in the tolerance test).
+'' The residual is fma(-n, x_mult, x): q - round(q) loses a fraction once ulp(q) exceeds the tolerance.
+'' Half an ulp of |n|*|x_mult| is at most |n|*epsilon*|x_mult|/2. Above that the 1e-9 cap cannot
+'' prove the multiple (for pi/2, |n| >= 9007200).
 private function TryMultipleQuotient(byval x as SmFloat, byval x_mult as SmFloat, byref outN as SmFloat) as Boolean
   if x_mult = 0.0 then return FALSE
   dim q as SmFloat = x / x_mult
@@ -6740,9 +6758,12 @@ private function TryMultipleQuotient(byval x as SmFloat, byval x_mult as SmFloat
   ' Tiny |x| is not a multiple (sin(1e-10) stays 1e-10); the rest must agree to a few ulps of N, which covers
   ' pi, rad(180), N*pi but not decimal approximations such as 3.14159265359.
   if n = 0.0 then return FALSE
-  dim tol as SmFloat = 16.0 * SM_FLOAT_EPSILON * abs(n)
-  if tol > SM_TOL_LOST6 then tol = SM_TOL_LOST6
-  if abs(q - n) > tol then return FALSE
+  dim tolQ as SmFloat = 16.0 * SM_FLOAT_EPSILON * abs(n)
+  if tolQ > SM_TOL_LOST6 then tolQ = SM_TOL_LOST6
+  dim resid as SmFloat = LibFma(-n, x_mult, x)
+  if IsNonFiniteValue(resid) then return FALSE
+  if abs(resid) > tolQ * abs(x_mult) then return FALSE
+  if abs(n) * (SM_FLOAT_EPSILON * 0.5) > tolQ then return FALSE
   outN = n
   return TRUE
 end function

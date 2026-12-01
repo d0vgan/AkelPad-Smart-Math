@@ -8,11 +8,12 @@ Accepted decisions below are already settled (raise-concerns "Already decided").
 
 Mirror `CalcSin` / `CalcCos` / `CalcTan` (Basic) and `calcSin` / `calcCos` / `calcTan` (C++):
 
-- Snap only when the angle is a multiple of `pi/2` (and for `tan`, also `pi/4` odd multiples → `±1`) within the same residual tolerance as `IsMultipleOf` / `TryTrigHalfPiQuotient` (a few ulps of the multiple; `|k|` must fit exact-int-from-float).
-- Then `sin` / `cos` return exact `0`, `±1` from `k mod 4`; `tan` returns `0` on `pi` multiples and `±inf` on odd `pi/2` multiples.
-- Finite snap results `0` / `±1` stamp **SmInt** metadata (`isinstance(sin(0), int)` → `1`). Unsnapped library results and `±inf` stay float (no exact stamp).
+- Snap only when the angle is a proved multiple of `pi/2` (and for `tan`, also `pi/4` odd multiples → `±1`). The residual is `fma(-n, multiple, x)`, not `x/multiple - round(x/multiple)`. Accept when that residual is within `tolQ * |multiple|`, with `tolQ = min(16 * epsilon * |k|, 1e-9)`, and half an ulp of `k * multiple` still fits that tolerance (`|k| <= 9.007e6`). `|k|` must also fit exact-int-from-float.
+- Then `sin` / `cos` return exact `0`, `±1` from `k mod 4`; `tan` returns `0` on `pi` multiples and `±inf` on odd `pi/2` multiples (sign is the sign of `k`).
+- Finite snap results `0` / `±1` stamp **SmInt** metadata (`isinstance(sin(0), int)` → `1`). A library result that is literally `0` or `±1` is stamped the same way. `±inf` stays float.
 - Do **not** snap approximate constants: `sin(1e-10)`, `sin(3.14159265359)`, `cos(1.5707963268)` stay unsnapped (near-zero or wrong-sign residual relative to true `pi`).
-- Example that must snap: `cos(1e12*pi)` → `1` (float display may keep `.0`).
+- Past the proof bound the library value is the result. On 64-bit, `cos(1e12*pi)` is `0.9999999636275452` and `cos(2**51-1)` is `0.9992440500214199`. The 32-bit C runtime differs from those values by at most about `9.3e-5` relative. The large-angle rows keep the Python strings and accept a relative error of `2e-4`. An exact `0`, `±1`, or `±inf` still fails those rows.
+- Basic `sin` / `cos` call the `msvcrt` exports through a `cdecl` pointer. The mingw import spills the argument to x87 `fsin` / `fcos` and does not match the 64-bit C runtime for large angles. A plain function pointer is stdcall in the 32-bit gcc build and crashes on the call. `tan` is already the C runtime import.
 
 Python `math.sin` / `math.cos` without this snap is **not** the reference for those exact-multiple cases; the verifier stubs (`sin_sm` / `cos_sm` / `tan_sm`) must mirror the parser.
 
