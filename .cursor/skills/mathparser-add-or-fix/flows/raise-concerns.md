@@ -2,6 +2,8 @@
 
 Load for planning and for implementation, including while investigating a different question. The trigger is the agent's own reasoning, not a user question about the case.
 
+Crash / AV / stack-overflow / UAF / other memory-safety or "suspicious" items from a subagent or Task are raised the same way; the always-on parent escalation format is `.cursor/rules/subagent-danger-escalation.mdc` (Dangerous / suspicious findings first, before any plan or "no follow-up").
+
 ## When to raise
 
 As soon as thinking identifies any of the following, raise that concern to the user explicitly:
@@ -10,6 +12,7 @@ As soon as thinking identifies any of the following, raise that concern to the u
 - the functionality is limited
 - the behavior is mathematically incorrect, limited, or unexplained
 - the functionality contradicts mathematical rules, common usage, or common sense
+- a crash, access violation, stack overflow, use-after-free, null dereference, uncontrolled OOB walk, or similar memory-safety defect (including one reported by a subagent / Task)
 
 This is required for visibility and an explicit user decision. A concern found beside the requested task counts. `1^18446744073709551615` was valid unsigned XOR and was rejected on one C++ path; that belonged in the user-visible message when it was noticed, not only after the user asked.
 

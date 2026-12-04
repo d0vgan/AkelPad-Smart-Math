@@ -15,6 +15,7 @@ Skills and flows under `.cursor/skills/` are the **authoritative** full requirem
 
 ## Hard invariants (required)
 
+- **Subagent danger first:** high/medium findings from any subagent or Task (crash, AV, stack overflow, UAF, UB, suspicious memory safety) are raised in the user-visible reply before a plan or "no follow-up" — `.cursor/rules/subagent-danger-escalation.mdc` (same raise-concerns wait when a policy choice is needed).
 - **Protect before edit:** before the first edit to any source or script (parser, SmartMath plugin, tests, generated tables, `.bat`, `.py` — not plain docs), follow `.cursor/skills/internal-mathparser-protect-workspace/SKILL.md` (dirty-tree backup; stage checkpoints on multi-stage work). Forbidden without explicit user request: `git checkout` / `git restore` / `git stash push` that overwrite the user's uncommitted work.
 - **Basic ↔ C++ parity:** changes to either parser or its tests mirror both ways; all C++ artifacts stay under `cpp/`. Calc twins `cpp/calc.cpp` and `tools/calc.bas` stay synchronized. Details: `.cursor/skills/internal-mathparser-basic-cpp-parity/SKILL.md`.
 - **User functions and lambdas are one callable:** a change, review, test, or fix of either surface covers the other and reuses shared helpers (add-or-fix / refactor skills).

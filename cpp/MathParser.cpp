@@ -440,13 +440,23 @@ bool peekParenParamListThenColon(const char* p) {
 }
 
 bool peekRhsMayBeLambdaSyntaxAt(const char* p) {
-  p = skipAsciiSpacesPtr(p);
-  if (*p == '(') {
+  // Iterative leading-'(' walk with the nest soft-cap (no native recursion).
+  int depth = 0;
+  const int maxDepth = maxEvalDepthEffective();
+  for (;;) {
+    p = skipAsciiSpacesPtr(p);
+    if (*p != '(') {
+      break;
+    }
     // (x,y):body, ():body, or one extra grouping paren around those forms
     if (peekParenParamListThenColon(p)) {
       return true;
     }
-    return peekRhsMayBeLambdaSyntaxAt(p + 1);
+    ++depth;
+    if (depth >= maxDepth) {
+      return false;
+    }
+    ++p;
   }
   // x:body, x,y:body, x,y,z:body
   return peekUnwrappedLambdaParamsThenColon(p);
@@ -6858,10 +6868,16 @@ MathParser::RawResult::CartesianScalar rawCartesianAssignReducedRational(SmInt n
   MathParser::RawResult::CartesianScalar out;
   SmInt n = num;
   SmUInt d = den;
-  const SmInt g = gcdSmInt(n, static_cast<SmInt>(d));
-  if (g > 0) {
-    n /= g;
-    d = static_cast<SmUInt>(static_cast<SmInt>(d) / g);
+  const SmUInt nMag = uintMagnitudeOfSmInt(n);
+  const SmUInt g = gcdSmUInt(nMag, d);
+  if (g > 1u) {
+    d /= g;
+    const SmUInt reducedMag = nMag / g;
+    if (n < 0) {
+      n = (reducedMag == kIntMinMag) ? kIntMin : -static_cast<SmInt>(reducedMag);
+    } else {
+      n = static_cast<SmInt>(reducedMag);
+    }
   }
   if (d == 1u) {
     out.kind = MathParser::RawResult::ScalarKind::SmInt;
@@ -6904,7 +6920,7 @@ std::string formatComplexScalarValue(const EvalValue::ScalarValue& sv, bool supp
                         : (std::string(STR_INF) + "*" + STR_I);
   } else if (sv.hasImagExactSmInt()) {
     const SmInt ii = sv.imagExactInt;
-    const SmInt ac = ii >= 0 ? ii : -ii;
+    const SmUInt ac = (ii == kIntMin) ? kIntMinMag : static_cast<SmUInt>(ii >= 0 ? ii : -ii);
     if (ac == 1) {
       tail = STR_I;
       negUnit = ii < 0;
@@ -8212,16 +8228,23 @@ std::unique_ptr<MathParser::Expr> MathParser::parseLeftAssocBinary(
   if (ctx.parseError || !left) {
     return nullptr;
   }
+  int chainOps = 0;
+  const int maxDepth = maxEvalDepthEffective();
   while (true) {
     Expr::BinaryOp op = Expr::BinaryOp::None;
     if (!(this->*tryConsumeOp)(ctx, op)) {
       break;
+    }
+    if (chainOps >= maxDepth) {
+      ctx.failMaxEvaluationDepthAtParsePosition();
+      return nullptr;
     }
     auto right = (this->*parseOperand)(ctx);
     if (ctx.parseError || !right) {
       return nullptr;
     }
     left = makeBinaryExpr(std::move(left), std::move(right), op, setPercentFlag);
+    ++chainOps;
   }
   return left;
 }
@@ -10411,59 +10434,84 @@ std::unique_ptr<MathParser::Expr> MathParser::parsePrimaryIdentifierOrCall(EvalC
 }
 
 std::unique_ptr<MathParser::Expr> MathParser::parseUnary(EvalContext& ctx) {
-  skipSpaces(ctx.p);
-  if (*ctx.p == '+') {
-    ++ctx.p;
-    return parseUnary(ctx);
-  }
-  if (*ctx.p == '-') {
-    ++ctx.p;
-    auto inner = parseUnary(ctx);
-    if (hasExprParseFailure(ctx, inner)) {
-      return nullptr;
+  // Iterative prefix consume (+ - ~ !) with soft-cap; avoids native stack overflow.
+  std::vector<char> ops;
+  ops.reserve(8);
+  const int maxDepth = maxEvalDepthEffective();
+  for (;;) {
+    skipSpaces(ctx.p);
+    if (*ctx.p == '+') {
+      if (static_cast<int>(ops.size()) >= maxDepth) {
+        ctx.failMaxEvaluationDepthAtParsePosition();
+        return nullptr;
+      }
+      ++ctx.p;
+      ops.push_back('+');
+      continue;
     }
-    auto u = std::make_unique<Expr>();
-    u->tag = Expr::Tag::Unary;
-    u->unaryOp = '-';
-    u->child = std::move(inner);
-    return u;
+    if (*ctx.p == '-') {
+      if (static_cast<int>(ops.size()) >= maxDepth) {
+        ctx.failMaxEvaluationDepthAtParsePosition();
+        return nullptr;
+      }
+      ++ctx.p;
+      ops.push_back('-');
+      continue;
+    }
+    if (*ctx.p == '~') {
+      if (static_cast<int>(ops.size()) >= maxDepth) {
+        ctx.failMaxEvaluationDepthAtParsePosition();
+        return nullptr;
+      }
+      ++ctx.p;
+      ops.push_back('~');
+      continue;
+    }
+    if (*ctx.p == '!' && ctx.p[1] != '=') {
+      if (static_cast<int>(ops.size()) >= maxDepth) {
+        ctx.failMaxEvaluationDepthAtParsePosition();
+        return nullptr;
+      }
+      ++ctx.p;
+      ops.push_back('N');
+      continue;
+    }
+    break;
   }
+
+  std::unique_ptr<Expr> inner;
   if (consumeKeyword(ctx.p, opName(OperatorNameId::Not).c_str())) {
-    auto inner = parseLogicalNot(ctx);
-    if (hasExprParseFailure(ctx, inner)) {
+    if (static_cast<int>(ops.size()) >= maxDepth) {
+      ctx.failMaxEvaluationDepthAtParsePosition();
+      return nullptr;
+    }
+    auto logical = parseLogicalNot(ctx);
+    if (hasExprParseFailure(ctx, logical)) {
       return nullptr;
     }
     auto u = std::make_unique<Expr>();
     u->tag = Expr::Tag::Unary;
     u->unaryOp = 'N';
-    u->child = std::move(inner);
-    return u;
+    u->child = std::move(logical);
+    inner = std::move(u);
+  } else {
+    inner = parsePower(ctx);
   }
-  if (*ctx.p == '!') {
-    ++ctx.p;
-    auto inner = parseUnary(ctx);
-    if (hasExprParseFailure(ctx, inner)) {
-      return nullptr;
+  if (hasExprParseFailure(ctx, inner)) {
+    return nullptr;
+  }
+
+  for (auto it = ops.rbegin(); it != ops.rend(); ++it) {
+    if (*it == '+') {
+      continue;
     }
     auto u = std::make_unique<Expr>();
     u->tag = Expr::Tag::Unary;
-    u->unaryOp = 'N';
+    u->unaryOp = *it;
     u->child = std::move(inner);
-    return u;
+    inner = std::move(u);
   }
-  if (*ctx.p == '~') {
-    ++ctx.p;
-    auto inner = parseUnary(ctx);
-    if (hasExprParseFailure(ctx, inner)) {
-      return nullptr;
-    }
-    auto u = std::make_unique<Expr>();
-    u->tag = Expr::Tag::Unary;
-    u->unaryOp = '~';
-    u->child = std::move(inner);
-    return u;
-  }
-  return parsePower(ctx);
+  return inner;
 }
 
 std::unique_ptr<MathParser::Expr> MathParser::parseOneBracket(EvalContext& ctx, std::unique_ptr<Expr> base) {
@@ -10615,7 +10663,17 @@ std::unique_ptr<MathParser::Expr> MathParser::parsePower(EvalContext& ctx) {
   if (!(ctx.p[0] == '*' && ctx.p[1] == '*')) {
     return left;
   }
+  // Soft-cap right-assoc ``**`` spines (parseUnary -> parsePower recursion).
+  if (ctx.parseDepth >= maxEvalDepthEffective()) {
+    ctx.failMaxEvaluationDepthAtParsePosition();
+    return nullptr;
+  }
   ctx.p += 2;
+  struct ParseDepthGuard {
+    EvalContext& ctx;
+    explicit ParseDepthGuard(EvalContext& c) : ctx(c) { ++ctx.parseDepth; }
+    ~ParseDepthGuard() { --ctx.parseDepth; }
+  } powerDepthGuard(ctx);
   auto right = parseUnary(ctx);
   if (ctx.parseError || !right) {
     return nullptr;
@@ -10670,19 +10728,32 @@ std::unique_ptr<MathParser::Expr> MathParser::parseCompare(EvalContext& ctx) {
 }
 
 std::unique_ptr<MathParser::Expr> MathParser::parseLogicalNot(EvalContext& ctx) {
-  skipSpaces(ctx.p);
-  if (consumeKeyword(ctx.p, opName(OperatorNameId::Not).c_str())) {
-    auto inner = parseLogicalNot(ctx);
-    if (ctx.parseError || !inner) {
+  // Iterative ``not`` chains with soft-cap (same limit as nest depth).
+  int notCount = 0;
+  const int maxDepth = maxEvalDepthEffective();
+  for (;;) {
+    skipSpaces(ctx.p);
+    if (!consumeKeyword(ctx.p, opName(OperatorNameId::Not).c_str())) {
+      break;
+    }
+    ++notCount;
+    if (notCount > maxDepth) {
+      ctx.failMaxEvaluationDepthAtParsePosition();
       return nullptr;
     }
+  }
+  auto inner = parseCompare(ctx);
+  if (ctx.parseError || !inner) {
+    return nullptr;
+  }
+  for (int i = 0; i < notCount; ++i) {
     auto u = std::make_unique<Expr>();
     u->tag = Expr::Tag::Unary;
     u->unaryOp = 'N';
     u->child = std::move(inner);
-    return u;
+    inner = std::move(u);
   }
-  return parseCompare(ctx);
+  return inner;
 }
 
 std::unique_ptr<MathParser::Expr> MathParser::parseAnd(EvalContext& ctx) {
@@ -11519,6 +11590,27 @@ MathParser::EvalValue MathParser::evalExpr(
     const Expr& e,
     EvalContext& ctx,
     const std::unordered_map<std::string, EvalValue>* scopedVars) {
+  // Soft-cap OS recursion for AST walks (unary towers, ``**`` spines, flat left-assoc chains).
+  const bool countsTowardEvalDepth = e.tag == Expr::Tag::Unary || e.tag == Expr::Tag::Binary ||
+                                     e.tag == Expr::Tag::Index || e.tag == Expr::Tag::Slice;
+  EvalContext* depthCtx = nullptr;
+  if (countsTowardEvalDepth) {
+    if (ctx.evalDepth >= maxEvalDepthEffective()) {
+      ctx.failMaxEvaluationDepth();
+      return makeScalar(0);
+    }
+    ++ctx.evalDepth;
+    depthCtx = &ctx;
+  }
+  struct EvalDepthClear {
+    EvalContext* c;
+    ~EvalDepthClear() {
+      if (c != nullptr) {
+        --c->evalDepth;
+      }
+    }
+  } evalDepthClear{depthCtx};
+
   switch (e.tag) {
     case Expr::Tag::Literal:
       return e.literalValue;
@@ -11614,35 +11706,47 @@ MathParser::EvalValue MathParser::evalExpr(
       return evalFunctionCall(ctx, e.name, std::move(args), e.builtinFunctionId, scopedVars);
     }
     case Expr::Tag::Index: {
-      // A plain variable base is read in place; copying the whole array per a[i] made loops over arrays O(n^2).
+      // Snapshot a variable base before evaluating the index. A UDF/assign in the index
+      // can insert into variables_ and rehash; never keep a map/boundVariable pointer across
+      // that eval (and do not re-use boundVariable afterward).
+      EvalValue baseStore;
       const EvalValue* basePtr = nullptr;
+      EvalValue idxv;
       if (e.left->tag == Expr::Tag::Variable) {
         if (scopedVars != nullptr) {
           const auto it = scopedVars->find(e.left->name);
           if (it != scopedVars->end()) {
-            basePtr = &it->second;
+            baseStore = it->second;
+            basePtr = &baseStore;
           }
         }
         if (basePtr == nullptr) {
           if (e.left->boundVariable != nullptr) {
-            basePtr = e.left->boundVariable;
+            baseStore = *e.left->boundVariable;
+            basePtr = &baseStore;
           } else {
             const auto it = variables_.find(e.left->name);
             if (it != variables_.end()) {
-              basePtr = &it->second;
+              baseStore = it->second;
+              basePtr = &baseStore;
             }
           }
         }
-      }
-      EvalValue baseStore;
-      if (basePtr == nullptr) {
+        if (basePtr == nullptr) {
+          baseStore = evalExpr(*e.left, ctx, scopedVars);
+          if (ctx.parseError) return baseStore;
+          basePtr = &baseStore;
+        }
+        idxv = evalExpr(*e.right, ctx, scopedVars);
+        if (ctx.parseError) return idxv;
+      } else {
         baseStore = evalExpr(*e.left, ctx, scopedVars);
         if (ctx.parseError) return baseStore;
+        idxv = evalExpr(*e.right, ctx, scopedVars);
+        if (ctx.parseError) return idxv;
         basePtr = &baseStore;
       }
       const EvalValue& base = *basePtr;
-      EvalValue idxv = evalExpr(*e.right, ctx, scopedVars);
-      if (ctx.parseError) return idxv;
       if (idxv.kind != ValueKind::Scalar) {
         ctx.fail(ParseErrorId::ArrayIndexMustBeScalar);
         return makeScalar(0);

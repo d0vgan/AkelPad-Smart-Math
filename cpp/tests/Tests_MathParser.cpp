@@ -770,6 +770,17 @@ std::vector<TestCase> buildUnitCases() {
                    why = "array[1] expected 1/3";
                    return false;
                  }
+
+                p.parseAndEvaluate("ratio(-9223372036854775808/9223372036854775808)");
+                if (!p.getError().empty()) {
+                  why = p.getError();
+                  return false;
+                }
+                r = p.getRawResult();
+                if (!r.isScalar() || !r.scalar.isSmInt() || r.scalar.real.intValue != -1LL) {
+                  why = "expected reduced scalar -1 for ratio(-INT_MIN/2^63)";
+                  return false;
+                }
                  return true;
                }});
   t.push_back({"unit/RawResult clear and cartesian isZero", [](std::string& why) {
@@ -3898,6 +3909,78 @@ std::vector<TestCase> buildRegressionCases() {
                 return true;
               }});
 #endif
+  t.push_back({"regression/127 unary minus within max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr(127, '-');
+                expr += "1";
+                return expectEval(p, expr, "-1", why);
+              }});
+  t.push_back({"regression/129 unary minus hits max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr(129, '-');
+                expr += "1";
+                return expectEvalErrorContains(p, expr, "max evaluation depth reached (128)", why);
+              }});
+  t.push_back({"regression/127 not-chain within max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr;
+                for (int i = 0; i < 127; ++i) expr += "not ";
+                expr += "1";
+                return expectEval(p, expr, "0", why);
+              }});
+  t.push_back({"regression/129 not-chain hits max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr;
+                for (int i = 0; i < 129; ++i) expr += "not ";
+                expr += "1";
+                return expectEvalErrorContains(p, expr, "max evaluation depth reached (128)", why);
+              }});
+  t.push_back({"regression/127 pow-chain within max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr = "2";
+                for (int i = 0; i < 127; ++i) expr += "**2";
+                p.parseAndEvaluate(expr);
+                if (!p.getError().empty()) {
+                  why = "unexpected error: " + p.getError();
+                  return false;
+                }
+                return true;
+              }});
+  t.push_back({"regression/129 pow-chain hits max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr = "2";
+                for (int i = 0; i < 129; ++i) expr += "**2";
+                return expectEvalErrorContains(p, expr, "max evaluation depth reached (128)", why);
+              }});
+  t.push_back({"regression/127 add-chain within max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr = "1";
+                for (int i = 0; i < 127; ++i) expr += "+1";
+                return expectEval(p, expr, "128", why);
+              }});
+  t.push_back({"regression/129 add-chain hits max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr = "1";
+                for (int i = 0; i < 129; ++i) expr += "+1";
+                return expectEvalErrorContains(p, expr, "max evaluation depth reached (128)", why);
+              }});
+  t.push_back({"regression/deep lambda-paren peek assign does not crash", [](std::string& why) {
+                MathParser p;
+                std::string expr = "a=";
+                expr.append(129, '(');
+                expr += "x):1";
+                p.parseAndEvaluate(expr);
+                if (p.getError().empty()) {
+                  why = "expected an error for deep paren peek assign";
+                  return false;
+                }
+                return true;
+              }});
+  t.push_back({"regression/index UDF index resolves variable base safely", [](std::string& why) {
+                MathParser p;
+                // Snapshot base before index eval; UDF in the index is the side-effecting path.
+                return expectEval(p, "a=(10,20,30); f()=1; a[f()]", "20", why);
+              }});
   t.push_back({"regression/unique single-array variable keeps order", [](std::string& why) {
                 MathParser p;
                 return expectEval(p, "a=(5,2,5,9,2); unique(a)", "(5,2,9)", why);
@@ -5885,6 +5968,11 @@ static const ParityBasicCase kParityBasicFromSmokeCases[] = {
     {ParityBasicCase::Kind::ErrorContains, "mod(1.5,2**100)", "numeric error in mod()"} ,
     {ParityBasicCase::Kind::ErrorContains, "mod(-(2**100),7)", "numeric error in mod()"} ,
     {ParityBasicCase::Kind::Expected, "mod(1e20,inf)", "1.000000000000000e+20"} ,
+    {ParityBasicCase::Kind::ErrorContains, "a=", "unexpected token"} ,
+    {ParityBasicCase::Kind::ErrorContains, "pi=", "reserved constant name"} ,
+    {ParityBasicCase::Kind::ErrorContains, "sin=", "reserved function name"} ,
+    {ParityBasicCase::Kind::ErrorContains, "a=+", "unexpected token"} ,
+    {ParityBasicCase::Kind::ErrorContains, "x=(1,2);x[0]=", "unexpected token"} ,
 };
 
 static const ParityBasicCase kParityTimeFromSmokeCases[] = {

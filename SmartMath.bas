@@ -416,8 +416,11 @@ private sub RefreshSmartMathDocMode(byval hWndEdit as HWND, byval bJustOpened as
     if FindInActiveSmartMathFrameFiles(g_frameFiles(), pFrameCurrent->ei.wszFile) >= 0 then
       dim pFrameItem as FrameItem ptr = New FrameItem(pFrameCurrent)
       if pFrameItem <> 0 then
-        g_framesWithSmartMathEnabled.Append(pFrameItem)
-        idx = g_framesWithSmartMathEnabled.Find(pFrameCurrent)
+        if g_framesWithSmartMathEnabled.Append(pFrameItem) then
+          idx = g_framesWithSmartMathEnabled.Find(pFrameCurrent)
+        else
+          Delete pFrameItem
+        end if
       end if
     end if
   end if
@@ -591,7 +594,9 @@ private sub ActivateSmartMathFiles()
          g_framesWithSmartMathEnabled.Find(pFrame) < 0 then
         dim pFrameItem as FrameItem ptr = New FrameItem(pFrame)
         if pFrameItem <> 0 then
-          g_framesWithSmartMathEnabled.Append(pFrameItem)
+          if g_framesWithSmartMathEnabled.Append(pFrameItem) = FALSE then
+            Delete pFrameItem
+          end if
         end if
       end if
 
@@ -664,12 +669,14 @@ function GetLineText(byval hWnd as HWND, byval lineIdx as Integer, byval lineLen
 
   if IsWindowUnicode(hWnd) then
     dim wBuf as WString ptr = cast(WString ptr, callocate((safeLen + 2) * 2))
+    if wBuf = 0 then return ""
     cast(Short ptr, wBuf)[0] = safeLen
     dim lenRead as Integer = SendMessageW(hWnd, EM_GETLINE, lineIdx, cast(LPARAM, wBuf))
     if lenRead > 0 then sRet = Left(*wBuf, lenRead)
     deallocate(wBuf)
   else
     dim zBuf as ZString ptr = cast(ZString ptr, callocate(safeLen + 2))
+    if zBuf = 0 then return ""
     cast(Short ptr, zBuf)[0] = safeLen
     dim lenRead as Integer = SendMessageA(hWnd, EM_GETLINE, lineIdx, cast(LPARAM, zBuf))
     if lenRead > 0 then sRet = Left(*zBuf, lenRead)
@@ -1656,6 +1663,10 @@ function MainGlobalProc stdcall(byval hWnd as HWND, byval uMsg as UINT, byval wP
 
     if nCmd = IDM_ACTIVE_ON_CURR_TAB then
       dim pFrameCurrent as FRAMEDATA ptr = cast(FRAMEDATA ptr, SendMessage(g_hMainWnd, AKD_FRAMEFIND, FWF_CURRENT, 0))
+      if pFrameCurrent = 0 then
+        UpdateMenuActiveOnCurrTab(FALSE)
+        return 0
+      end if
       dim idx as Integer = g_framesWithSmartMathEnabled.Find(pFrameCurrent)
       if idx >= 0 then
         ' Restore AEM options while the FrameItem is still alive in the list.
@@ -1666,10 +1677,13 @@ function MainGlobalProc stdcall(byval hWnd as HWND, byval uMsg as UINT, byval wP
       else
         dim pFrameItem as FrameItem ptr = New FrameItem(pFrameCurrent)
         if pFrameItem <> 0 then
-          pFrameItem->isWorking = TRUE
-          g_framesWithSmartMathEnabled.Append(pFrameItem)
-          SetSmartMathDocActiveState(pFrameCurrent->ei.hWndEdit, TRUE, TRUE)
-          UpdateMenuActiveOnCurrTab(TRUE)
+          if g_framesWithSmartMathEnabled.Append(pFrameItem) then
+            pFrameItem->isWorking = TRUE
+            SetSmartMathDocActiveState(pFrameCurrent->ei.hWndEdit, TRUE, TRUE)
+            UpdateMenuActiveOnCurrTab(TRUE)
+          else
+            Delete pFrameItem
+          end if
         end if
       end if
       return 0

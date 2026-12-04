@@ -82,6 +82,30 @@ The batch files pause at the end; run them non-interactively:
 
 Output is long: redirect to a file and search it for `FAIL`, `warning` and the final totals, rather than reading it whole. The C++ build is MSVC with the default language standard (C++14); do not use C++17 library features.
 
+### Safer execution style (required)
+
+- Prefer the simplest gate invocation form above, one gate per command, in the listed order.
+- Run required gates in the foreground, not through a single custom orchestration wrapper (`Start-Process` chains, nested redirect pipelines, or multi-gate mega-scripts). Wrapper complexity can hide which step is running and make hangs look like parser/build failures.
+- If a gate is interrupted, manually backgrounded, or its status is unclear, rerun that gate command directly from scratch and treat only the explicit rerun result as authoritative.
+- Keep shell dialects explicit: use `cmd /c "..."` for batch gates; avoid mixing `cmd` syntax (`if exist`, `%...%`) into PowerShell command bodies unless wrapped in `cmd /c`.
+- This safer approach applies to both Basic and C++ gates.
+- Do not run compile/test/run steps in parallel. `Compile.bat` (SmartMath DLL), Basic tests, and C++ tests all read/compile the same MathParser sources; parallel execution can race on shared inputs/outputs and produce misleading failures.
+- In particular, never overlap these pairs:
+  1. DLL compile (`Compile.bat`, `Compile32.bat`, `Compile64.bat`) with any Basic/C++ test compile.
+  2. DLL compile with any test run.
+  3. Basic test compile/run with C++ test compile/run.
+- For C++ gate triage, prefer this exact sequence as separate commands:
+  1. `cmd /c "BuildTests_vc2022_x64.bat < nul"`
+  2. `.\Tests_MathParser.exe`
+  3. `cmd /c "BuildTestsAnalyze_vc2022_x64.bat < nul"`
+- For Basic gate triage, prefer this exact sequence as separate commands:
+  1. `cmd /c "Compile.bat < nul"`
+  2. `cmd /c "RunFormatterTests.bat < nul"`
+  3. `cmd /c "RunCopyRegressionTests.bat < nul"`
+  4. `cmd /c "RunSmokeTests.bat < nul"`
+  5. optional by trigger: `RunFactorintTimeoutTests.bat`, `RunStressTests.bat`
+- After analyze succeeds, delete `cpp/Tests_MathParser_analyze.exe` (ignored artifact), and do not add `cpp/*.nativecodeanalysis.xml`.
+
 ## Behavior probes (not gates)
 
 Use probes to reproduce and re-verify behavior; never to seed test expectations (smoke-tests flow).
@@ -132,6 +156,7 @@ A warning is a finding, exactly like an error. A build that exits 0 but prints a
 ## Test and guard execution order (Required)
 
 - Always run sequentially — **never in parallel**. Each gate must exit 0 and print no new warning (see "Warnings") before the next starts, except for the `Compile.bat` exception below.
+- Explicitly: no overlapping DLL compile, test compile, or test run steps on either side. MathParser implementation files are shared by DLL and tests, so compile/run concurrency is forbidden.
 - **Any test failure** (formatter, copy, smoke, stress, factorint, C++, feature matrix): handle each failing value with mathparser-add-or-fix `flows/smoke-tests.md` "Handling a test mismatch" before changing code or expectations (re-derive the expected value first; floating-point inaccuracy is allowed). Some suites stop at their first failing row; after a fix, rerun until the suite is clean rather than assuming one failure was the only one.
 - **Exception:** if `Compile.bat` failed, still run `RunFormatterTests.bat` then `RunCopyRegressionTests.bat` so those regressions stay visible. After fixing compile, rerun `Compile.bat` and both regression batches.
 - When Basic and C++ gates are both required, complete **all** required Basic gates first; a failed Basic gate blocks C++:

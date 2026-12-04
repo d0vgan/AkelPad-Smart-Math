@@ -102,6 +102,23 @@ Applies to every failing expectation in smoke, stress, regression (formatter/cop
 5. **The user accepts a defect instead of fixing it:** record it in the parity skill's known differences (inputs, each side's value, the reference value). Keep the reference value as the expected value, with a comparator that accepts the difference; never copy the parser value into an exact-string table.
 6. Do not change a comparator's tolerance as part of fixing a mismatch. A tolerance change is a separate, reported test-harness change, mirrored in Basic and C++.
 
+### Rerun workflow for failing Basic and C++ tests (required)
+
+- Use direct foreground commands, one step at a time; do not use orchestration wrappers for mismatch diagnosis.
+- Basic rerun sequence (when Basic gates are involved):
+  1. `cmd /c "Compile.bat < nul"`
+  2. `cmd /c "RunFormatterTests.bat < nul"`
+  3. `cmd /c "RunCopyRegressionTests.bat < nul"`
+  4. `cmd /c "RunSmokeTests.bat < nul"`
+  5. optional by trigger: factorint/stress
+- C++ rerun sequence (after required Basic gates are clean):
+  1. `cmd /c "BuildTests_vc2022_x64.bat < nul"`
+  2. `.\Tests_MathParser.exe`
+  3. if needed for diagnostics quality: `cmd /c "BuildTestsAnalyze_vc2022_x64.bat < nul"`
+- Do not run DLL compile, Basic test compile/run, and C++ test compile/run in parallel. They share MathParser sources; concurrent execution can produce misleading failures.
+- Do not diagnose from a backgrounded or partially observed run; if execution state is unclear, restart the current step from scratch.
+- Prefer direct gate outputs over custom wrappers when collecting evidence for mismatch handling.
+
 ## Value preservation in tests (Required)
 
 Expectations encode correct math and structure; step 4 above lists what counts as a defect. In addition:

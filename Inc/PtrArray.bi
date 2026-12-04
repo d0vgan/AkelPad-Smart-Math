@@ -2,6 +2,7 @@
 #define __PTRARRAY_BI__
 
 const PTR_ARRAY_CHUNK as Integer = 16
+const PTR_ARRAY_MAX_CAP as Integer = &h3FFFFFFF
 
 type PtrArrayDeleterType as sub(byval as Any Ptr)
 type PtrArrayMatcherType as function(byval as Any Ptr, byval as Any Ptr) as Boolean
@@ -13,7 +14,7 @@ public:
   declare destructor()
   declare operator [](byval index as Integer) as Any Ptr
   declare sub Clear()
-  declare sub Append(byval p as Any Ptr)
+  declare function Append(byval p as Any Ptr) as Boolean
   declare function Find(byval p as Any Ptr) as Integer
   declare sub RemoveAt(byval index as Integer)
   declare function Count() as Integer
@@ -68,18 +69,23 @@ sub PtrArray.Clear()
   m_count = 0
 end sub
 
-sub PtrArray.Append(byval p as Any Ptr)
+function PtrArray.Append(byval p as Any Ptr) as Boolean
   if m_capacity = 0 then
     m_capacity = PTR_ARRAY_CHUNK
     redim m_items(0 to m_capacity - 1)
   elseif m_count >= m_capacity then
-    m_capacity += PTR_ARRAY_CHUNK
+    if m_capacity >= PTR_ARRAY_MAX_CAP then return FALSE
+    dim newCap as Integer = m_capacity + PTR_ARRAY_CHUNK
+    if newCap < m_capacity orelse newCap > PTR_ARRAY_MAX_CAP then newCap = PTR_ARRAY_MAX_CAP
+    if newCap <= m_capacity then return FALSE
+    m_capacity = newCap
     redim preserve m_items(0 to m_capacity - 1)
   end if
 
   m_items(m_count) = p
   m_count += 1
-end sub
+  return TRUE
+end function
 
 function PtrArray.Find(byval p as Any Ptr) as Integer
   for i as Integer = 0 to m_count - 1

@@ -3789,6 +3789,151 @@ private sub RunMaxEvaluationDepthTests()
   end if
   Parser_ClearVariables()
 
+  '' Prefix / ``not`` / ``**`` / flat ``+`` soft-caps (native recursion hardening).
+  dim okPrefix as String = string(OK_DEPTH, asc("-")) & "1"
+  if Parser_TryEvaluateEx(okPrefix, r, rt, ia) = FALSE orelse rt <> iif((OK_DEPTH and 1) = 0, "1", "-1") then
+    print "[max-depth] FAIL: " & str(OK_DEPTH) & " unary '-' expected parity result, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: " & str(OK_DEPTH) & " unary '-' succeeds"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  dim overPrefix as String = string(OVER_DEPTH, asc("-")) & "1"
+  if Parser_TryEvaluateEx(overPrefix, r, rt, ia) then
+    print "[max-depth] FAIL: " & str(OVER_DEPTH) & " unary '-' expected max depth, got """ & rt & """"
+    subFail += 1
+  else
+    if instr(lcase(Parser_GetLastError()), "max evaluation depth reached (128)") > 0 then
+      print "[max-depth] PASS: " & str(OVER_DEPTH) & " unary '-' -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: " & str(OVER_DEPTH) & " unary '-' expected max depth, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+  Parser_ClearVariables()
+
+  dim okNot as String = ""
+  dim ni as Integer
+  for ni = 1 to OK_DEPTH
+    okNot &= "not "
+  next ni
+  okNot &= "1"
+  if Parser_TryEvaluateEx(okNot, r, rt, ia) = FALSE orelse rt <> iif((OK_DEPTH and 1) = 0, "1", "0") then
+    print "[max-depth] FAIL: " & str(OK_DEPTH) & " 'not' chain expected parity result, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: " & str(OK_DEPTH) & " 'not' chain succeeds"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  dim overNot as String = ""
+  for ni = 1 to OVER_DEPTH
+    overNot &= "not "
+  next ni
+  overNot &= "1"
+  if Parser_TryEvaluateEx(overNot, r, rt, ia) then
+    print "[max-depth] FAIL: " & str(OVER_DEPTH) & " 'not' chain expected max depth, got """ & rt & """"
+    subFail += 1
+  else
+    if instr(lcase(Parser_GetLastError()), "max evaluation depth reached (128)") > 0 then
+      print "[max-depth] PASS: " & str(OVER_DEPTH) & " 'not' chain -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: " & str(OVER_DEPTH) & " 'not' chain expected max depth, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+  Parser_ClearVariables()
+
+  dim okPow as String = "2"
+  for ni = 1 to OK_DEPTH
+    okPow &= "**2"
+  next ni
+  if Parser_TryEvaluateEx(okPow, r, rt, ia) = FALSE then
+    print "[max-depth] FAIL: " & str(OK_DEPTH) & " '**' chain expected success, err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: " & str(OK_DEPTH) & " '**' chain succeeds"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  dim overPow as String = "2"
+  for ni = 1 to OVER_DEPTH
+    overPow &= "**2"
+  next ni
+  if Parser_TryEvaluateEx(overPow, r, rt, ia) then
+    print "[max-depth] FAIL: " & str(OVER_DEPTH) & " '**' chain expected max depth, got """ & rt & """"
+    subFail += 1
+  else
+    if instr(lcase(Parser_GetLastError()), "max evaluation depth reached (128)") > 0 then
+      print "[max-depth] PASS: " & str(OVER_DEPTH) & " '**' chain -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: " & str(OVER_DEPTH) & " '**' chain expected max depth, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+  Parser_ClearVariables()
+
+  dim okAdd as String = "1"
+  for ni = 1 to OK_DEPTH
+    okAdd &= "+1"
+  next ni
+  if Parser_TryEvaluateEx(okAdd, r, rt, ia) = FALSE orelse rt <> ltrim(str(OK_DEPTH + 1)) then
+    print "[max-depth] FAIL: " & str(OK_DEPTH) & " '+1' chain expected " & ltrim(str(OK_DEPTH + 1)) & ", got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: " & str(OK_DEPTH) & " '+1' chain succeeds"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  '' C++ eval soft-caps flat chains; Basic left-assoc is iterative so OVER_DEPTH still succeeds.
+  dim overAdd as String = "1"
+  for ni = 1 to OVER_DEPTH
+    overAdd &= "+1"
+  next ni
+  if Parser_TryEvaluateEx(overAdd, r, rt, ia) = FALSE orelse rt <> ltrim(str(OVER_DEPTH + 1)) then
+    print "[max-depth] FAIL: Basic " & str(OVER_DEPTH) & " '+1' chain expected " & ltrim(str(OVER_DEPTH + 1)) & " (iterative), got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: Basic " & str(OVER_DEPTH) & " '+1' chain succeeds (iterative left-assoc)"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  dim overPeek as String = "a=" & string(OVER_DEPTH, asc("(")) & "x):1"
+  if Parser_TryEvaluateEx(overPeek, r, rt, ia) then
+    print "[max-depth] FAIL: deep lambda-paren peek assign expected error, got """ & rt & """"
+    subFail += 1
+  else
+    dim errPeek as String = lcase(Parser_GetLastError())
+    if instr(errPeek, "max evaluation depth reached (128)") > 0 orelse instr(errPeek, "unexpected") > 0 then
+      print "[max-depth] PASS: deep lambda-paren peek assign -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: deep lambda-paren peek assign unexpected error """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+  Parser_ClearVariables()
+
+  ' UDF in the index exercises the Variable-base path; multi-statement assign bodies are
+  ' not expressible here, so this covers reorder/safe base resolution without dangling use.
+  if Parser_TryEvaluateEx("a=(10,20,30); f()=1; a[f()]", r, rt, ia) = FALSE orelse rt <> "20" then
+    print "[max-depth] FAIL: index with UDF index expected 20, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: index with UDF index resolves variable base safely"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
   g_passed += subPass
   g_failed += subFail
   print "max-evaluation-depth sub-tests: passed " & str(subPass) & ", failed " & str(subFail)
@@ -4180,7 +4325,7 @@ end sub
 
 sub Main()
 #ifdef SM_BASELINE_WIDTHS
-  dim tests(1 to 2163) as SmokeCase
+  dim tests(1 to 2169) as SmokeCase
   ' Inline tag legend:
   ' [spec] = intended language behavior (primary contract)
   ' [regression-lock] = current behavior intentionally locked for compatibility
@@ -6425,6 +6570,13 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2161).expr = "mod(1.5,2**100)": tests(2161).expectedErrContains = "numeric error in mod()" ' [spec] wide float divisor
   tests(2162).expr = "mod(-(2**100),7)": tests(2162).expectedErrContains = "numeric error in mod()" ' [spec]
   tests(2163).expr = "mod(1e20,inf)": tests(2163).expected = "1.000000000000000e+20" ' [spec] inf divisor returns the wide float
+  '' Empty assign / index RHS must not crash (FB StrPtr("") is NULL); match C++ errors.
+  tests(2164).expr = "a=": tests(2164).expectedErrContains = "unexpected token" ' [syntax] empty assign RHS
+  tests(2165).expr = "pi=": tests(2165).expectedErrContains = "reserved constant name" ' [syntax] validate name before empty RHS
+  tests(2166).expr = "sin=": tests(2166).expectedErrContains = "reserved function name" ' [syntax] validate name before empty RHS
+  tests(2167).expr = "a=+": tests(2167).expectedErrContains = "unexpected token" ' [syntax] incomplete assign RHS
+  tests(2168).expr = "x=(1,2);x[0]=": tests(2168).expectedErrContains = "unexpected token" ' [syntax] empty element-assign RHS
+  tests(2169).expr = "ratio(-9223372036854775808/9223372036854775808)": tests(2169).expected = "-1" ' [ratio] reduce -INT_MIN/2^63 without signed narrowing
 
   dim uniqueTotal as Integer
   dim duplicateTotal as Integer
