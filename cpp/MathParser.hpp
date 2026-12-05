@@ -208,14 +208,14 @@ private:
   bool tryParseLambdaInnerUnwrappedSuffix(
       EvalContext& ctx,
       std::vector<std::string>& outParams,
-      std::string& outBody,
+      smartmath_internal::LambdaBodyRef& outBody,
       LambdaBodyStop bodyStop,
       const char* lambdaArgStart,
       bool quiet) const;
   bool tryParseWrappedParenLambdaSuffix(
       EvalContext& ctx,
       std::vector<std::string>& outParams,
-      std::string& outBody,
+      smartmath_internal::LambdaBodyRef& outBody,
       LambdaBodyStop bodyStop,
       bool quiet) const;
   bool tryParseLambdaRhsAfterEquals(EvalContext& ctx, std::vector<std::string>& outParams, std::string& outExpr) const;
@@ -226,15 +226,16 @@ private:
   std::unique_ptr<Expr> makeUnaryInlineLambdaExpr(
       EvalContext& ctx,
       std::vector<std::string>&& params,
-      std::string&& body,
+      smartmath_internal::LambdaBodyRef body,
       const char* expectsUnaryFunction,
       bool syntaxCheckBody);
   bool drainDeferredLambdaSyntaxChecks(
       EvalContext& ctx,
-      const std::string& firstBody,
+      const smartmath_internal::LambdaBodyRef& firstBody,
       const std::vector<std::string>& firstBoundNames,
       int savedBodyCol,
-      int savedFuncCol);
+      int savedFuncCol,
+      EvalValue* slot);
   EvalValue evalInlineLambdaCall(
       EvalContext& ctx,
       const std::vector<std::string>& paramNames,
@@ -326,7 +327,8 @@ private:
       const std::string& fnName,
       const std::vector<std::string>& fnParams,
       const std::string& fnExpr,
-      bool evaluateBody);
+      bool evaluateBody,
+      std::shared_ptr<smartmath_internal::BoundProgram>* outProgram = nullptr);
   bool tryParseSyntaxCheckedExpression(
       EvalContext& bodyCtx,
       const std::string& source,
@@ -422,11 +424,19 @@ private:
   std::unique_ptr<Expr> parseOneBracket(EvalContext& ctx, std::unique_ptr<Expr> base);
   std::unique_ptr<Expr> parseTrailingIndexes(EvalContext& ctx, std::unique_ptr<Expr> prim);
   std::unique_ptr<Expr> parsePrimary(EvalContext& ctx);
+  /// Heap walk of a single-child abs / paren / iif / index tower. NotTower leaves ctx unchanged.
+  enum class NestTowerStatus { NotTower, Parsed, Error };
+  NestTowerStatus parseNestTower(EvalContext& ctx, std::unique_ptr<Expr>& out);
 #if SMARTMATH_COMPLEX_NUMBERS
   std::unique_ptr<Expr> wrapExprWithTightImagSuffixIfPresent(EvalContext& ctx, std::unique_ptr<Expr> expr);
 #endif
 
   EvalValue evalExpr(const Expr& e, EvalContext& ctx, const std::unordered_map<std::string, EvalValue>* scopedVars);
+  /// Iterative eval of unary / single-arg call / iif / index spines (no OS stack growth).
+  EvalValue evalNestSpine(
+      const Expr& e,
+      EvalContext& ctx,
+      const std::unordered_map<std::string, EvalValue>* scopedVars);
   EvalValue evalExprScalar(const Expr& e, EvalContext& ctx, const std::unordered_map<std::string, EvalValue>* scopedVars);
   EvalValue evalUnaryExpr(
       const Expr& e,

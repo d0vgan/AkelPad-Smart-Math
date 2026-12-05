@@ -41,7 +41,7 @@ Load when deciding which gates apply, immediately before any compile/test run, o
 **Stress triggers** (`RunStressTests.bat` and/or `cpp/RunStressTests_vc2022_x64.bat`):
 
 - `tests/StressTest_MathParser.bas`, `RunStressTests.bat`
-- `cpp/tests/StressTests_MathParser.cpp`, `cpp/BuildStressTests_vc2022_x64.bat`, `cpp/RunStressTests_vc2022_x64.bat`
+- `cpp/tests/StressTests_MathParser.cpp`, `cpp/BuildStressTests_vc2022_x64.bat`, `cpp/RunStressTests_vc2022_x64.bat`, `cpp/BuildStressTestsAnalyze_vc2022_x64.bat`
 - A new or changed elevated soft-cap / nest-pressure case belongs only in those stress sources (smoke-tests "Stress suite"); editing them is what triggers this gate. Soft-cap **boundary** cases (127/128/129) stay in smoke / regular C++ tests.
 
 **Feature matrix triggers** (`cpp/RunFeatureMatrixTests_vc2022_x64.bat`, instead of the single C++ build/run):
@@ -76,6 +76,7 @@ The batch files pause at the end; run them non-interactively:
 | C++ run | `cpp/` | `.\Tests_MathParser.exe` (exit code 0 = pass) |
 | C++ stress | `cpp/` | `cmd /c "RunStressTests_vc2022_x64.bat < nul"` (builds and runs `StressTests_MathParser.exe`; not part of regular C++ tests) |
 | C++ analyze | `cpp/` | `cmd /c "BuildTestsAnalyze_vc2022_x64.bat < nul"` (`/std:c++17 /W4 /analyze`; builds only, then delete the ignored `Tests_MathParser_analyze.exe`; the `*.nativecodeanalysis.xml` files it writes are generated noise, never add them) |
+| C++ analyze stress | `cpp/` | `cmd /c "BuildStressTestsAnalyze_vc2022_x64.bat < nul"` then `StressTests_MathParser_analyze.exe` (exit 0), then delete that exe. Same `/analyze` build as the test analyze gate; run it with the C++ stress gate so a fat frame cannot hide behind the release stress binary |
 | Feature matrix | `cpp/` | `cmd /c "RunFeatureMatrixTests_vc2022_x64.bat < nul"` (builds and runs all 8 flag combinations; replaces C++ build + run) |
 | Factorint | repo root | `cmd /c "RunFactorintTimeoutTests.bat < nul"` (29 cases, 20 s limit each) |
 | Docs index | repo root | `cmd /c "cpp\CheckDocsFunctionIndex.bat < nul"` |
@@ -163,7 +164,7 @@ A warning is a finding, exactly like an error. A build that exits 0 but prints a
   1. `Compile.bat`
   2. `RunFormatterTests.bat` then `RunCopyRegressionTests.bat`
   3. `RunSmokeTests.bat`, then `RunFactorintTimeoutTests.bat` when triggered, then `RunStressTests.bat` when stress is triggered on the Basic side
-  4. `cpp/BuildTests_vc2022_x64.bat` then `cpp/Tests_MathParser.exe`, or the feature matrix when triggered; then the C++ analyze gate (same triggers, not part of the feature matrix); then `cpp/RunStressTests_vc2022_x64.bat` when stress is triggered on the C++ side
+  4. `cpp/BuildTests_vc2022_x64.bat` then `cpp/Tests_MathParser.exe`, or the feature matrix when triggered; then the C++ analyze gate (same triggers, not part of the feature matrix); then `cpp/RunStressTests_vc2022_x64.bat` when stress is triggered on the C++ side, then the C++ analyze-stress gate (build, run, delete) in that same stress trigger
   5. Docs index check, when triggered (no build dependency; may also run alone for docs-only changes)
 
 ## Gate: Compile (`Compile.bat`)
@@ -188,6 +189,7 @@ A warning is a finding, exactly like an error. A build that exits 0 but prints a
 
 - Run only for **stress triggers**. Basic stress after smoke (when both are required); C++ stress after the regular C++ build/run (or feature matrix) and analyze when those are required.
 - Basic: `RunStressTests.bat` → `StressTest_MathParser.exe`. C++: `RunStressTests_vc2022_x64.bat` → `StressTests_MathParser.exe`.
+- After the release C++ stress exe passes, run the analyze stress gate: `BuildStressTestsAnalyze_vc2022_x64.bat` (build only), then `StressTests_MathParser_analyze.exe` must exit 0, then delete that exe. Release `/O2` frames are smaller than `/analyze`; a stack overflow only in the analyze exe is a failure, not a reason to lower the depth.
 - These executables are **not** smoke / `Tests_MathParser`; new stress cases go only into `tests/StressTest_MathParser.bas` and `cpp/tests/StressTests_MathParser.cpp` (smoke-tests "Stress suite").
 - Failures are blockers: toolchain stop, otherwise mismatch handling, then fix and rerun until pass. Long-running; do not fold into smoke or regular C++ gates.
 
@@ -204,6 +206,13 @@ A warning is a finding, exactly like an error. A build that exits 0 but prints a
 - Run for **C++ triggers**, after the C++ build/run passed. It compiles the tests and parser with `/std:c++17 /W4 /analyze /wd4100` and runs nothing; it is the only gate that shows C6326, C4127, null-dereference, uninitialized-use and similar diagnostics.
 - Success is exit 0 **and zero new warnings**. At the time of writing the tree is clean, so any `warning` line in the output is new: fix it by the warnings rules above, then rerun until the output has none. Compare against a `HEAD` build if a warning looks pre-existing.
 - Cleanup: delete `cpp/Tests_MathParser_analyze.exe` (ignored by git) and do not add the `cpp/*.nativecodeanalysis.xml` files it writes.
+
+## Gate: C++ analyze stress (`cpp/BuildStressTestsAnalyze_vc2022_x64.bat`)
+
+- Run for **stress triggers** on the C++ side, after `RunStressTests_vc2022_x64.bat` passed. Same flags as the test analyze gate (`/std:c++17 /W4 /analyze /wd4100`). The batch builds only.
+- Then run `cpp/StressTests_MathParser_analyze.exe`. Success is exit 0 (every stress case passed, no stack overflow).
+- Zero new warnings, same rule as the test analyze gate.
+- Cleanup: delete `cpp/StressTests_MathParser_analyze.exe` and do not add `cpp/*.nativecodeanalysis.xml`.
 
 ## Gate: Factorint (`RunFactorintTimeoutTests.bat`)
 

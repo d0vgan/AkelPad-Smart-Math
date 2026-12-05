@@ -147,7 +147,50 @@ namespace smartmath_internal {
     Bin = 2
   };
 
+  struct BoundProgram;
+
+  // Non-owning window into ``owner``. ``resolve`` fails closed on a null or out-of-range span.
+  struct LambdaBodyRef {
+    std::shared_ptr<const std::string> owner;
+    std::size_t offset = 0;
+    std::size_t length = 0;
+
+    bool resolve(const char*& data, std::size_t& size) const {
+      data = nullptr;
+      size = 0;
+      if (!owner) {
+        return length == 0;
+      }
+      if (offset > owner->size() || length > owner->size() - offset) {
+        return false;
+      }
+      const char* base = owner->data();
+      if (base == nullptr && length != 0) {
+        return false;
+      }
+      data = (base != nullptr) ? base + offset : nullptr;
+      size = length;
+      return true;
+    }
+
+    std::string str() const {
+      const char* data = nullptr;
+      std::size_t size = 0;
+      if (!resolve(data, size) || data == nullptr) {
+        return std::string();
+      }
+      return std::string(data, size);
+    }
+  };
+
   struct EvalValue {
+    EvalValue();
+    EvalValue(const EvalValue& other);
+    EvalValue(EvalValue&& other) noexcept;
+    EvalValue& operator=(const EvalValue& other);
+    EvalValue& operator=(EvalValue&& other) noexcept;
+    ~EvalValue();
+
     struct ScalarValue {
       enum : unsigned int {
         fExactSmIntValid = 0x01u,
@@ -222,7 +265,9 @@ namespace smartmath_internal {
     std::string funcRefName;
     /** Only when ``kind`` is InlineLambda (anonymous lambdas inside ``sortby``). */
     std::vector<std::string> lambdaParams;
-    std::string lambdaBody;
+    /// Body text is a span of a shared source buffer. The program is the syntax-check parse, reused at eval.
+    LambdaBodyRef lambdaBody;
+    std::shared_ptr<BoundProgram> lambdaProgram;
     /** 1-based root columns for remapping nested unary-lambda / key errors (Basic parity). */
     int unaryFuncErrorCol = 0;
     int unaryFuncBodyErrorCol = 0;
@@ -257,7 +302,7 @@ namespace smartmath_internal {
 #endif
 
   EvalValue makeArrayFromScalars(const std::vector<EvalValue>& v);
-  EvalValue makeInlineLambdaValue(std::vector<std::string> params, std::string body);
+  EvalValue makeInlineLambdaValue(std::vector<std::string> params, LambdaBodyRef body);
 
   void scalarClearImaginary(EvalValue::ScalarValue& s);
 
@@ -868,10 +913,22 @@ namespace smartmath_internal {
     std::unique_ptr<Expr> indexExpr;
   };
 
+  /// One compiled expression. Shared by every copy of the lambda value that came from this check.
+  struct BoundProgram {
+    std::vector<AstStatement> statements;
+  };
+
   struct EvalContext {
     const char* p = nullptr;
     const char* start = nullptr;
     std::string sourceExpr;
+    /// Snapshot of ``sourceExpr`` taken at the first lambda capture. Spans point here, not at the live string.
+    std::shared_ptr<const std::string> sourceKeep;
+    const char* sourceKeepBase = nullptr;
+    std::size_t sourceKeepSize = 0;
+    void freezeSourceKeep();
+    /// False when ``begin``/``end`` are outside the frozen source. Caller then owns a private copy.
+    bool captureSpan(const char* begin, const char* end, LambdaBodyRef& out) const;
     /**
      * When true, ``fail()`` may append ``at col`` (root / top-level input). Nested body
      * parses set this false so errors stay bare until remapped onto the root (Basic parity).
@@ -889,8 +946,10 @@ namespace smartmath_internal {
     bool deferNestedLambdaSyntaxCheck = false;
     struct DeferredLambdaSyntaxCheck {
       std::vector<std::string> params;
-      std::string body;
+      LambdaBodyRef body;
       std::vector<std::string> enclosingBoundNames;
+      /// Lambda value inside the parent AST. Null when the check only reports errors.
+      EvalValue* slot = nullptr;
     };
     /** Non-owning; set only while a parent lambda syntax-check is draining nested bodies. */
     std::vector<DeferredLambdaSyntaxCheck>* deferredLambdaSyntaxQueue = nullptr;

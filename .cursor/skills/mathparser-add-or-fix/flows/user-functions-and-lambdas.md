@@ -47,7 +47,7 @@ These call-site differences stay. Do not merge them away:
 
 - An anonymous call has no function name: arity errors say `lambda`, bare-name tail hints are suppressed, and error columns are remapped onto the lambda argument.
 - A named call tracks the call stack and rejects recursion of that name.
-- C++ caches a named function's compiled body and compiles an anonymous body on each call.
+- C++ caches a named function's compiled body (`UserFunction::compiledProgram`, filled from the definition check). An anonymous lambda keeps the syntax-check program on the value (`lambdaProgram`) and reuses it for every element; `ensureHoLambdaProgram` compiles from the body span only when that program is absent.
 
 Any other divergence between the two surfaces is a candidate to collapse into the shared helper. Basic and C++ still mirror each other (parity skill); sharing code inside one language does not replace that mirror.
 

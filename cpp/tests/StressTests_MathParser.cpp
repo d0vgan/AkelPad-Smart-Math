@@ -1,8 +1,8 @@
 // Nest-stack stress: elevated soft cap (setMaxEvalDepthOverride) above production 128.
 // Run via RunStressTests_vc2022_x64.bat (not part of regular Tests_MathParser).
 //
-// Depths are lower than Basic's stress suite for expression nests: C++ eval is recursive
-// AST (native stack), while Basic uses a heap nest trampoline. UDF chains stay at 1280.
+// Abs, paren, iif, and index towers are heap-iterative, so these depths match Basic
+// (STRESS_DEPTH 1280, STRESS_EXPR 400). The soft cap is still the only user-visible limit.
 
 #include "MathParser.hpp"
 
@@ -15,11 +15,10 @@
 
 namespace {
 
-// Soft-cap elevations used below; keep a margin under native SO cliffs on MSVC x64 /O2.
+// Match Basic stress: UDF / abs / parens at 1280, iif / index / sortby at 400.
 constexpr int kStressUdf = 1280;
-constexpr int kStressNest = 300;    // abs / parens / iif / index (cliff ~330)
-// sortby+lambda cliff ~208; sortby+UDF-key-chain cliff ~175 -- share one depth.
-constexpr int kStressSortby = 160;
+constexpr int kStressAbsParen = 1280;
+constexpr int kStressExpr = 400;
 
 struct TestCase {
   std::string name;
@@ -47,11 +46,12 @@ bool expectEval(MathParser& p, const std::string& expr, const std::string& expec
   return true;
 }
 
-std::string buildUdfChainExpr(int depth) {
+std::string buildUdfChainExpr(int depth, bool wrapAbs) {
   std::string expr;
   for (int i = 1; i <= depth; ++i) {
     if (i < depth) {
-      expr += "f" + std::to_string(i) + "(x)=f" + std::to_string(i + 1) + "(x); ";
+      const std::string call = "f" + std::to_string(i + 1) + "(x)";
+      expr += "f" + std::to_string(i) + "(x)=" + (wrapAbs ? "abs(" + call + ")" : call) + "; ";
     } else {
       expr += "f" + std::to_string(i) + "(x)=x; ";
     }
@@ -124,53 +124,59 @@ std::vector<TestCase> buildStressCases() {
   t.push_back({"stress/1280 UDF chain with elevated nest cap", [](std::string& why) {
                  MathParser p;
                  p.setMaxEvalDepthOverride(kStressUdf);
-                 const bool ok = expectEval(p, buildUdfChainExpr(kStressUdf), "1", why);
+                 const bool ok = expectEval(p, buildUdfChainExpr(kStressUdf, false), "1", why);
                  p.setMaxEvalDepthOverride(0);
                  return ok;
                }});
-  t.push_back({"stress/300 nested abs with elevated nest cap", [](std::string& why) {
+  t.push_back({"stress/1280 UDF chain abs(g(x)) with elevated nest cap", [](std::string& why) {
                  MathParser p;
-                 // Soft cap high; expr depth capped by native stack (recursive AST).
                  p.setMaxEvalDepthOverride(kStressUdf);
-                 const bool ok = expectEval(p, buildNestedAbsExpr(kStressNest), "1", why);
+                 const bool ok = expectEval(p, buildUdfChainExpr(kStressUdf, true), "1", why);
                  p.setMaxEvalDepthOverride(0);
                  return ok;
                }});
-  t.push_back({"stress/300 nested parens with elevated nest cap", [](std::string& why) {
+  t.push_back({"stress/1280 nested abs with elevated nest cap", [](std::string& why) {
                  MathParser p;
                  p.setMaxEvalDepthOverride(kStressUdf);
-                 const bool ok = expectEval(p, buildNestedParenExpr(kStressNest), "1", why);
+                 const bool ok = expectEval(p, buildNestedAbsExpr(kStressAbsParen), "1", why);
+                 p.setMaxEvalDepthOverride(0);
+                 return ok;
+               }});
+  t.push_back({"stress/1280 nested parens with elevated nest cap", [](std::string& why) {
+                 MathParser p;
+                 p.setMaxEvalDepthOverride(kStressUdf);
+                 const bool ok = expectEval(p, buildNestedParenExpr(kStressAbsParen), "1", why);
                  p.setMaxEvalDepthOverride(0);
                  return ok;
                }});
 #if SMARTMATH_LAMBDA_FUNCTIONS
-  t.push_back({"stress/160 nested sortby lambdas with elevated nest cap", [](std::string& why) {
+  t.push_back({"stress/400 nested sortby lambdas with elevated nest cap", [](std::string& why) {
                  MathParser p;
                  p.setSupportLambdaFunctions(true);
                  p.setMaxEvalDepthOverride(kStressUdf);
-                 const bool ok = expectEval(p, buildNestedSortbyLambdaExpr(kStressSortby), "(1)", why);
+                 const bool ok = expectEval(p, buildNestedSortbyLambdaExpr(kStressExpr), "(1)", why);
                  p.setMaxEvalDepthOverride(0);
                  return ok;
                }});
 #endif
-  t.push_back({"stress/160 nested sortby UDFs with elevated nest cap", [](std::string& why) {
+  t.push_back({"stress/400 nested sortby UDFs with elevated nest cap", [](std::string& why) {
                  MathParser p;
                  p.setMaxEvalDepthOverride(kStressUdf);
-                 const bool ok = expectEval(p, buildNestedSortbyUdfExpr(kStressSortby), "(1)", why);
+                 const bool ok = expectEval(p, buildNestedSortbyUdfExpr(kStressExpr), "(1)", why);
                  p.setMaxEvalDepthOverride(0);
                  return ok;
                }});
-  t.push_back({"stress/300 nested iif with elevated nest cap", [](std::string& why) {
+  t.push_back({"stress/400 nested iif with elevated nest cap", [](std::string& why) {
                  MathParser p;
                  p.setMaxEvalDepthOverride(kStressUdf);
-                 const bool ok = expectEval(p, buildNestedIifExpr(kStressNest), "1", why);
+                 const bool ok = expectEval(p, buildNestedIifExpr(kStressExpr), "1", why);
                  p.setMaxEvalDepthOverride(0);
                  return ok;
                }});
-  t.push_back({"stress/300 nested index with elevated nest cap", [](std::string& why) {
+  t.push_back({"stress/400 nested index with elevated nest cap", [](std::string& why) {
                  MathParser p;
                  p.setMaxEvalDepthOverride(kStressUdf);
-                 const bool ok = expectEval(p, buildNestedIndexExpr(kStressNest), "0", why);
+                 const bool ok = expectEval(p, buildNestedIndexExpr(kStressExpr), "0", why);
                  p.setMaxEvalDepthOverride(0);
                  return ok;
                }});
