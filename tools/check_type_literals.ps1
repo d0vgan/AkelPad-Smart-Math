@@ -13,11 +13,11 @@ param([switch]$Strict, [switch]$Detail)
 $root = Split-Path -Parent $PSScriptRoot
 
 $cppFiles = @(
-  'cpp\MathParser.cpp', 'cpp\MathParser.hpp', 'cpp\MathParserInternal.hpp',
+  'cpp\MathParser.cpp', 'cpp\MathParser.hpp', 'cpp\MathParserInternal.hpp', 'cpp\MathParserComplex.cpp',
   'cpp\MathParserFactorInt.cpp', 'cpp\MathParserRawResult.cpp',
   'cpp\calc.cpp', 'cpp\calc_wasm.cpp')
 $basFiles = @(
-  'MathParser.bas', 'MathParserFactorInt.bas', 'MathParserRawResult.bas',
+  'MathParser.bas', 'MathParserComplex.bas', 'MathParserFactorInt.bas', 'MathParserRawResult.bas',
   'Inc\MathParser.bi', 'Inc\MathParserRawResult.bi',
   'SmartMath_Format.bas', 'SmartMath.bas', 'SmartMath_Globals.bi', 'tools\calc.bas')
 

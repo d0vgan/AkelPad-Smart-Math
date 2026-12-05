@@ -63,7 +63,7 @@ set "NAME=%~1"
 set "DEFS=%~2"
 set "WORK=%OUT%\cpp_%NAME%"
 if not exist "%WORK%" mkdir "%WORK%"
-cl /nologo /O2 /EHsc /I"%ROOT%\cpp" %DEFS% /Fo"%WORK%\\" "%ROOT%\cpp\tests\Tests_MathParser.cpp" "%ROOT%\cpp\MathParser.cpp" "%ROOT%\cpp\MathParserFactorInt.cpp" "%ROOT%\cpp\MathParserRawResult.cpp" /Fe:"%WORK%\tests.exe" >"%WORK%\build.log" 2>&1
+cl /nologo /O2 /EHsc /I"%ROOT%\cpp" %DEFS% /Fo"%WORK%\\" "%ROOT%\cpp\tests\Tests_MathParser.cpp" "%ROOT%\cpp\MathParser.cpp" "%ROOT%\cpp\MathParserComplex.cpp" "%ROOT%\cpp\MathParserFactorInt.cpp" "%ROOT%\cpp\MathParserRawResult.cpp" /Fe:"%WORK%\tests.exe" >"%WORK%\build.log" 2>&1
 if errorlevel 1 (
   echo FAIL: C++ %NAME% build, see %WORK%\build.log
   set "FAILED=1"

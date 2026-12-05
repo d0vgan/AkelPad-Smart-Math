@@ -57,6 +57,7 @@ All of it within the hard constraints below.
 - C++: follow cpp-class-design, including its cleanup order (one cluster at a time). Leave Basic's procedure layout as it is.
 - No UB; keep Basic/C++ parity; string constants per coding-standards.
 - ASCII rule: comments in source/header/test files use only bytes `\x00-\x7F` (coding-standards / smoke-tests). Replace any non-ASCII character in a comment before finishing.
+- Line endings: keep each file's existing newline sequence; restore a mismatch without rewriting line bytes (coding-standards "Line endings").
 - No runtime slowdown: avoid extra allocations/copies on hot paths. Do not replace iterator-style walks with eager flattening unless semantics require it.
 - If the user approved a behavior change on a touched operator/builtin path, apply the coding-standards non-finite rule and lock it with tests.
 

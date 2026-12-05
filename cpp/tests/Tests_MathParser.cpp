@@ -139,8 +139,6 @@ bool tryParseFullFloat(const std::string& s, double& out) {
   return *e == '\0';
 }
 
-namespace {
-
 std::string smokeLowerAscii(std::string s) {
   for (char& c : s) {
     c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -221,8 +219,6 @@ bool smokeStrictScalarMatch(const std::string& actual, const std::string& expect
   return false;
 }
 
-}  // namespace
-
 std::vector<std::string> splitTopLevelCsvInParens(const std::string& s) {
   std::vector<std::string> parts;
   if (s.size() < 2U || s.front() != '(' || s.back() != ')') {
@@ -262,8 +258,6 @@ bool smokeScalarCloseEnough(const std::string& actual, const std::string& expect
   const double scale = std::max(std::fabs(da), std::fabs(de));
   return std::fabs(da - de) <= 16.0 * std::numeric_limits<double>::epsilon() * scale;
 }
-
-namespace {
 
 bool splitComplexText(const std::string& s, std::string& rePart, std::string& imPart) {
   std::string t = trimSmokeToken(s);
@@ -324,8 +318,6 @@ bool complexResultCloseEnough(const std::string& actual, const std::string& expe
   }
   return smokeScalarCloseEnough(aRe, eRe) && smokeScalarCloseEnough(aIm, eIm);
 }
-
-}  // namespace
 
 bool smokeResultCloseEnough(const std::string& actual, const std::string& expected) {
   if (actual == expected) {
@@ -6808,6 +6800,46 @@ std::vector<TestCase> buildComplexNumberSupportOptionCases() {
 #if !SMARTMATH_COMPLEX_NUMBERS
   return t;
 #endif
+  t.push_back({"complex-opt: direct trig of a huge imag part is a numeric error",
+               [](std::string& why) {
+                 MathParser p;
+                 p.setSupportComplexNumbers(true);
+                 static const char* kNames[] = {"sin", "cos", "tan", "sinh", "cosh", "tanh"};
+                 for (const char* name : kNames) {
+                   const std::string expr = std::string(name) + "(0+1e20i)";
+                   const std::string err = std::string("numeric error in ") + name + "()";
+                   if (!expectEvalErrorContains(p, expr, err, why)) return false;
+                 }
+                 if (!expectEval(p, "sin(0)", "0", why)) return false;
+                 if (!expectEval(p, "sin(1+i)", "1.298457581415977+0.6349639147847361i", why)) return false;
+                 p.parseAndEvaluate("imag(1+0i)");
+                 if (!p.getError().empty()) {
+                   why = p.getError();
+                   return false;
+                 }
+                 MathParser::RawResult raw0 = p.getRawResult();
+                 if (!raw0.isScalar() || !raw0.scalar.real.isSmInt() || raw0.scalar.real.intValue != 0) {
+                   why = "imag(1+0i) expected exact integer 0";
+                   return false;
+                 }
+                 p.parseAndEvaluate("imag(1+2i)");
+                 if (!p.getError().empty()) {
+                   why = p.getError();
+                   return false;
+                 }
+                 MathParser::RawResult raw2 = p.getRawResult();
+                 if (!raw2.isScalar() || !raw2.scalar.real.isSmInt() || raw2.scalar.real.intValue != 2) {
+                   why = "imag(1+2i) expected exact integer 2";
+                   return false;
+                 }
+                 if (!expectEval(p, "fact(1/0)", "nan", why)) return false;
+                 if (!expectEval(p, "fact(5)", "120", why)) return false;
+                 if (!expectEvalErrorContains(p, "fact(-1)", "fact() expects a non-negative integer", why)) return false;
+                 if (!expectEval(p, "abs(imag(exp(1e-14i))-1e-14)<1e-20", "1", why)) return false;
+                 if (!expectEval(p, "abs(real(exp(1e-14i))-1)<1e-20", "1", why)) return false;
+                 if (!expectEval(p, "real(1e-15+2i)", "1e-015", why)) return false;
+                 return expectEval(p, "abs(exp(i)-(cos(1)+sin(1)*i))<1e-12", "1", why);
+               }});
   t.push_back({"complex-opt: exp imag outside the trig range is nan",
                [](std::string& why) {
                  MathParser p;
@@ -7929,9 +7961,10 @@ std::vector<TestCase> buildComplexNumberSupportOptionCases() {
                  if (!expectEval(p, "asin(2)", "1.570796326794897-1.316957896924817i", why)) return false;
                  if (!expectEval(p, "acos(2)", "1.316957896924817i", why)) return false;
                  if (!expectEval(p, "acosh(0.5)", "1.047197551196598i", why)) return false;
+                 if (!expectEval(p, "acosh(0)", "1.570796326794897i", why)) return false;
+                 if (!expectEval(p, "acosh(-0.5)", "2.094395102393195i", why)) return false;
                  if (!expectEval(p, "atanh(2)", "0.5493061443340549+1.570796326794897i", why)) return false;
                  if (!expectEval(p, "asin(1)", "1.570796326794897", why)) return false;
-                 if (!expectEvalErrorContains(p, "fact(-1)", "fact() expects a non-negative integer", why)) return false;
                  if (!expectEvalErrorContains(p, "fact(-20)", "expects a non-negative integer", why)) return false;
                  if (!expectEvalErrorContains(p, "deg(pi+i)", "incompatible operands", why)) return false;
                  if (!expectEvalErrorContains(p, "rad(180+i)", "incompatible operands", why)) return false;

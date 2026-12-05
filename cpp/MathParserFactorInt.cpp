@@ -637,10 +637,8 @@ void sortFactorintEntries(std::vector<FactorintPrimeEntry>& entries) {
   }
   entries.resize(w);
 }
-}  // namespace
 // SM_FIXED_WIDTH_END
 
-namespace {
 // True when a SmUInt value is beyond the 64-bit factorization domain. Tag dispatch keeps the always-false
 // 64-bit configuration free of constant-condition warnings (the build is C++14: no if constexpr).
 template <typename U>

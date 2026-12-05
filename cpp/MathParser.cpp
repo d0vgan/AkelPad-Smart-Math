@@ -161,17 +161,48 @@ using smartmath::factorialInt;
 using smartmath::pow10SmUInt;
 using smartmath::tryRoundFloatToSmInt;
 using smartmath::tryRoundFloatToSmUInt;
+using smartmath_internal::isTrigRadiansInRange;
+using smartmath_internal::calcSin;
+using smartmath_internal::calcCos;
+using smartmath_internal::calcTan;
+using smartmath_internal::calcAtan2Basic;
+using smartmath_internal::calcHypotBasic;
+using smartmath_internal::fractionalPowerIsOddUnitRoot;
+using smartmath_internal::fractionalPowerResolveRootDegree;
+using smartmath_internal::tryGetSmallIntegerExponent;
+using smartmath_internal::factorialScalarFloatFromInt;
+using smartmath_internal::scalarLoadCartesian;
+using smartmath_internal::tryAddSmUIntChecked;
+using smartmath_internal::tryAddSmIntChecked;
+using smartmath_internal::trySubSmIntChecked;
+using smartmath_internal::tryMulSmIntChecked;
+using smartmath_internal::tryPowSmIntChecked;
+using smartmath_internal::scalarFromScalarValue;
+using smartmath_internal::scalarRepairExactMetadata;
+using smartmath_internal::tryPowVerifyRootExactValue;
+#if SMARTMATH_COMPLEX_NUMBERS
+using smartmath_internal::scalarHasNonzeroImaginaryPart;
+using smartmath_internal::imagExactMetadataMatchesFloat;
+using smartmath_internal::isComplexUnaryTrigBuiltin;
+using smartmath_internal::scalarPrincipalLnCartesian;
+using smartmath_internal::complexMultiply;
+using smartmath_internal::complexDivide;
+using smartmath_internal::complexPowPrincipal;
+using smartmath_internal::complexExpCartesian;
+using smartmath_internal::complexPrincipalSqrt;
+using smartmath_internal::complexGamma;
+#endif
 
 namespace {
 
 constexpr SmFloat K_UNIT_ROOT_EXPONENT_TOL = kTolLost0;
 constexpr SmFloat K_HYPOT_DIRECT_MAX = kHypotDirectMax;
 constexpr SmFloat K_HYPOT_DIRECT_MIN = kHypotDirectMin;
-constexpr SmFloat kPi = static_cast<SmFloat>(3.1415926535897932384626433832795L);
-constexpr SmFloat kHalfPi = kPi / 2.0;
-constexpr SmFloat kQuarterPi = kPi / 4.0;
-constexpr SmFloat kSqrtTwoPi = static_cast<SmFloat>(2.506628274631000502415765284811L);  // sqrt(2*pi)
-constexpr SmFloat kInvLn10 = static_cast<SmFloat>(0.43429448190325182046017448968723710L);  // 1 / ln(10)
+using smartmath_internal::kPi;
+using smartmath_internal::kHalfPi;
+using smartmath_internal::kQuarterPi;
+using smartmath_internal::kSqrtTwoPi;
+using smartmath_internal::kInvLn10;
 constexpr SmFloat kTrigMaxAbsRadians = kMaxExactIntFromFloat;  // 2^mantissa (2^53 for binary64)
 // Bound-body / expression-nest soft cap on the heap nest stack. Mirrored in Basic
 // as BOUND_EVAL_DEPTH_MAX. Production default 128; tests may raise via override.
@@ -324,13 +355,6 @@ static_assert(
     static_cast<std::size_t>(BuiltinFunctionId::Count),
   "kUnaryScalarKind size mismatch");
 
-bool isTrigRadiansInRange(SmFloat radians) {
-  if (!std::isfinite(radians)) {
-    return false;
-  }
-  return std::fabs(radians) < kTrigMaxAbsRadians;
-}
-
 const char* skipAsciiSpacesPtr(const char* p) {
   while (*p && std::isspace(static_cast<unsigned char>(*p))) {
     ++p;
@@ -459,497 +483,6 @@ bool peekRhsMayBeLambdaSyntaxAt(const char* p) {
   }
   // x:body, x,y:body, x,y,z:body
   return peekUnwrappedLambdaParamsThenColon(p);
-}
-#endif
-
-// When true, outN is the nearest integer quotient x/x_mult (same N used in the tolerance test).
-bool tryMultipleQuotient(SmFloat x, SmFloat x_mult, SmFloat& outN)
-{
-  if (x_mult == 0.0) {
-    return false;
-  }
-  const SmFloat q = x / x_mult;
-  if (!std::isfinite(q)) {
-    return false;
-  }
-  const SmFloat n = std::round(q);
-  // Tiny |x| is not a multiple (sin(1e-10) stays 1e-10); the rest must agree to a few ulps of N, which covers
-  // pi, rad(180), N*pi but not decimal approximations such as 3.14159265359.
-  // The residual is fma(-n, x_mult, x): q - round(q) loses a fraction once ulp(q) exceeds the tolerance.
-  // Half an ulp of |n|*|x_mult| is at most |n|*epsilon*|x_mult|/2. Above that the 1e-9 cap cannot
-  // prove the multiple (for pi/2, |n| >= 9007200).
-  if (n == 0.0) {
-    return false;
-  }
-  const SmFloat tolQ = std::min(static_cast<SmFloat>(16) * std::numeric_limits<SmFloat>::epsilon() * std::fabs(n), kTolLost6);
-  const SmFloat resid = std::fma(-n, x_mult, x);
-  if (!std::isfinite(resid) || std::fabs(resid) > tolQ * std::fabs(x_mult)) {
-    return false;
-  }
-  if (std::fabs(n) * (std::numeric_limits<SmFloat>::epsilon() * static_cast<SmFloat>(0.5)) > tolQ) {
-    return false;
-  }
-  outN = n;
-  return true;
-}
-
-bool isMultipleOf(SmFloat x, SmFloat x_mult)
-{
-  SmFloat n = 0.0;
-  return tryMultipleQuotient(x, x_mult, n);
-}
-
-bool tryTrigHalfPiQuotient(SmFloat x, SmInt& outK) {
-  SmFloat q = 0.0;
-  if (!tryMultipleQuotient(x, kHalfPi, q)) {
-    return false;
-  }
-  if (!std::isfinite(q) || std::fabs(q) >= kTrigMaxAbsRadians) {
-    return false;
-  }
-  outK = static_cast<SmInt>(q);
-  return true;
-}
-
-bool tryTrigQuarterPiQuotient(SmFloat x, SmInt& outK) {
-  SmFloat q = 0.0;
-  if (!tryMultipleQuotient(x, kQuarterPi, q)) {
-    return false;
-  }
-  if (!std::isfinite(q) || std::fabs(q) >= kTrigMaxAbsRadians) {
-    return false;
-  }
-  outK = static_cast<SmInt>(q);
-  return true;
-}
-
-SmFloat calcSin(SmFloat x)
-{
-  if (x == 0.0) {
-    return 0.0;
-  }
-  if (!std::isfinite(x)) {
-    return std::sin(x);
-  }
-  if (isMultipleOf(x, kPi)) {
-    return 0.0;
-  }
-  SmInt k = 0;
-  if (tryTrigHalfPiQuotient(x, k)) {
-    SmInt r = k % 4;
-    if (r < 0) {
-      r += 4;
-    }
-    if (r == 1) {
-      return 1.0;
-    }
-    if (r == 3) {
-      return -1.0;
-    }
-    return 0.0;
-  }
-  return std::sin(x);
-}
-
-SmFloat calcCos(SmFloat x)
-{
-  if (!std::isfinite(x)) {
-    return std::cos(x);
-  }
-  // Mirror sin's half-pi snap: multiples of pi/2 map to exact 0, +-1 (cos(n*pi) = (-1)^n).
-  SmInt k = 0;
-  if (tryTrigHalfPiQuotient(x, k)) {
-    SmInt r = k % 4;
-    if (r < 0) {
-      r += 4;
-    }
-    if (r == 0) {
-      return 1.0;
-    }
-    if (r == 2) {
-      return -1.0;
-    }
-    return 0.0;
-  }
-  return std::cos(x);
-}
-
-SmFloat calcTan(SmFloat x)
-{
-  if (x == 0.0) {
-    return 0.0;
-  }
-  if (!std::isfinite(x)) {
-    return std::tan(x);
-  }
-  if (isMultipleOf(x, kPi)) {
-    return 0.0;
-  }
-  SmInt k = 0;
-  if (tryTrigHalfPiQuotient(x, k) && (k % 2) != 0) {
-    return (k > 0) ? std::numeric_limits<SmFloat>::infinity()
-                   : -std::numeric_limits<SmFloat>::infinity();
-  }
-  if (tryTrigQuarterPiQuotient(x, k) && (k % 2) != 0) {
-    SmInt r = k % 4;
-    if (r < 0) {
-      r += 4;
-    }
-    if (r == 1) {
-      return 1.0;
-    }
-    if (r == 3) {
-      return -1.0;
-    }
-  }
-  return std::tan(x);
-}
-
-SmFloat calcAtan2Basic(SmFloat y, SmFloat x) {
-  if (x > 0.0) {
-    return std::atan(y / x);
-  }
-  if (x < 0.0) {
-    if (y >= 0.0) {
-      return std::atan(y / x) + kPi;
-    }
-    return std::atan(y / x) - kPi;
-  }
-  if (y > 0.0) {
-    return kPi / 2.0;
-  }
-  if (y < 0.0) {
-    return -kPi / 2.0;
-  }
-  return 0.0;
-}
-
-SmFloat calcHypotBasic(SmFloat x, SmFloat y) {
-  SmFloat ax = std::fabs(x);
-  SmFloat ay = std::fabs(y);
-  if (ax < ay) std::swap(ax, ay);
-  if (ay == 0.0 || !std::isfinite(ax)) return ax + ay;
-  // Squares stay in range here; outside it scale by the larger part to avoid overflow/underflow.
-  if (ax <= K_HYPOT_DIRECT_MAX && ay >= K_HYPOT_DIRECT_MIN) return std::sqrt((ax * ax) + (ay * ay));
-  const SmFloat t = ay / ax;
-  return ax * std::sqrt(1.0 + t * t);
-}
-
-bool fractionalPowerIsOddUnitRoot(SmFloat p, SmInt& outN) {
-  if (p <= 0.0 || p >= 1.0) {
-    return false;
-  }
-  const SmFloat inv = 1.0 / p;
-  // Any odd n whose reciprocal is still the closest SmFloat. 2^mantissa is the last exact integer SmFloat.
-  if (inv < 2.0 || inv > kMaxExactIntFromFloat) {
-    return false;
-  }
-  if (!tryRoundFloatToSmInt(inv, outN) || outN < 2) {
-    return false;
-  }
-  // Only the double nearest 1/n qualifies; 0.33333334 is not a cube root.
-  if (std::fabs(p * static_cast<SmFloat>(outN) - 1.0) > K_UNIT_ROOT_EXPONENT_TOL) {
-    return false;
-  }
-  return (outN % 2) != 0;
-}
-
-bool fractionalPowerResolveRootDegree(SmFloat p, SmInt& outN) {
-  if (fractionalPowerIsOddUnitRoot(p, outN)) {
-    return true;
-  }
-  if (p == 0.5) {
-    outN = 2;
-    return true;
-  }
-  return false;
-}
-
-bool tryGetSmallIntegerExponent(SmFloat p, SmInt& outN) {
-  if (!(p >= 0.0 && p <= static_cast<SmFloat>(kMaxShift)) || p != std::floor(p)) {
-    return false;
-  }
-  outN = static_cast<SmInt>(p);
-  return true;
-}
-
-#if SMARTMATH_COMPLEX_NUMBERS
-void snapComplexNearZeroAxis(SmFloat& zr, SmFloat& zi) {
-  if (!std::isfinite(zr) || !std::isfinite(zi)) {
-    return;
-  }
-  constexpr SmFloat kRel = kTolLost2;
-  if (std::fabs(zr) <= kRel * std::fmax(1.0, std::fabs(zi))) {
-    zr = 0.0;
-  }
-  if (std::fabs(zi) <= kRel * std::fmax(1.0, std::fabs(zr))) {
-    zi = 0.0;
-  }
-}
-
-void complexCartesianPrincipalNthRoot(SmFloat ar, SmFloat ai, SmFloat invN, SmFloat& outR, SmFloat& outI) {
-  const SmFloat nanv = std::numeric_limits<SmFloat>::quiet_NaN();
-  if (!std::isfinite(ar) || !std::isfinite(ai)) {
-    outR = nanv;
-    outI = nanv;
-    return;
-  }
-  const SmFloat mag = std::hypot(ar, ai);
-  if (mag == 0.0) {
-    outR = 0.0;
-    outI = 0.0;
-    return;
-  }
-  const SmFloat angN = calcAtan2Basic(ai, ar) * invN;
-  SmFloat rmN = 0.0;
-  if (std::fabs(invN - 0.5) < kTolLost3) {
-    rmN = std::sqrt(mag);
-  } else {
-    rmN = std::exp(std::log(mag) * invN);
-  }
-  outR = rmN * calcCos(angN);
-  outI = rmN * calcSin(angN);
-  snapComplexNearZeroAxis(outR, outI);
-}
-
-void scalarPrincipalLnCartesian(SmFloat ar, SmFloat ai, SmFloat& outRe, SmFloat& outIm) {
-  const SmFloat nanv = std::numeric_limits<SmFloat>::quiet_NaN();
-  if (!std::isfinite(ar) || !std::isfinite(ai)) {
-    outRe = nanv;
-    outIm = nanv;
-    return;
-  }
-  const SmFloat mag = std::hypot(ar, ai);
-  if (mag == 0.0) {
-    outRe = -std::numeric_limits<SmFloat>::infinity();
-    outIm = 0.0;
-    return;
-  }
-  constexpr SmFloat kAxisEps = kTolLost0;
-  if (std::fabs(ai) <= kAxisEps * std::fmax(1.0, std::fabs(ar)) && ar < 0.0) {
-    outRe = std::log(-ar);
-    outIm = kPi;
-    snapComplexNearZeroAxis(outRe, outIm);
-    return;
-  }
-  outRe = std::log(mag);
-  outIm = calcAtan2Basic(ai, ar);
-  snapComplexNearZeroAxis(outRe, outIm);
-}
-
-void complexPowPrincipal(SmFloat ar, SmFloat ai, SmFloat br, SmFloat bi, SmFloat& outRe, SmFloat& outIm) {
-  const SmFloat nanv = std::numeric_limits<SmFloat>::quiet_NaN();
-  if (!std::isfinite(ar) || !std::isfinite(ai) || !std::isfinite(br) || !std::isfinite(bi)) {
-    outRe = nanv;
-    outIm = nanv;
-    return;
-  }
-  const SmFloat mag = std::hypot(ar, ai);
-  if (mag == 0.0) {
-    if (br == 0.0 && bi == 0.0) {
-      outRe = 1.0;
-      outIm = 0.0;
-    } else if (br > 0.0) {
-      outRe = 0.0;
-      outIm = 0.0;
-    } else if (br == 0.0 && bi != 0.0) {
-      outRe = 0.0;
-      outIm = 0.0;
-    } else {
-      outRe = nanv;
-      outIm = nanv;
-    }
-    return;
-  }
-  constexpr SmFloat kEps = kTolLost1;
-  if (std::fabs(bi) < kEps) {
-    SmInt nRootFrac = 0;
-    if (fractionalPowerResolveRootDegree(br, nRootFrac)) {
-      complexCartesianPrincipalNthRoot(ar, ai, 1.0 / static_cast<SmFloat>(nRootFrac), outRe, outIm);
-      return;
-    }
-    // Range-check the float before converting: casting a huge double to SmInt is undefined behavior.
-    if (std::fabs(br) < static_cast<SmFloat>(257) && std::fabs(br - std::trunc(br)) < kTolLost3) {
-      const SmInt n = static_cast<SmInt>(std::trunc(br));
-      if (n >= -256 && n <= 256) {
-        if (n >= 0) {
-          SmFloat cr = 1.0;
-          SmFloat ci = 0.0;
-          for (SmInt k = 0; k < n; ++k) {
-            const SmFloat nr = cr * ar - ci * ai;
-            const SmFloat ni = cr * ai + ci * ar;
-            cr = nr;
-            ci = ni;
-          }
-          outRe = cr;
-          outIm = ci;
-        } else {
-          SmFloat pr = 0.0;
-          SmFloat pi = 0.0;
-          SmFloat cr = 1.0;
-          SmFloat ci = 0.0;
-          for (SmInt k = 0; k < -n; ++k) {
-            const SmFloat nr = cr * ar - ci * ai;
-            const SmFloat ni = cr * ai + ci * ar;
-            cr = nr;
-            ci = ni;
-          }
-          pr = cr;
-          pi = ci;
-          const SmFloat den = pr * pr + pi * pi;
-          if (den == 0.0) {
-            outRe = nanv;
-            outIm = nanv;
-          } else {
-            outRe = pr / den;
-            outIm = (-pi) / den;
-          }
-        }
-        if (std::isfinite(outRe) && std::isfinite(outIm)) {
-          snapComplexNearZeroAxis(outRe, outIm);
-        }
-        return;
-      }
-    }
-  }
-  const SmFloat loR = std::log(mag);
-  const SmFloat loI = calcAtan2Basic(ai, ar);
-  const SmFloat powRe = br * loR - bi * loI;
-  const SmFloat powIm = br * loI + bi * loR;
-  if (!isTrigRadiansInRange(powIm)) {
-    outRe = std::numeric_limits<SmFloat>::quiet_NaN();
-    outIm = std::numeric_limits<SmFloat>::quiet_NaN();
-    return;
-  }
-  outRe = std::exp(powRe) * calcCos(powIm);
-  outIm = std::exp(powRe) * calcSin(powIm);
-  snapComplexNearZeroAxis(outRe, outIm);
-}
-
-void complexDivide(SmFloat numR, SmFloat numI, SmFloat denR, SmFloat denI, SmFloat& outR, SmFloat& outI) {
-  const SmFloat den = denR * denR + denI * denI;
-  if (den == 0.0) {
-    outR = std::numeric_limits<SmFloat>::quiet_NaN();
-    outI = std::numeric_limits<SmFloat>::quiet_NaN();
-  } else {
-    outR = (numR * denR + numI * denI) / den;
-    outI = (numI * denR - numR * denI) / den;
-  }
-}
-
-void complexMultiply(SmFloat ar, SmFloat ai, SmFloat br, SmFloat bi, SmFloat& outR, SmFloat& outI) {
-  if (ai == 0.0 && br == 0.0) {
-    outR = 0.0;
-  } else if (bi == 0.0) {
-    outR = ar * br;
-    if (ar == 0.0 && std::isnan(outR)) {
-      outR = 0.0;
-    }
-  } else if (ai == 0.0) {
-    outR = ar * br;
-  } else if (br == 0.0) {
-    outR = -ai * bi;
-  } else {
-    outR = ar * br - ai * bi;
-  }
-  if (ai == 0.0) {
-    outI = ar * bi;
-  } else if (bi == 0.0) {
-    outI = ai * br;
-  } else {
-    outI = ar * bi + ai * br;
-  }
-}
-
-bool complexExpCartesian(SmFloat ar, SmFloat ai, SmFloat& outR, SmFloat& outI) {
-  if (!isTrigRadiansInRange(ai)) {
-    return false;
-  }
-  const SmFloat ea = std::exp(ar);
-  outR = ea * calcCos(ai);
-  outI = ea * calcSin(ai);
-  return true;
-}
-
-void complexPrincipalSqrt(SmFloat ar, SmFloat ai, SmFloat& outR, SmFloat& outI) {
-  complexCartesianPrincipalNthRoot(ar, ai, 0.5, outR, outI);
-}
-
-void complexGamma(SmFloat zr, SmFloat zi, SmFloat& outR, SmFloat& outI) {
-  const SmFloat nanv = std::numeric_limits<SmFloat>::quiet_NaN();
-  if (!std::isfinite(zr) || !std::isfinite(zi)) {
-    outR = nanv;
-    outI = nanv;
-    return;
-  }
-  if (zr < 0.5) {
-    // The Lanczos sum below loses accuracy left of Re(z) = 0.5 (fact(-10+i) was off by 2e-3):
-    // Gamma(z) = pi / (sin(pi z) Gamma(1 - z)), with sin(pi z) = sin(pi x) cosh(pi y) + i cos(pi x) sinh(pi y).
-    const SmFloat sinPiR = calcSin(kPi * zr) * std::cosh(kPi * zi);
-    const SmFloat sinPiI = calcCos(kPi * zr) * std::sinh(kPi * zi);
-    SmFloat gR = 0.0;
-    SmFloat gI = 0.0;
-    complexGamma(1.0 - zr, -zi, gR, gI);
-    SmFloat denR = 0.0;
-    SmFloat denI = 0.0;
-    complexMultiply(sinPiR, sinPiI, gR, gI, denR, denI);
-    complexDivide(kPi, 0.0, denR, denI, outR, outI);
-    snapComplexNearZeroAxis(outR, outI);
-    return;
-  }
-  // SM_FIXED_WIDTH_BEGIN: Lanczos (g = 7, n = 9) coefficients carry about 15 digits; they set the accuracy of Gamma.
-  static constexpr SmFloat kLanczosC[] = {
-      0.99999999999980993,
-      676.5203681218851,
-      -1259.1392167224028,
-      771.32342877765313,
-      -176.61502916214059,
-      12.507343278686905,
-      -0.13857109526572012,
-      9.9843695780195716e-6,
-      1.5056327351493116e-7};
-  // SM_FIXED_WIDTH_END
-  constexpr SmFloat kG = 7.0;
-  const SmFloat zmr = zr - 1.0;
-  const SmFloat zmi = zi;
-  SmFloat xRe = kLanczosC[0];
-  SmFloat xIm = 0.0;
-  for (int i = 1; i <= 8; ++i) {
-    SmFloat quotR = 0.0;
-    SmFloat quotI = 0.0;
-    complexDivide(kLanczosC[i], 0.0, zmr + static_cast<SmFloat>(i), zmi, quotR, quotI);
-    xRe += quotR;
-    xIm += quotI;
-  }
-  const SmFloat tRe = zmr + kG + 0.5;
-  const SmFloat tIm = zmi;
-  SmFloat lnRe = 0.0;
-  SmFloat lnIm = 0.0;
-  scalarPrincipalLnCartesian(tRe, tIm, lnRe, lnIm);
-  const SmFloat pwRe = zmr + 0.5;
-  const SmFloat pwIm = zmi;
-  SmFloat lnPowRe = 0.0;
-  SmFloat lnPowIm = 0.0;
-  complexMultiply(pwRe, pwIm, lnRe, lnIm, lnPowRe, lnPowIm);
-  SmFloat powRe = 0.0;
-  SmFloat powIm = 0.0;
-  if (!complexExpCartesian(lnPowRe, lnPowIm, powRe, powIm)) {
-    outR = nanv;
-    outI = nanv;
-    return;
-  }
-  SmFloat expNegPrR = 0.0;
-  SmFloat expNegPrI = 0.0;
-  if (!complexExpCartesian(-tRe, -tIm, expNegPrR, expNegPrI)) {
-    outR = nanv;
-    outI = nanv;
-    return;
-  }
-  SmFloat prodRe = 0.0;
-  SmFloat prodIm = 0.0;
-  complexMultiply(kSqrtTwoPi * powRe, kSqrtTwoPi * powIm, expNegPrR, expNegPrI, prodRe, prodIm);
-  complexMultiply(prodRe, prodIm, xRe, xIm, outR, outI);
-  snapComplexNearZeroAxis(outR, outI);
 }
 #endif
 
@@ -1193,7 +726,6 @@ constexpr const char* STR_SEMICOLON_UNKNOWN_FUNCTION_COLON = "; unknown function
 constexpr const char* STR_UNKNOWN_FUNCTION_COLON = "unknown function: ";
 constexpr const char* STR_INVALID_USER_FUNCTION_EXPRESSION = "invalid user function expression";
 constexpr const char* STR_UNEXPECTED_CONTENT_AFTER_FUNCTION_DEFINITION = "unexpected content after function definition";
-
 
 bool identAsciiEqualsLower(const std::string& body, std::size_t i0, std::size_t len, const std::string& bLower) {
   if (len != bLower.size()) {
@@ -1494,76 +1026,6 @@ bool tryLcmSmUInt(SmUInt a, SmUInt b, SmUInt& out) {
   return true;
 }
 
-bool tryAddSmUIntChecked(SmUInt a, SmUInt b, SmUInt& out) {
-  const SmUInt s = a + b;
-  if (s < a) {
-    return false;
-  }
-  out = s;
-  return true;
-}
-
-bool tryAddSmIntChecked(SmInt a, SmInt b, SmInt& out) {
-  if ((b > 0 && a > kIntMax - b) ||
-      (b < 0 && a < kIntMin - b)) {
-    return false;
-  }
-  out = a + b;
-  return true;
-}
-
-bool tryMulSmIntChecked(SmInt a, SmInt b, SmInt& out) {
-  if (a == 0 || b == 0) {
-    out = 0;
-    return true;
-  }
-  if (a == -1) {
-    if (b == kIntMin) return false;
-    out = -b;
-    return true;
-  }
-  if (b == -1) {
-    if (a == kIntMin) return false;
-    out = -a;
-    return true;
-  }
-  if (a > 0) {
-    if (b > 0) {
-      if (a > kIntMax / b) return false;
-    } else {
-      if (b < kIntMin / a) return false;
-    }
-  } else {
-    if (b > 0) {
-      if (a < kIntMin / b) return false;
-    } else {
-      if (a != 0 && b < kIntMax / a) return false;
-    }
-  }
-  out = a * b;
-  return true;
-}
-
-bool tryPowSmIntChecked(SmInt base, SmInt exp, SmInt& out) {
-  if (exp < 0) {
-    return false;
-  }
-  SmInt r = 1;
-  SmInt b = base;
-  SmInt e = exp;
-  while (e > 0) {
-    if ((e & 1) != 0 && !tryMulSmIntChecked(r, b, r)) {
-      return false;
-    }
-    e >>= 1;
-    if (e > 0 && !tryMulSmIntChecked(b, b, b)) {
-      return false;
-    }
-  }
-  out = r;
-  return true;
-}
-
 bool tryQuotExactSmUInt(SmUInt num, SmUInt den, SmUInt& quo) {
   if (den == 0u) {
     return false;
@@ -1607,7 +1069,6 @@ bool tryComputeNcrSmUInt(SmUInt n, SmUInt r, SmUInt& out) {
   return true;
 }
 
-
 // n! as SmFloat for 0 <= n <= kFactorialFloatMaxFiniteArg (170 for binary64), built by the same recurrence the old
 // run-time loop used: exact SmInt factorials up to kMaxFactorialArg, then one multiplication per step.
 constexpr int factorialFloatMaxFiniteArg() {
@@ -1636,12 +1097,6 @@ constexpr FactorialFloatTable kFactorialFloatTable{};
 
 // Precondition: n > kMaxFactorialArg (the exact SmInt table covers the rest). Above the largest finite factorial
 // the result is +inf.
-SmFloat factorialScalarFloatFromInt(SmInt n) {
-  if (n <= kFactorialFloatMaxFiniteArg) {
-    return kFactorialFloatTable.v[n];
-  }
-  return std::numeric_limits<SmFloat>::infinity();
-}
 
 // Significant digits to print for a finite nonzero v: kFloatDigits10 (15 for double) when that already round-trips
 // ("1e+23" instead of "9.999999999999999e+022"), else kFloatDisplayDigits (16). Never 17: 0.1+0.2 keeps printing 0.3.
@@ -1725,38 +1180,6 @@ const std::string& negSmIntBoundDecText() {
 bool generalFormatHidesFraction(const std::string& text) {
   return text.find('.') == std::string::npos && text.find('e') == std::string::npos &&
          text.find('E') == std::string::npos;
-}
-
-std::string formatFloatFast(SmFloat v) {
-  // General format, kFloatDisplayDigits (16 for double) significant digits, exponent at least 3 digits (Basic str() parity).
-  // A non-exact float whose general form has no fraction is marked so it is not read as an exact int:
-  // magnitude above 2^53 uses scientific form; a smaller magnitude keeps the digits and appends ".0".
-  if (std::isnan(v)) return STR_NAN;
-  if (std::isinf(v)) return (v < 0.0) ? STR_NEG_INF : STR_INF;
-  if (v == 0.0) return "0";
-  char buf[kFloatDisplayDigits + 32];
-  const int n = smartmath::snprintfFloatG(buf, sizeof(buf), floatDisplayDigits(v), v);
-  if (n <= 0 || n >= static_cast<int>(sizeof(buf))) return "0";
-  const char* expMark = std::strchr(buf, 'e');
-  std::string text;
-  if (expMark == nullptr) {
-    text.assign(buf, static_cast<std::size_t>(n));
-  } else {
-    const char* expDigits = expMark + 2;
-    const std::size_t expDigitCount = std::strlen(expDigits);
-    constexpr std::size_t kMinExpDigits = 3;
-    if (expDigitCount >= kMinExpDigits) {
-      text.assign(buf, static_cast<std::size_t>(n));
-    } else {
-      text.assign(buf, static_cast<std::size_t>(expDigits - buf));
-      text.append(kMinExpDigits - expDigitCount, '0');
-      text.append(expDigits);
-    }
-  }
-  if (!generalFormatHidesFraction(text)) return text;
-  if (std::fabs(v) > kMaxExactIntFromFloat) return formatScientificFull(v);
-  text += STR_EXPLICIT_FLOAT_FRAC_SUFFIX;
-  return text;
 }
 
 std::string formatUnsignedBase(SmUInt u, unsigned base, const char* prefix, bool uppercase) {
@@ -1887,15 +1310,6 @@ void assignLowerIdentFromRange(std::string& out, const char* begin, const char* 
       out.push_back(*q);
     }
   }
-}
-
-bool trySubSmIntChecked(SmInt a, SmInt b, SmInt& out) {
-  if ((b < 0 && a > kIntMax + b) ||
-      (b > 0 && a < kIntMin + b)) {
-    return false;
-  }
-  out = a - b;
-  return true;
 }
 
 SmInt bitwiseShiftLeftDefined(SmInt value, unsigned int shiftCount) {
@@ -2452,7 +1866,6 @@ bool tryRecoverReducedRationalFromFloatAbs(SmFloat fAbs, SmInt& outNum, SmInt& o
 
 using smartmath_internal::BuiltinCategory;
 using smartmath_internal::BuiltinFlags;
-using smartmath_internal::BuiltinFunctionId;
 using smartmath_internal::BuiltinHintKind;
 using smartmath_internal::CallErrorId;
 using smartmath_internal::EvalContext;
@@ -2476,93 +1889,8 @@ EvalValue makeScalarShiftLeftSmInt(SmInt value, unsigned int shiftCount) {
   return makeScalarInt(bitwiseShiftLeftDefined(value, shiftCount));
 }
 
-EvalValue scalarFromScalarValue(const EvalValue::ScalarValue& sv) {
-  EvalValue out = makeScalar(sv.scalar);
-  out.scalarValue.scalarKind = sv.scalarKind;
-  out.scalarValue.setExactSmIntValid(sv.hasExactSmInt());
-  out.scalarValue.exactInt = sv.exactInt;
-  out.scalarValue.setExactSmUIntValid(sv.hasExactSmUInt());
-  out.scalarValue.exactUInt = sv.exactUInt;
-  out.scalarValue.setDecScientificSmIntBoundHigh(sv.hasDecScientificSmIntBoundHigh());
-  out.scalarValue.imag = sv.imag;
-  out.scalarValue.imagExactInt = sv.imagExactInt;
-  out.scalarValue.imagExactUInt = sv.imagExactUInt;
-  out.scalarValue.setImagExactSmIntValid(sv.hasImagExactSmInt());
-  out.scalarValue.setImagExactSmUIntValid(sv.hasImagExactSmUInt());
-  out.scalarValue.setRenderRational(sv.hasRenderRational());
-  out.scalarValue.setImagRenderRational(sv.hasImagRenderRational());
-#if SMARTMATH_FACTORINT
-  out.scalarValue.setRenderIntPower(sv.hasRenderIntPower());
-#endif
-  return out;
-}
-
 EvalValue scalarFromArrayAt(const EvalValue& arrV, std::size_t idx) {
   return scalarFromScalarValue(arrV.arr[idx]);
-}
-
-void scalarRepairExactMetadata(EvalValue::ScalarValue& sv) {
-  switch (sv.scalarKind) {
-    case ScalarKind::SmInt:
-      sv.setExactSmIntValid(true);
-      if (sv.exactInt >= 0) {
-        sv.setExactSmUIntValid(true);
-        sv.exactUInt = static_cast<SmUInt>(sv.exactInt);
-      } else if (sv.exactUInt != 0u) {
-        sv.setExactSmUIntValid(true);
-      } else {
-        sv.setExactSmUIntValid(false);
-        sv.exactUInt = 0;
-      }
-      break;
-    case ScalarKind::SmUInt:
-      sv.setExactSmUIntValid(true);
-      if (sv.exactUInt <= static_cast<SmUInt>(kIntMax)) {
-        sv.setExactSmIntValid(true);
-        sv.exactInt = static_cast<SmInt>(sv.exactUInt);
-      } else {
-        sv.setExactSmIntValid(false);
-        sv.exactInt = 0;
-      }
-      break;
-    default:
-      if (sv.hasRenderRational()) {
-        sv.setExactSmIntValid(true);
-        sv.setExactSmUIntValid(true);
-      } else {
-        sv.setExactSmIntValid(false);
-        sv.setExactSmUIntValid(false);
-      }
-      break;
-  }
-#if SMARTMATH_COMPLEX_NUMBERS
-#if SMARTMATH_FACTORINT
-  if (!sv.hasRenderIntPower()) {
-#endif
-    if (!sv.hasImagExactSmInt() && sv.imagExactInt != 0) {
-      SmInt tIm = 0;
-      if (tryExtractExactSmIntFromFloatStrict(sv.imag, tIm) && tIm == sv.imagExactInt) {
-        sv.setImagExactSmIntValid(true);
-        if (sv.imagExactInt >= 0) {
-          sv.setImagExactSmUIntValid(true);
-          sv.imagExactUInt = static_cast<SmUInt>(sv.imagExactInt);
-        }
-      }
-    } else if (!sv.hasImagExactSmUInt() && sv.imagExactUInt != 0u) {
-      SmInt tIm = 0;
-      if (tryExtractExactSmIntFromFloatStrict(sv.imag, tIm) &&
-          static_cast<SmUInt>(tIm) == sv.imagExactUInt) {
-        sv.setImagExactSmUIntValid(true);
-        if (sv.imagExactUInt <= static_cast<SmUInt>(kIntMax)) {
-          sv.setImagExactSmIntValid(true);
-          sv.imagExactInt = static_cast<SmInt>(sv.imagExactUInt);
-        }
-      }
-    }
-#if SMARTMATH_FACTORINT
-  }
-#endif
-#endif
 }
 
 SmFloat scalarNumericReal(const EvalValue::ScalarValue& s) {
@@ -2593,19 +1921,6 @@ SmFloat scalarNumericReal(const EvalValue::ScalarValue& s) {
 }
 
 #if SMARTMATH_COMPLEX_NUMBERS
-bool imagExactMetadataMatchesFloat(const EvalValue::ScalarValue& sv) {
-  SmInt t = 0;
-  if (!tryExtractExactSmIntFromFloatStrict(sv.imag, t)) {
-    return false;
-  }
-  if (sv.hasImagExactSmIntMetadata() && t == sv.imagExactInt) {
-    return true;
-  }
-  if (sv.hasImagExactSmUIntMetadata() && static_cast<SmUInt>(t) == sv.imagExactUInt) {
-    return true;
-  }
-  return false;
-}
 
 SmFloat scalarNumericImag(const EvalValue::ScalarValue& s) {
   EvalValue::ScalarValue sv = s;
@@ -2633,13 +1948,6 @@ SmFloat scalarNumericImag(const EvalValue::ScalarValue& s) {
   return sv.imag;
 }
 
-bool scalarHasNonzeroImaginaryPart(const EvalValue::ScalarValue& s) {
-  if (s.imag != 0.0) {
-    return true;
-  }
-  return s.hasImagExactSmInt() && s.imagExactInt != 0;
-}
-
 bool evalValueHasNonzeroImaginary(const EvalValue& v) {
   if (v.kind == ValueKind::Scalar) {
     return scalarHasNonzeroImaginaryPart(v.scalarValue);
@@ -2652,15 +1960,6 @@ bool evalValueHasNonzeroImaginary(const EvalValue& v) {
   return false;
 }
 #endif
-
-void scalarLoadCartesian(const EvalValue::ScalarValue& s, SmFloat& re, SmFloat& im) {
-  re = scalarNumericReal(s);
-#if SMARTMATH_COMPLEX_NUMBERS
-  im = scalarNumericImag(s);
-#else
-  im = 0.0;
-#endif
-}
 
 bool isTruthy(const EvalValue& v) {
   if (v.kind == ValueKind::Array) {
@@ -2901,28 +2200,6 @@ bool isIneligibleUnaryBuiltin(BuiltinFunctionId id) {
       return false;
   }
 }
-
-#if SMARTMATH_COMPLEX_NUMBERS
-bool isComplexUnaryTrigBuiltin(BuiltinFunctionId id) {
-  switch (id) {
-    case BuiltinFunctionId::Sin:
-    case BuiltinFunctionId::Cos:
-    case BuiltinFunctionId::Tan:
-    case BuiltinFunctionId::Asin:
-    case BuiltinFunctionId::Acos:
-    case BuiltinFunctionId::Atan:
-    case BuiltinFunctionId::Sinh:
-    case BuiltinFunctionId::Cosh:
-    case BuiltinFunctionId::Tanh:
-    case BuiltinFunctionId::Acosh:
-    case BuiltinFunctionId::Asinh:
-    case BuiltinFunctionId::Atanh:
-      return true;
-    default:
-      return false;
-  }
-}
-#endif
 
 const std::vector<std::string>& functionNames() {
   // refer to: BuiltinFunctionId
@@ -3870,7 +3147,6 @@ EvalValue mapBinaryBuiltinMathFunction(
       }
       SmFloat outRe = (lnr * rnr + lni * rni) / den;
       SmFloat outIm = (lni * rnr - lnr * rni) / den;
-      snapComplexNearZeroAxis(outRe, outIm);
       outS = makeScalarComplexFromFloats(outRe, outIm);
       return true;
 #endif
@@ -3956,27 +3232,6 @@ bool identMayBeBareBuiltinName(const char* begin, const char* end) {
 
 bool identMayBeBareBuiltinName(const std::string& ident) {
   return identMayBeBareBuiltinName(ident.data(), ident.data() + ident.size());
-}
-
-bool tryPowVerifyRootExactValue(SmInt valueInt, SmInt rootCand, SmInt rootDeg) {
-  if (rootDeg < 2) {
-    return false;
-  }
-  if (valueInt < 0 && (rootDeg % 2) == 0) {
-    return false;
-  }
-  if (rootCand >= 0 && valueInt >= 0) {
-    SmUInt reconU = 0;
-    if (!tryPowSmUIntChecked(static_cast<SmUInt>(rootCand), static_cast<SmUInt>(rootDeg), reconU)) {
-      return false;
-    }
-    return reconU == static_cast<SmUInt>(valueInt);
-  }
-  SmInt reconI = 0;
-  if (!tryPowSmIntChecked(rootCand, rootDeg, reconI)) {
-    return false;
-  }
-  return reconI == valueInt;
 }
 
 // CPython-style length of range(start, stop, step) using unsigned wraparound arithmetic.
@@ -4423,9 +3678,871 @@ bool percentTailStartsPower(const char* percentPtr) {
   return q[0] == '*' && q[1] == '*';
 }
 
+// Three-way compare of two sign-magnitude integers (zero is never negative).
+int cmpSignMagnitude(bool aNeg, SmUInt aMag, bool bNeg, SmUInt bMag) {
+  if (aMag == 0u) {
+    aNeg = false;
+  }
+  if (bMag == 0u) {
+    bNeg = false;
+  }
+  if (aNeg != bNeg) {
+    return aNeg ? -1 : 1;
+  }
+  const int c = (aMag < bMag) ? -1 : ((aMag > bMag) ? 1 : 0);
+  return aNeg ? -c : c;
+}
+
+// Exact three-way compare of an integer (sign-magnitude) with a float that is not NaN.
+int cmpSignMagnitudeWithFloat(bool neg, SmUInt mag, SmFloat f) {
+  if (mag == 0u) {
+    neg = false;
+  }
+  const SmFloat fa = std::fabs(f);
+  const bool fNeg = (f < 0) && (fa != 0);
+  if (neg != fNeg) {
+    return neg ? -1 : 1;
+  }
+  int c = 0;
+  if (fa >= smartmath::kFloatSmUIntBound) {
+    c = -1;  // |f| exceeds every SmUInt magnitude (this includes infinity)
+  } else {
+    const SmFloat fl = std::floor(fa);
+    const SmUInt u = static_cast<SmUInt>(fl);
+    if (mag < u) {
+      c = -1;
+    } else if (mag > u) {
+      c = 1;
+    } else if (fa > fl) {
+      c = -1;
+    }
+  }
+  return neg ? -c : c;
+}
+
+// Real three-way compare, neither operand NaN. SmFloat is exact only below 2^mantissa; at or above it the exact
+// SmInt/SmUInt metadata decides, so 9007199254740993 > 9007199254740992 and uintmax - 1 < uintmax.
+int cmpRealScalars(const smartmath_internal::EvalValue::ScalarValue& sa, const smartmath_internal::EvalValue::ScalarValue& sb) {
+  if (std::fabs(sa.scalar) >= smartmath::kMaxExactIntFromFloat || std::fabs(sb.scalar) >= smartmath::kMaxExactIntFromFloat) {
+    bool aNeg = false;
+    bool bNeg = false;
+    SmUInt aMag = 0;
+    SmUInt bMag = 0;
+    const bool aExact = tryGetExactSignMagnitudeFromScalar(sa, aNeg, aMag);
+    const bool bExact = tryGetExactSignMagnitudeFromScalar(sb, bNeg, bMag);
+    if (aExact && bExact) {
+      return cmpSignMagnitude(aNeg, aMag, bNeg, bMag);
+    }
+    if (aExact) {
+      return cmpSignMagnitudeWithFloat(aNeg, aMag, sb.scalar);
+    }
+    if (bExact) {
+      return -cmpSignMagnitudeWithFloat(bNeg, bMag, sa.scalar);
+    }
+  }
+  return (sa.scalar < sb.scalar) ? -1 : ((sa.scalar > sb.scalar) ? 1 : 0);
+}
+
+bool scalarHasNanForCompare(const smartmath_internal::EvalValue::ScalarValue& s, bool supportComplex) {
+#if SMARTMATH_COMPLEX_NUMBERS
+  if (supportComplex) {
+    SmFloat re = 0.0;
+    SmFloat im = 0.0;
+    scalarLoadCartesian(s, re, im);
+    return std::isnan(re) || std::isnan(im);
+  }
+#else
+  (void)supportComplex;
+#endif
+  return std::isnan(s.scalar);
+}
+
+// One Cartesian part as a real scalar for cmpRealScalars (keeps exact metadata; does not invent it).
+smartmath_internal::EvalValue::ScalarValue scalarProxyCartesianPartForCompare(
+    const smartmath_internal::EvalValue::ScalarValue& src,
+    bool imagPart) {
+  const bool hasInt = imagPart ? src.hasImagExactSmInt() : src.hasExactSmInt();
+  const bool hasUInt = imagPart ? src.hasImagExactSmUInt() : src.hasExactSmUInt();
+  smartmath_internal::EvalValue::ScalarValue out =
+      makeScalar(imagPart ? src.imag : src.scalar).scalarValue;
+  if (hasInt) {
+    out.setExactSmIntValid(true);
+    out.exactInt = imagPart ? src.imagExactInt : src.exactInt;
+    out.scalarKind = ScalarKind::SmInt;
+  }
+  if (hasUInt) {
+    out.setExactSmUIntValid(true);
+    out.exactUInt = imagPart ? src.imagExactUInt : src.exactUInt;
+    if (!hasInt) {
+      out.scalarKind = ScalarKind::SmUInt;
+    }
+  }
+  return out;
+}
+
+smartmath_internal::EvalValue::ScalarValue scalarProxyRealPartForCompare(
+    const smartmath_internal::EvalValue::ScalarValue& src) {
+  return scalarProxyCartesianPartForCompare(src, false);
+}
+
+#if SMARTMATH_COMPLEX_NUMBERS
+smartmath_internal::EvalValue::ScalarValue scalarProxyImagPartForCompare(
+    const smartmath_internal::EvalValue::ScalarValue& src) {
+  return scalarProxyCartesianPartForCompare(src, true);
+}
+
+void cmpComplexScalarsViaRealParts(
+    const smartmath_internal::EvalValue::ScalarValue& sa,
+    const smartmath_internal::EvalValue::ScalarValue& sb,
+    int& cmpOut) {
+  SmFloat ar = 0.0;
+  SmFloat ai = 0.0;
+  SmFloat br = 0.0;
+  SmFloat bi = 0.0;
+  scalarLoadCartesian(sa, ar, ai);
+  scalarLoadCartesian(sb, br, bi);
+  if (std::isnan(ar) || std::isnan(ai) || std::isnan(br) || std::isnan(bi)) {
+    cmpOut = 1;
+    return;
+  }
+  const smartmath_internal::EvalValue::ScalarValue aRe = scalarProxyRealPartForCompare(sa);
+  const smartmath_internal::EvalValue::ScalarValue bRe = scalarProxyRealPartForCompare(sb);
+  cmpOut = cmpRealScalars(aRe, bRe);
+  if (cmpOut != 0) {
+    return;
+  }
+  const smartmath_internal::EvalValue::ScalarValue aIm = scalarProxyImagPartForCompare(sa);
+  const smartmath_internal::EvalValue::ScalarValue bIm = scalarProxyImagPartForCompare(sb);
+  cmpOut = cmpRealScalars(aIm, bIm);
+}
+#endif
+
+bool assignCheckedBodySource(
+    smartmath_internal::EvalContext& bodyCtx,
+    const smartmath_internal::LambdaBodyRef& body) {
+  const char* data = nullptr;
+  std::size_t size = 0;
+  if (!body.resolve(data, size) || (size != 0 && data == nullptr)) {
+    bodyCtx.fail(STR_FAILED_TO_PARSE_USER_FUNCTION_BODY);
+    return false;
+  }
+  if (size == 0) {
+    bodyCtx.sourceExpr.clear();
+  } else {
+    bodyCtx.sourceExpr.assign(data, size);
+  }
+  bodyCtx.sourceKeep.reset();
+  bodyCtx.sourceKeepBase = nullptr;
+  bodyCtx.sourceKeepSize = 0;
+  return true;
+}
+
+void publishCheckedLambdaProgram(smartmath_internal::EvalValue* slot, std::unique_ptr<smartmath_internal::Expr> parsed) {
+  if (slot == nullptr || !parsed) {
+    return;
+  }
+  auto prog = std::make_shared<smartmath_internal::BoundProgram>();
+  smartmath_internal::AstStatement st;
+  st.kind = smartmath_internal::AstStatement::Kind::Expr;
+  st.expr = std::move(parsed);
+  if (!st.expr) {
+    return;
+  }
+  prog->statements.push_back(std::move(st));
+  slot->lambdaProgram = std::move(prog);
+}
+
+bool isInstanceTypeName(const std::string& typeName) {
+  return typeName == STR_INT || typeName == STR_FLOAT || typeName == STR_TIME || typeName == STR_COMPLEX ||
+         typeName == STR_ARRAY || typeName == STR_LIST;
+}
+
+bool valueIsInstanceOfType(const smartmath_internal::EvalValue& v, const std::string& typeName, bool supportComplex,
+                           bool supportTime) {
+  if (v.kind == smartmath_internal::ValueKind::Array) {
+    return typeName == STR_ARRAY || typeName == STR_LIST;
+  }
+  if (v.kind != smartmath_internal::ValueKind::Scalar) {
+    return false;
+  }
+#if SMARTMATH_COMPLEX_NUMBERS
+  if (supportComplex && scalarHasNonzeroImaginaryPart(v.scalarValue)) {
+    return typeName == STR_COMPLEX;
+  }
+#else
+  (void)supportComplex;
+#endif
+  if (supportTime && v.scalarValue.scalarKind == smartmath_internal::ScalarKind::Time) {
+    return typeName == STR_TIME;
+  }
+  if (scalarHasExactIntegerPayload(v.scalarValue)) {
+    return typeName == STR_INT;
+  }
+  return typeName == STR_FLOAT;
+}
+
+constexpr int kPrecOr = 2;
+constexpr int kPrecAnd = 4;
+constexpr int kPrecNot = 6;
+constexpr int kPrecCmp = 8;
+constexpr int kPrecBitOr = 10;
+constexpr int kPrecBitXor = 12;
+constexpr int kPrecBitAnd = 14;
+constexpr int kPrecShift = 16;
+constexpr int kPrecAdd = 18;
+constexpr int kPrecMul = 20;
+constexpr int kModeExpr = 0;
+constexpr int kModeUnary = 1;
+constexpr int kModePostfix = 2;
+
+bool peekKeywordNoConsume(const char* p, const char* kw) {
+  if (p == nullptr || kw == nullptr) {
+    return false;
+  }
+  std::size_t n = 0;
+  while (kw[n] != '\0') {
+    const unsigned char a = static_cast<unsigned char>(p[n]);
+    const unsigned char b = static_cast<unsigned char>(kw[n]);
+    if (a == '\0' || std::tolower(a) != std::tolower(b)) {
+      return false;
+    }
+    ++n;
+  }
+  return !localIsIdentChar(p[n]);
+}
+
+// Structural Expr/program queries (cpp-class-design): not MathParser session state.
+bool exprIsScalarOnly(const smartmath_internal::Expr& e) {
+  using Expr = smartmath_internal::Expr;
+  using ValueKind = smartmath_internal::ValueKind;
+  switch (e.tag) {
+    case Expr::Tag::Literal:
+      if (e.literalValue.kind == ValueKind::InlineLambda) {
+        return false;
+      }
+#if SMARTMATH_COMPLEX_NUMBERS
+      if (e.literalValue.kind == ValueKind::Scalar &&
+          scalarHasNonzeroImaginaryPart(e.literalValue.scalarValue)) {
+        return false;
+      }
+#endif
+      return true;
+    case Expr::Tag::Variable:
+      return true;
+    case Expr::Tag::Unary:
+    case Expr::Tag::PostfixPercent:
+      return e.child ? exprIsScalarOnly(*e.child) : false;
+    case Expr::Tag::Binary:
+      return e.left && e.right && exprIsScalarOnly(*e.left) && exprIsScalarOnly(*e.right);
+    case Expr::Tag::ArrayOrParens:
+      if (e.elements.size() != 1U) return false;
+      return exprIsScalarOnly(*e.elements[0]);
+    case Expr::Tag::Call:
+    case Expr::Tag::Index:
+    case Expr::Tag::Slice:
+    case Expr::Tag::FunctionRef:
+      return false;
+    default:
+      return false;
+  }
+}
+
+bool programIsScalarOnly(const std::vector<smartmath_internal::AstStatement>& program) {
+  using AstStatement = smartmath_internal::AstStatement;
+  for (const auto& st : program) {
+    if (st.kind == AstStatement::Kind::FunDef || st.kind == AstStatement::Kind::IndexAssign) {
+      return false;
+    }
+    if (!st.expr || !exprIsScalarOnly(*st.expr)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void scalarMarkInexactFloat(EvalValue::ScalarValue& sv) {
+  sv.setExactSmIntValid(false);
+  sv.setExactSmUIntValid(false);
+  sv.scalarKind = ScalarKind::SmFloatingPoint;
+}
+
+bool tryApplyPostfixPercent(EvalContext& ctx, EvalValue& v, bool supportTimeValues, bool supportComplexNumbers) {
+#if SMARTMATH_TIME_VALUES
+  if (supportTimeValues && v.scalarValue.scalarKind == ScalarKind::Time) {
+    ctx.fail(ParseErrorId::IncompatibleOperands);
+    return false;
+  }
+#else
+  (void)supportTimeValues;
+#endif
+#if SMARTMATH_COMPLEX_NUMBERS
+  if (supportComplexNumbers && scalarHasNonzeroImaginaryPart(v.scalarValue)) {
+    ctx.fail(ParseErrorId::IncompatibleOperands);
+    return false;
+  }
+#else
+  (void)supportComplexNumbers;
+#endif
+  v.scalarValue.scalar /= 100.0;
+  scalarMarkInexactFloat(v.scalarValue);
+  return true;
+}
+
+// IEEE unordered NaN for comparison ops (not sort). Pure time vs time is never NaN;
+// time vs a NaN numeric still counts as unordered.
+bool scalarPairHasUnorderedNan(const EvalValue::ScalarValue& a, const EvalValue::ScalarValue& b,
+                               bool supportComplex) {
+#if SMARTMATH_TIME_VALUES
+  const bool ta = a.scalarKind == ScalarKind::Time;
+  const bool tb = b.scalarKind == ScalarKind::Time;
+  if (ta && tb) {
+    return false;
+  }
+  if (ta) {
+    return scalarHasNanForCompare(b, supportComplex);
+  }
+  if (tb) {
+    return scalarHasNanForCompare(a, supportComplex);
+  }
+#endif
+#if SMARTMATH_COMPLEX_NUMBERS
+  if (supportComplex) {
+    SmFloat ar = 0.0;
+    SmFloat ai = 0.0;
+    SmFloat br = 0.0;
+    SmFloat bi = 0.0;
+    scalarLoadCartesian(a, ar, ai);
+    scalarLoadCartesian(b, br, bi);
+    return std::isnan(ar) || std::isnan(ai) || std::isnan(br) || std::isnan(bi);
+  }
+#else
+  (void)supportComplex;
+#endif
+  return std::isnan(a.scalar) || std::isnan(b.scalar);
+}
+
+bool tryGetSingleBuiltinHoCall(
+    const std::vector<smartmath_internal::AstStatement>& program,
+    const smartmath_internal::Expr*& outCall,
+    smartmath_internal::BuiltinFunctionId& outId) {
+  using AstStatement = smartmath_internal::AstStatement;
+  using Expr = smartmath_internal::Expr;
+  using BuiltinFunctionId = smartmath_internal::BuiltinFunctionId;
+  if (program.size() != 1 || program[0].kind != AstStatement::Kind::Expr || !program[0].expr) {
+    return false;
+  }
+  if (program[0].expr->tag != Expr::Tag::Call) {
+    return false;
+  }
+  outCall = program[0].expr.get();
+  outId = outCall->builtinFunctionId;
+  if (outId == BuiltinFunctionId::Count) {
+    if (!tryGetBuiltinFunctionId(outCall->name, outId)) {
+      return false;
+    }
+  }
+  return outId == BuiltinFunctionId::Sortby || outId == BuiltinFunctionId::Filter;
+}
+
 }  // namespace
 
 namespace smartmath_internal {
+
+bool isTrigRadiansInRange(SmFloat radians) {
+  if (!std::isfinite(radians)) {
+    return false;
+  }
+  return std::fabs(radians) < kTrigMaxAbsRadians;
+}
+
+bool tryMultipleQuotient(SmFloat x, SmFloat x_mult, SmFloat& outN)
+{
+  if (x_mult == 0.0) {
+    return false;
+  }
+  const SmFloat q = x / x_mult;
+  if (!std::isfinite(q)) {
+    return false;
+  }
+  const SmFloat n = std::round(q);
+  // Tiny |x| is not a multiple (sin(1e-10) stays 1e-10); the rest must agree to a few ulps of N, which covers
+  // pi, rad(180), N*pi but not decimal approximations such as 3.14159265359.
+  // The residual is fma(-n, x_mult, x): q - round(q) loses a fraction once ulp(q) exceeds the tolerance.
+  // Half an ulp of |n|*|x_mult| is at most |n|*epsilon*|x_mult|/2. Above that the 1e-9 cap cannot
+  // prove the multiple (for pi/2, |n| >= 9007200).
+  if (n == 0.0) {
+    return false;
+  }
+  const SmFloat tolQ = std::min(static_cast<SmFloat>(16) * std::numeric_limits<SmFloat>::epsilon() * std::fabs(n), kTolLost6);
+  const SmFloat resid = std::fma(-n, x_mult, x);
+  if (!std::isfinite(resid) || std::fabs(resid) > tolQ * std::fabs(x_mult)) {
+    return false;
+  }
+  if (std::fabs(n) * (std::numeric_limits<SmFloat>::epsilon() * static_cast<SmFloat>(0.5)) > tolQ) {
+    return false;
+  }
+  outN = n;
+  return true;
+}
+
+bool isMultipleOf(SmFloat x, SmFloat x_mult)
+{
+  SmFloat n = 0.0;
+  return tryMultipleQuotient(x, x_mult, n);
+}
+
+bool tryTrigHalfPiQuotient(SmFloat x, SmInt& outK) {
+  SmFloat q = 0.0;
+  if (!tryMultipleQuotient(x, kHalfPi, q)) {
+    return false;
+  }
+  if (!std::isfinite(q) || std::fabs(q) >= kTrigMaxAbsRadians) {
+    return false;
+  }
+  outK = static_cast<SmInt>(q);
+  return true;
+}
+
+bool tryTrigQuarterPiQuotient(SmFloat x, SmInt& outK) {
+  SmFloat q = 0.0;
+  if (!tryMultipleQuotient(x, kQuarterPi, q)) {
+    return false;
+  }
+  if (!std::isfinite(q) || std::fabs(q) >= kTrigMaxAbsRadians) {
+    return false;
+  }
+  outK = static_cast<SmInt>(q);
+  return true;
+}
+
+SmFloat calcSin(SmFloat x)
+{
+  if (x == 0.0) {
+    return 0.0;
+  }
+  if (!std::isfinite(x)) {
+    return std::sin(x);
+  }
+  if (isMultipleOf(x, kPi)) {
+    return 0.0;
+  }
+  SmInt k = 0;
+  if (tryTrigHalfPiQuotient(x, k)) {
+    SmInt r = k % 4;
+    if (r < 0) {
+      r += 4;
+    }
+    if (r == 1) {
+      return 1.0;
+    }
+    if (r == 3) {
+      return -1.0;
+    }
+    return 0.0;
+  }
+  return std::sin(x);
+}
+
+SmFloat calcCos(SmFloat x)
+{
+  if (!std::isfinite(x)) {
+    return std::cos(x);
+  }
+  // Mirror sin's half-pi snap: multiples of pi/2 map to exact 0, +-1 (cos(n*pi) = (-1)^n).
+  SmInt k = 0;
+  if (tryTrigHalfPiQuotient(x, k)) {
+    SmInt r = k % 4;
+    if (r < 0) {
+      r += 4;
+    }
+    if (r == 0) {
+      return 1.0;
+    }
+    if (r == 2) {
+      return -1.0;
+    }
+    return 0.0;
+  }
+  return std::cos(x);
+}
+
+SmFloat calcTan(SmFloat x)
+{
+  if (x == 0.0) {
+    return 0.0;
+  }
+  if (!std::isfinite(x)) {
+    return std::tan(x);
+  }
+  if (isMultipleOf(x, kPi)) {
+    return 0.0;
+  }
+  SmInt k = 0;
+  if (tryTrigHalfPiQuotient(x, k) && (k % 2) != 0) {
+    return (k > 0) ? std::numeric_limits<SmFloat>::infinity()
+                   : -std::numeric_limits<SmFloat>::infinity();
+  }
+  if (tryTrigQuarterPiQuotient(x, k) && (k % 2) != 0) {
+    SmInt r = k % 4;
+    if (r < 0) {
+      r += 4;
+    }
+    if (r == 1) {
+      return 1.0;
+    }
+    if (r == 3) {
+      return -1.0;
+    }
+  }
+  return std::tan(x);
+}
+
+SmFloat calcAtan2Basic(SmFloat y, SmFloat x) {
+  if (x > 0.0) {
+    return std::atan(y / x);
+  }
+  if (x < 0.0) {
+    if (y >= 0.0) {
+      return std::atan(y / x) + kPi;
+    }
+    return std::atan(y / x) - kPi;
+  }
+  if (y > 0.0) {
+    return kPi / 2.0;
+  }
+  if (y < 0.0) {
+    return -kPi / 2.0;
+  }
+  return 0.0;
+}
+
+SmFloat calcHypotBasic(SmFloat x, SmFloat y) {
+  SmFloat ax = std::fabs(x);
+  SmFloat ay = std::fabs(y);
+  if (ax < ay) std::swap(ax, ay);
+  if (ay == 0.0 || !std::isfinite(ax)) return ax + ay;
+  // Squares stay in range here; outside it scale by the larger part to avoid overflow/underflow.
+  if (ax <= K_HYPOT_DIRECT_MAX && ay >= K_HYPOT_DIRECT_MIN) return std::sqrt((ax * ax) + (ay * ay));
+  const SmFloat t = ay / ax;
+  return ax * std::sqrt(1.0 + t * t);
+}
+
+bool fractionalPowerIsOddUnitRoot(SmFloat p, SmInt& outN) {
+  if (p <= 0.0 || p >= 1.0) {
+    return false;
+  }
+  const SmFloat inv = 1.0 / p;
+  // Any odd n whose reciprocal is still the closest SmFloat. 2^mantissa is the last exact integer SmFloat.
+  if (inv < 2.0 || inv > kMaxExactIntFromFloat) {
+    return false;
+  }
+  if (!tryRoundFloatToSmInt(inv, outN) || outN < 2) {
+    return false;
+  }
+  // Only the double nearest 1/n qualifies; 0.33333334 is not a cube root.
+  if (std::fabs(p * static_cast<SmFloat>(outN) - 1.0) > K_UNIT_ROOT_EXPONENT_TOL) {
+    return false;
+  }
+  return (outN % 2) != 0;
+}
+
+bool fractionalPowerResolveRootDegree(SmFloat p, SmInt& outN) {
+  if (fractionalPowerIsOddUnitRoot(p, outN)) {
+    return true;
+  }
+  if (p == 0.5) {
+    outN = 2;
+    return true;
+  }
+  return false;
+}
+
+bool tryGetSmallIntegerExponent(SmFloat p, SmInt& outN) {
+  if (!(p >= 0.0 && p <= static_cast<SmFloat>(kMaxShift)) || p != std::floor(p)) {
+    return false;
+  }
+  outN = static_cast<SmInt>(p);
+  return true;
+}
+
+bool tryAddSmUIntChecked(SmUInt a, SmUInt b, SmUInt& out) {
+  const SmUInt s = a + b;
+  if (s < a) {
+    return false;
+  }
+  out = s;
+  return true;
+}
+
+bool tryAddSmIntChecked(SmInt a, SmInt b, SmInt& out) {
+  if ((b > 0 && a > kIntMax - b) ||
+      (b < 0 && a < kIntMin - b)) {
+    return false;
+  }
+  out = a + b;
+  return true;
+}
+
+bool tryMulSmIntChecked(SmInt a, SmInt b, SmInt& out) {
+  if (a == 0 || b == 0) {
+    out = 0;
+    return true;
+  }
+  if (a == -1) {
+    if (b == kIntMin) return false;
+    out = -b;
+    return true;
+  }
+  if (b == -1) {
+    if (a == kIntMin) return false;
+    out = -a;
+    return true;
+  }
+  if (a > 0) {
+    if (b > 0) {
+      if (a > kIntMax / b) return false;
+    } else {
+      if (b < kIntMin / a) return false;
+    }
+  } else {
+    if (b > 0) {
+      if (a < kIntMin / b) return false;
+    } else {
+      if (a != 0 && b < kIntMax / a) return false;
+    }
+  }
+  out = a * b;
+  return true;
+}
+
+bool tryPowSmIntChecked(SmInt base, SmInt exp, SmInt& out) {
+  if (exp < 0) {
+    return false;
+  }
+  SmInt r = 1;
+  SmInt b = base;
+  SmInt e = exp;
+  while (e > 0) {
+    if ((e & 1) != 0 && !tryMulSmIntChecked(r, b, r)) {
+      return false;
+    }
+    e >>= 1;
+    if (e > 0 && !tryMulSmIntChecked(b, b, b)) {
+      return false;
+    }
+  }
+  out = r;
+  return true;
+}
+
+SmFloat factorialScalarFloatFromInt(SmInt n) {
+  if (n <= kFactorialFloatMaxFiniteArg) {
+    return kFactorialFloatTable.v[n];
+  }
+  return std::numeric_limits<SmFloat>::infinity();
+}
+
+std::string formatFloatFast(SmFloat v) {
+  // General format, kFloatDisplayDigits (16 for double) significant digits, exponent at least 3 digits (Basic str() parity).
+  // A non-exact float whose general form has no fraction is marked so it is not read as an exact int:
+  // magnitude above 2^53 uses scientific form; a smaller magnitude keeps the digits and appends ".0".
+  if (std::isnan(v)) return STR_NAN;
+  if (std::isinf(v)) return (v < 0.0) ? STR_NEG_INF : STR_INF;
+  if (v == 0.0) return "0";
+  char buf[kFloatDisplayDigits + 32];
+  const int n = smartmath::snprintfFloatG(buf, sizeof(buf), floatDisplayDigits(v), v);
+  if (n <= 0 || n >= static_cast<int>(sizeof(buf))) return "0";
+  const char* expMark = std::strchr(buf, 'e');
+  std::string text;
+  if (expMark == nullptr) {
+    text.assign(buf, static_cast<std::size_t>(n));
+  } else {
+    const char* expDigits = expMark + 2;
+    const std::size_t expDigitCount = std::strlen(expDigits);
+    constexpr std::size_t kMinExpDigits = 3;
+    if (expDigitCount >= kMinExpDigits) {
+      text.assign(buf, static_cast<std::size_t>(n));
+    } else {
+      text.assign(buf, static_cast<std::size_t>(expDigits - buf));
+      text.append(kMinExpDigits - expDigitCount, '0');
+      text.append(expDigits);
+    }
+  }
+  if (!generalFormatHidesFraction(text)) return text;
+  if (std::fabs(v) > kMaxExactIntFromFloat) return formatScientificFull(v);
+  text += STR_EXPLICIT_FLOAT_FRAC_SUFFIX;
+  return text;
+}
+
+bool trySubSmIntChecked(SmInt a, SmInt b, SmInt& out) {
+  if ((b < 0 && a > kIntMax + b) ||
+      (b > 0 && a < kIntMin + b)) {
+    return false;
+  }
+  out = a - b;
+  return true;
+}
+
+EvalValue scalarFromScalarValue(const EvalValue::ScalarValue& sv) {
+  EvalValue out = makeScalar(sv.scalar);
+  out.scalarValue.scalarKind = sv.scalarKind;
+  out.scalarValue.setExactSmIntValid(sv.hasExactSmInt());
+  out.scalarValue.exactInt = sv.exactInt;
+  out.scalarValue.setExactSmUIntValid(sv.hasExactSmUInt());
+  out.scalarValue.exactUInt = sv.exactUInt;
+  out.scalarValue.setDecScientificSmIntBoundHigh(sv.hasDecScientificSmIntBoundHigh());
+  out.scalarValue.imag = sv.imag;
+  out.scalarValue.imagExactInt = sv.imagExactInt;
+  out.scalarValue.imagExactUInt = sv.imagExactUInt;
+  out.scalarValue.setImagExactSmIntValid(sv.hasImagExactSmInt());
+  out.scalarValue.setImagExactSmUIntValid(sv.hasImagExactSmUInt());
+  out.scalarValue.setRenderRational(sv.hasRenderRational());
+  out.scalarValue.setImagRenderRational(sv.hasImagRenderRational());
+#if SMARTMATH_FACTORINT
+  out.scalarValue.setRenderIntPower(sv.hasRenderIntPower());
+#endif
+  return out;
+}
+
+void scalarRepairExactMetadata(EvalValue::ScalarValue& sv) {
+  switch (sv.scalarKind) {
+    case ScalarKind::SmInt:
+      sv.setExactSmIntValid(true);
+      if (sv.exactInt >= 0) {
+        sv.setExactSmUIntValid(true);
+        sv.exactUInt = static_cast<SmUInt>(sv.exactInt);
+      } else if (sv.exactUInt != 0u) {
+        sv.setExactSmUIntValid(true);
+      } else {
+        sv.setExactSmUIntValid(false);
+        sv.exactUInt = 0;
+      }
+      break;
+    case ScalarKind::SmUInt:
+      sv.setExactSmUIntValid(true);
+      if (sv.exactUInt <= static_cast<SmUInt>(kIntMax)) {
+        sv.setExactSmIntValid(true);
+        sv.exactInt = static_cast<SmInt>(sv.exactUInt);
+      } else {
+        sv.setExactSmIntValid(false);
+        sv.exactInt = 0;
+      }
+      break;
+    default:
+      if (sv.hasRenderRational()) {
+        sv.setExactSmIntValid(true);
+        sv.setExactSmUIntValid(true);
+      } else {
+        sv.setExactSmIntValid(false);
+        sv.setExactSmUIntValid(false);
+      }
+      break;
+  }
+#if SMARTMATH_COMPLEX_NUMBERS
+#if SMARTMATH_FACTORINT
+  if (!sv.hasRenderIntPower()) {
+#endif
+    if (!sv.hasImagExactSmInt() && sv.imagExactInt != 0) {
+      SmInt tIm = 0;
+      if (tryExtractExactSmIntFromFloatStrict(sv.imag, tIm) && tIm == sv.imagExactInt) {
+        sv.setImagExactSmIntValid(true);
+        if (sv.imagExactInt >= 0) {
+          sv.setImagExactSmUIntValid(true);
+          sv.imagExactUInt = static_cast<SmUInt>(sv.imagExactInt);
+        }
+      }
+    } else if (!sv.hasImagExactSmUInt() && sv.imagExactUInt != 0u) {
+      SmInt tIm = 0;
+      if (tryExtractExactSmIntFromFloatStrict(sv.imag, tIm) &&
+          static_cast<SmUInt>(tIm) == sv.imagExactUInt) {
+        sv.setImagExactSmUIntValid(true);
+        if (sv.imagExactUInt <= static_cast<SmUInt>(kIntMax)) {
+          sv.setImagExactSmIntValid(true);
+          sv.imagExactInt = static_cast<SmInt>(sv.imagExactUInt);
+        }
+      }
+    }
+#if SMARTMATH_FACTORINT
+  }
+#endif
+#endif
+}
+
+#if SMARTMATH_COMPLEX_NUMBERS
+
+bool imagExactMetadataMatchesFloat(const EvalValue::ScalarValue& sv) {
+  SmInt t = 0;
+  if (!tryExtractExactSmIntFromFloatStrict(sv.imag, t)) {
+    return false;
+  }
+  if (sv.hasImagExactSmIntMetadata() && t == sv.imagExactInt) {
+    return true;
+  }
+  if (sv.hasImagExactSmUIntMetadata() && static_cast<SmUInt>(t) == sv.imagExactUInt) {
+    return true;
+  }
+  return false;
+}
+
+bool scalarHasNonzeroImaginaryPart(const EvalValue::ScalarValue& s) {
+  if (s.imag != 0.0) {
+    return true;
+  }
+  return s.hasImagExactSmInt() && s.imagExactInt != 0;
+}
+#endif
+
+void scalarLoadCartesian(const EvalValue::ScalarValue& s, SmFloat& re, SmFloat& im) {
+  re = scalarNumericReal(s);
+#if SMARTMATH_COMPLEX_NUMBERS
+  im = scalarNumericImag(s);
+#else
+  im = 0.0;
+#endif
+}
+
+#if SMARTMATH_COMPLEX_NUMBERS
+bool isComplexUnaryTrigBuiltin(BuiltinFunctionId id) {
+  switch (id) {
+    case BuiltinFunctionId::Sin:
+    case BuiltinFunctionId::Cos:
+    case BuiltinFunctionId::Tan:
+    case BuiltinFunctionId::Asin:
+    case BuiltinFunctionId::Acos:
+    case BuiltinFunctionId::Atan:
+    case BuiltinFunctionId::Sinh:
+    case BuiltinFunctionId::Cosh:
+    case BuiltinFunctionId::Tanh:
+    case BuiltinFunctionId::Acosh:
+    case BuiltinFunctionId::Asinh:
+    case BuiltinFunctionId::Atanh:
+      return true;
+    default:
+      return false;
+  }
+}
+#endif
+
+bool tryPowVerifyRootExactValue(SmInt valueInt, SmInt rootCand, SmInt rootDeg) {
+  if (rootDeg < 2) {
+    return false;
+  }
+  if (valueInt < 0 && (rootDeg % 2) == 0) {
+    return false;
+  }
+  if (rootCand >= 0 && valueInt >= 0) {
+    SmUInt reconU = 0;
+    if (!tryPowSmUIntChecked(static_cast<SmUInt>(rootCand), static_cast<SmUInt>(rootDeg), reconU)) {
+      return false;
+    }
+    return reconU == static_cast<SmUInt>(valueInt);
+  }
+  SmInt reconI = 0;
+  if (!tryPowSmIntChecked(rootCand, rootDeg, reconI)) {
+    return false;
+  }
+  return reconI == valueInt;
+}
 
 EvalValue::EvalValue() = default;
 EvalValue::EvalValue(const EvalValue& other) = default;
@@ -4471,187 +4588,6 @@ bool EvalContext::captureSpan(const char* begin, const char* end, LambdaBodyRef&
   std::size_t checkSize = 0;
   return out.resolve(check, checkSize);
 }
-
-}  // namespace smartmath_internal
-
-namespace smartmath_internal {
-
-#if SMARTMATH_COMPLEX_NUMBERS
-void lnOfTwice(SmFloat ar, SmFloat ai, SmFloat& outR, SmFloat& outI) {
-  scalarPrincipalLnCartesian(ar, ai, outR, outI);
-  outR += std::log(2.0);
-}
-
-bool magnitudeAtLeast(SmFloat ar, SmFloat ai, SmFloat limit) {
-  return std::fabs(ar) >= limit || std::fabs(ai) >= limit;
-}
-
-bool complexUnaryTrigCartesian(BuiltinFunctionId id, SmFloat ar, SmFloat ai, SmFloat& outR, SmFloat& outI) {
-  const SmFloat nanv = std::numeric_limits<SmFloat>::quiet_NaN();
-  if (id == BuiltinFunctionId::Sin || id == BuiltinFunctionId::Cos || id == BuiltinFunctionId::Tan ||
-      id == BuiltinFunctionId::Sinh || id == BuiltinFunctionId::Cosh || id == BuiltinFunctionId::Tanh) {
-    if (!isTrigRadiansInRange(ar) || !isTrigRadiansInRange(ai)) {
-      return false;
-    }
-  } else if (!std::isfinite(ar) || !std::isfinite(ai)) {
-    outR = nanv;
-    outI = nanv;
-    return true;
-  }
-  switch (id) {
-    case BuiltinFunctionId::Sin:
-      outR = calcSin(ar) * std::cosh(ai);
-      outI = calcCos(ar) * std::sinh(ai);
-      break;
-    case BuiltinFunctionId::Cos:
-      outR = calcCos(ar) * std::cosh(ai);
-      outI = -calcSin(ar) * std::sinh(ai);
-      break;
-    case BuiltinFunctionId::Sinh:
-      outR = std::sinh(ar) * calcCos(ai);
-      outI = std::cosh(ar) * calcSin(ai);
-      break;
-    case BuiltinFunctionId::Cosh:
-      outR = std::cosh(ar) * calcCos(ai);
-      outI = std::sinh(ar) * calcSin(ai);
-      break;
-    case BuiltinFunctionId::Tan:
-    case BuiltinFunctionId::Tanh: {
-      SmFloat numR = 0.0;
-      SmFloat numI = 0.0;
-      SmFloat denR = 0.0;
-      SmFloat denI = 0.0;
-      if (id == BuiltinFunctionId::Tan) {
-        numR = calcSin(ar) * std::cosh(ai);
-        numI = calcCos(ar) * std::sinh(ai);
-        denR = calcCos(ar) * std::cosh(ai);
-        denI = -calcSin(ar) * std::sinh(ai);
-      } else {
-        numR = std::sinh(ar) * calcCos(ai);
-        numI = std::cosh(ar) * calcSin(ai);
-        denR = std::cosh(ar) * calcCos(ai);
-        denI = std::sinh(ar) * calcSin(ai);
-      }
-      complexDivide(numR, numI, denR, denI, outR, outI);
-      break;
-    }
-    case BuiltinFunctionId::Asinh: {
-      const SmFloat z2r = ar * ar - ai * ai;
-      const SmFloat z2i = 2.0 * ar * ai;
-      SmFloat sqrR = 0.0;
-      SmFloat sqrI = 0.0;
-      complexPrincipalSqrt(z2r + 1.0, z2i, sqrR, sqrI);
-      scalarPrincipalLnCartesian(ar + sqrR, ai + sqrI, outR, outI);
-      break;
-    }
-    case BuiltinFunctionId::Acosh: {
-      if (ai == 0.0 && std::isfinite(ar)) {
-        if (ar <= -1.0) {
-          outR = std::acosh(-ar);
-          outI = kPi;
-          break;
-        }
-        if (ar >= 1.0) {
-          outR = std::acosh(ar);
-          outI = 0.0;
-          break;
-        }
-      }
-      if (std::isfinite(ar) && std::isfinite(ai) && magnitudeAtLeast(ar, ai, kAcoshLogMin)) {
-        lnOfTwice(ar, ai, outR, outI);
-        break;
-      }
-      SmFloat s1r = 0.0;
-      SmFloat s1i = 0.0;
-      SmFloat s2r = 0.0;
-      SmFloat s2i = 0.0;
-      complexPrincipalSqrt(ar - 1.0, ai, s1r, s1i);
-      complexPrincipalSqrt(ar + 1.0, ai, s2r, s2i);
-      const SmFloat wr = s1r * s2r - s1i * s2i;
-      const SmFloat wi = s1r * s2i + s1i * s2r;
-      scalarPrincipalLnCartesian(ar + wr, ai + wi, outR, outI);
-      break;
-    }
-    case BuiltinFunctionId::Atanh: {
-      SmFloat quotR = 0.0;
-      SmFloat quotI = 0.0;
-      complexDivide(1.0 + ar, ai, 1.0 - ar, -ai, quotR, quotI);
-      SmFloat lnR = 0.0;
-      SmFloat lnI = 0.0;
-      scalarPrincipalLnCartesian(quotR, quotI, lnR, lnI);
-      outR = lnR * 0.5;
-      outI = lnI * 0.5;
-      break;
-    }
-    case BuiltinFunctionId::Asin: {
-      if (ai == 0.0 && std::isfinite(ar) && std::fabs(ar) > 1.0) {
-        const SmFloat ah = std::acosh(std::fabs(ar));
-        const SmFloat sgn = (ar < 0.0) ? -1.0 : 1.0;
-        outR = sgn * (kPi * 0.5);
-        outI = -sgn * ah;
-        break;
-      }
-      if (std::isfinite(ar) && std::isfinite(ai) && magnitudeAtLeast(ar, ai, kLargeMagnitudeMin)) {
-        const bool neg = ar < 0.0;
-        const SmFloat br = neg ? -ar : ar;
-        const SmFloat bi = neg ? -ai : ai;
-        SmFloat lr = 0.0;
-        SmFloat li = 0.0;
-        lnOfTwice(br, bi, lr, li);
-        outR = kPi * 0.5 + li;
-        outI = -lr;
-        if (neg) {
-          outR = -outR;
-          outI = -outI;
-        }
-        break;
-      }
-      const SmFloat izR = -ai;
-      const SmFloat izI = ar;
-      const SmFloat z2r = ar * ar - ai * ai;
-      const SmFloat z2i = 2.0 * ar * ai;
-      SmFloat sqrR = 0.0;
-      SmFloat sqrI = 0.0;
-      complexPrincipalSqrt(1.0 - z2r, -z2i, sqrR, sqrI);
-      SmFloat lnR = 0.0;
-      SmFloat lnI = 0.0;
-      scalarPrincipalLnCartesian(izR + sqrR, izI + sqrI, lnR, lnI);
-      outR = lnI;
-      outI = -lnR;
-      break;
-    }
-    case BuiltinFunctionId::Acos: {
-      SmFloat asR = 0.0;
-      SmFloat asI = 0.0;
-      if (!complexUnaryTrigCartesian(BuiltinFunctionId::Asin, ar, ai, asR, asI)) {
-        return false;
-      }
-      outR = kPi / 2.0 - asR;
-      outI = -asI;
-      break;
-    }
-    case BuiltinFunctionId::Atan: {
-      const SmFloat izR = -ai;
-      const SmFloat izI = ar;
-      SmFloat ln1mR = 0.0;
-      SmFloat ln1mI = 0.0;
-      SmFloat ln1pR = 0.0;
-      SmFloat ln1pI = 0.0;
-      scalarPrincipalLnCartesian(1.0 - izR, -izI, ln1mR, ln1mI);
-      scalarPrincipalLnCartesian(1.0 + izR, izI, ln1pR, ln1pI);
-      const SmFloat dR = ln1mR - ln1pR;
-      const SmFloat dI = ln1mI - ln1pI;
-      outR = -dI * 0.5;
-      outI = dR * 0.5;
-      break;
-    }
-    default:
-      return false;
-  }
-  snapComplexNearZeroAxis(outR, outI);
-  return true;
-}
-#endif
 
 bool nearlyInt(SmFloat v, SmInt& out) {
   if (!std::isfinite(v)) {
@@ -5113,181 +5049,6 @@ bool tryApplyScalarPowSpecialPaths(
   return tryApplyRealScalarPowNegFractional(leftS, rightS.scalar, outV);
 }
 
-#if SMARTMATH_COMPLEX_NUMBERS
-bool tryRefinePowPrincipalToExactScalarResult(
-    const EvalValue::ScalarValue& leftS,
-    const EvalValue::ScalarValue& rightS,
-    SmFloat powR,
-    SmFloat powI,
-    EvalValue& outV) {
-  constexpr SmFloat kEps = kTolLost3;
-  SmFloat ar = 0.0;
-  SmFloat ai = 0.0;
-  SmFloat br = 0.0;
-  SmFloat bi = 0.0;
-  scalarLoadCartesian(leftS, ar, ai);
-  scalarLoadCartesian(rightS, br, bi);
-  if (std::fabs(ai) > kEps || std::fabs(bi) > kEps) {
-    return false;
-  }
-  const SmFloat p = br;
-  if (!std::isfinite(p) || !std::isfinite(powR) || !std::isfinite(powI)) {
-    return false;
-  }
-  SmInt valueInt = 0;
-  const bool hasSigned = tryGetExactSignedIntNoSmUIntWrapScalarStrict(leftS, valueInt);
-  SmUInt inpU = 0;
-  const bool hasUInt = tryGetExactNonNegativeSmUIntFromScalar(leftS, inpU);
-
-  if (p > 0.0 && p < 1.0) {
-    SmInt nRoot = 0;
-    if (!fractionalPowerResolveRootDegree(p, nRoot)) {
-      return false;
-    }
-    if (hasSigned && valueInt < 0) {
-      if (std::fabs(powR) > kEps) {
-        return false;
-      }
-      SmInt rootCand = 0;
-      if (!tryRoundFloatToSmInt(powI, rootCand)) {
-        return false;
-      }
-      SmInt verifyBase = valueInt;
-      if (nRoot == 2 && valueInt != kIntMin) {
-        verifyBase = -valueInt;
-      }
-      if (!tryPowVerifyRootExactValue(verifyBase, rootCand, nRoot)) {
-        if (nRoot != 2 || !tryPowVerifyRootExactValue(valueInt, rootCand, nRoot)) {
-          return false;
-        }
-      }
-      setPureImaginaryFromMagnitudeScalar(outV, makeScalarInt(rootCand).scalarValue);
-      return true;
-    }
-    if (hasSigned && valueInt >= 0) {
-      if (std::fabs(powI) > kEps) {
-        return false;
-      }
-      SmInt rootCand = 0;
-      if (!tryRoundFloatToSmInt(powR, rootCand)) {
-        return false;
-      }
-      if (!tryPowVerifyRootExactValue(valueInt, rootCand, nRoot)) {
-        return false;
-      }
-      outV = makeScalarInt(rootCand);
-      return true;
-    }
-    if (hasUInt) {
-      if (std::fabs(powI) > kEps) {
-        return false;
-      }
-      return tryRestoreExactUnsignedNthRoot(inpU, powR, nRoot, outV);
-    }
-    return false;
-  }
-  if (p >= 1.0) {
-    SmInt nExp = 0;
-    if (!tryGetSmallIntegerExponent(p, nExp)) {
-      return false;
-    }
-    if (std::fabs(powI) > kEps) {
-      return false;
-    }
-    if (hasSigned) {
-      SmInt powResult = 0;
-      if (!tryRoundFloatToSmInt(powR, powResult)) {
-        return false;
-      }
-      SmInt recon = 0;
-      if (!tryPowSmIntChecked(valueInt, nExp, recon) || recon != powResult) {
-        return false;
-      }
-      outV = makeScalarInt(powResult);
-      return true;
-    }
-    if (hasUInt) {
-      return tryRestoreExactUnsignedIntPow(inpU, powR, nExp, outV);
-    }
-  }
-  return false;
-}
-
-bool tryVerifyComplexCartesianSquareExact(
-    SmInt rootR, SmInt rootI, SmInt expR, SmInt expI) {
-  SmInt rr = 0;
-  SmInt ii = 0;
-  SmInt ri = 0;
-  SmInt sqR = 0;
-  SmInt sqI = 0;
-  if (!tryMulExactSmIntSquare(rootR, rr) || !tryMulExactSmIntSquare(rootI, ii)) {
-    return false;
-  }
-  if (!trySubSmIntChecked(rr, ii, sqR)) {
-    return false;
-  }
-  if (!tryMulSmIntChecked(rootR, rootI, ri)) {
-    return false;
-  }
-  if (!tryAddSmIntChecked(ri, ri, sqI)) {
-    return false;
-  }
-  return sqR == expR && sqI == expI;
-}
-
-bool tryRefineSqrtPrincipalToExactComplex(
-    const EvalValue::ScalarValue& inS,
-    SmFloat sqrtR,
-    SmFloat sqrtI,
-    EvalValue& outV) {
-  if (!std::isfinite(sqrtR) || !std::isfinite(sqrtI)) {
-    return false;
-  }
-  ExactCartesianComponent reC{};
-  ExactCartesianComponent imC{};
-  if (!tryExtractExactRealComponent(inS, reC) || !tryExtractExactImagComponent(inS, imC)) {
-    return false;
-  }
-  SmInt arI = 0;
-  SmInt aiI = 0;
-  if (!tryExactCartesianComponentToSmInt(reC, arI) || !tryExactCartesianComponentToSmInt(imC, aiI)) {
-    return false;
-  }
-  SmInt rootRi = 0;
-  SmInt rootIi = 0;
-  if (!tryRoundFloatToSmInt(sqrtR, rootRi) || !tryRoundFloatToSmInt(sqrtI, rootIi)) {
-    return false;
-  }
-  if (!tryVerifyComplexCartesianSquareExact(rootRi, rootIi, arI, aiI)) {
-    return false;
-  }
-  outV = setScalarComplexFromEvalRealImagParts(makeScalarInt(rootRi), makeScalarInt(rootIi));
-  return true;
-}
-
-EvalValue applySqrtComplexPrincipalUnary(const EvalValue::ScalarValue& inS) {
-  SmFloat cr = 0.0;
-  SmFloat ai = 0.0;
-  scalarLoadCartesian(inS, cr, ai);
-  if (!std::isfinite(cr) || !std::isfinite(ai)) {
-    return makeScalarComplexFromFloats(
-        std::numeric_limits<SmFloat>::quiet_NaN(), std::numeric_limits<SmFloat>::quiet_NaN());
-  }
-  const SmFloat mag = std::hypot(cr, ai);
-  if (mag == 0.0) {
-    return makeScalarComplexFromFloats(0.0, 0.0);
-  }
-  SmFloat sqrtR = 0.0;
-  SmFloat sqrtI = 0.0;
-  complexPrincipalSqrt(cr, ai, sqrtR, sqrtI);
-  EvalValue out{};
-  if (tryRefineSqrtPrincipalToExactComplex(inS, sqrtR, sqrtI, out)) {
-    return out;
-  }
-  return makeScalarComplexFromFloats(sqrtR, sqrtI);
-}
-#endif
-
 bool tryGetExactSignedIntFromScalar(const EvalValue::ScalarValue& s, SmInt& outI) {
   return tryGetExactSignedIntFromScalarPolicy(
       s, outI, ExactSignedIntPolicy::AllowSmUIntBitReinterpret);
@@ -5687,125 +5448,6 @@ bool tryExtractExactRealComponent(const EvalValue::ScalarValue& sv, ExactCartesi
   return false;
 }
 
-#if SMARTMATH_COMPLEX_NUMBERS
-bool complexNeedsPrincipalNegRealPow(SmFloat ar, SmFloat ai, SmFloat br, SmFloat bi) {
-  if (ai != 0.0 || bi != 0.0) {
-    return false;
-  }
-  if (ar >= 0.0) {
-    return false;
-  }
-  if (!std::isfinite(ar) || !std::isfinite(br)) {
-    return false;
-  }
-  if (std::fabs(br - std::trunc(br)) < kTolLost3) {
-    return false;
-  }
-  return true;
-}
-
-void complexCartesianBinary(SmFloat ar, SmFloat ai, SmFloat br, SmFloat bi, char op, SmFloat& outR,
-                                          SmFloat& outI) {
-  switch (op) {
-    case '+':
-      outR = ar + br;
-      outI = ai + bi;
-      break;
-    case '-':
-      outR = ar - br;
-      outI = ai - bi;
-      break;
-    case '*': {
-      complexMultiply(ar, ai, br, bi, outR, outI);
-      break;
-    }
-    case '/':
-      complexDivide(ar, ai, br, bi, outR, outI);
-      break;
-    default:
-      outR = std::numeric_limits<SmFloat>::quiet_NaN();
-      outI = std::numeric_limits<SmFloat>::quiet_NaN();
-      break;
-  }
-}
-
-bool tryExactCartesianComponentToSmInt(const ExactCartesianComponent& c, SmInt& outI) {
-  if (c.hasInt) {
-    outI = c.intV;
-    return true;
-  }
-  if (c.hasUInt && c.uintV <= static_cast<SmUInt>(kIntMax)) {
-    outI = static_cast<SmInt>(c.uintV);
-    return true;
-  }
-  if (!c.hasInt && !c.hasUInt) {
-    outI = 0;
-    return true;
-  }
-  return false;
-}
-
-bool tryExtractExactCartesianComponent(bool isImag, const EvalValue::ScalarValue& sv,
-                                                   ExactCartesianComponent& c) {
-  if (!isImag) {
-    return tryExtractExactRealComponent(sv, c);
-  }
-  if (sv.hasImagRenderRational()) {
-    return false;
-  }
-  if (sv.hasImagExactSmInt()) {
-    if (sv.imagExactInt == 0 && sv.imag != 0.0) {
-      return false;
-    }
-    exactCartesianComponentAssignFromSignedInt(c, sv.imagExactInt);
-    if (sv.imagExactInt < 0 && sv.hasImagExactSmUInt()) {
-      c.hasUInt = true;
-      c.uintV = sv.imagExactUInt;
-    }
-    return true;
-  }
-  if (sv.hasImagExactSmUInt()) {
-    if (sv.imagExactUInt == 0u && sv.imag != 0.0) {
-      return false;
-    }
-    exactCartesianComponentAssignFromSmUInt(c, sv.imagExactUInt);
-    return true;
-  }
-  if (imagExactMetadataMatchesFloat(sv)) {
-    if (sv.hasImagExactSmIntMetadata()) {
-      exactCartesianComponentAssignFromSignedInt(c, sv.imagExactInt);
-      if (sv.imagExactInt < 0 && sv.hasImagExactSmUIntMetadata()) {
-        c.hasUInt = true;
-        c.uintV = sv.imagExactUInt;
-      }
-      return true;
-    }
-    if (sv.hasImagExactSmUIntMetadata()) {
-      exactCartesianComponentAssignFromSmUInt(c, sv.imagExactUInt);
-      return true;
-    }
-  }
-  if (!scalarHasNonzeroImaginaryPart(sv)) {
-    exactCartesianComponentClear(c);
-    return true;
-  }
-  SmInt t = 0;
-  if (tryExtractExactSmIntFromFloatForPromote(sv.imag, t)) {
-    if (t == 0 && sv.imag != 0.0) {
-      return false;
-    }
-    exactCartesianComponentAssignFromSignedInt(c, t);
-    return true;
-  }
-  exactCartesianComponentClear(c);
-  return false;
-}
-
-bool tryExtractExactImagComponent(const EvalValue::ScalarValue& sv, ExactCartesianComponent& c) {
-  return tryExtractExactCartesianComponent(true, sv, c);
-}
-#endif
-
 void setScalarFromExactCartesianComponent(EvalValue& v, const ExactCartesianComponent& c) {
   v.kind = ValueKind::Scalar;
   if (c.hasInt) {
@@ -5844,73 +5486,6 @@ void setScalarFromExactCartesianComponent(EvalValue& v, const ExactCartesianComp
   v.scalarValue.setDecScientificSmIntBoundHigh(false);
   scalarClearImaginary(v.scalarValue);
 }
-
-#if SMARTMATH_COMPLEX_NUMBERS
-void scalarApplyExactImagFromCartesianComponent(EvalValue::ScalarValue& sv,
-                                                          const ExactCartesianComponent& c) {
-  sv.imag = 0.0;
-  sv.imagExactInt = 0;
-  sv.imagExactUInt = 0;
-  sv.setImagExactSmIntValid(false);
-  sv.setImagExactSmUIntValid(false);
-  if (!c.hasInt && !c.hasUInt) {
-    return;
-  }
-  if (c.hasInt) {
-    sv.setImagExactSmIntValid(true);
-    sv.imagExactInt = c.intV;
-    sv.imag = static_cast<SmFloat>(c.intV);
-    sv.setImagExactSmUIntValid(true);
-    sv.imagExactUInt = c.hasUInt ? c.uintV : static_cast<SmUInt>(c.intV);
-  } else {
-    sv.setImagExactSmUIntValid(true);
-    sv.imagExactUInt = c.uintV;
-    sv.imag = static_cast<SmFloat>(c.uintV);
-    if (c.uintV <= static_cast<SmUInt>(kIntMax)) {
-      sv.setImagExactSmIntValid(true);
-      sv.imagExactInt = static_cast<SmInt>(c.uintV);
-    }
-  }
-}
-
-void setScalarComplexFromExactCartesian(EvalValue& v, const ExactCartesianComponent& re,
-                                                    const ExactCartesianComponent& im) {
-  setScalarFromExactCartesianComponent(v, re);
-  v.scalarValue.imag = 0.0;
-  scalarApplyExactImagFromCartesianComponent(v.scalarValue, im);
-  if (!scalarHasNonzeroImaginaryPart(v.scalarValue)) {
-    scalarClearImaginary(v.scalarValue);
-  }
-}
-
-bool tryApplyExactCartesianBinaryOp(bool isAdd, const ExactCartesianComponent& a,
-                                                const ExactCartesianComponent& b,
-                                                ExactCartesianComponent& out) {
-  exactCartesianComponentClear(out);
-  SmInt ai = 0;
-  SmInt bi = 0;
-  SmInt oi = 0;
-  if (tryExactCartesianComponentToSmInt(a, ai) && tryExactCartesianComponentToSmInt(b, bi)) {
-    if (isAdd) {
-      if (!tryAddSmIntChecked(ai, bi, oi)) {
-        return false;
-      }
-    } else if (!trySubSmIntChecked(ai, bi, oi)) {
-      return false;
-    }
-    exactCartesianComponentAssignFromSignedInt(out, oi);
-    return true;
-  }
-  if (isAdd && a.hasUInt && b.hasUInt) {
-    SmUInt ou = 0;
-    if (tryAddSmUIntChecked(a.uintV, b.uintV, ou)) {
-      exactCartesianComponentAssignFromSmUInt(out, ou);
-      return true;
-    }
-  }
-  return false;
-}
-#endif
 
 bool tryQuotExactSmInt(SmInt num, SmInt den, SmInt& quo) {
   if (den == 0 || (den == -1 && num == kIntMin)) {
@@ -6213,246 +5788,6 @@ bool tryApplyExactIntFloatOpFromFloatSide(
       ScalarExactKind::Signed, intSigned, 0u, f, r, false, outV);
 }
 
-#if SMARTMATH_COMPLEX_NUMBERS
-bool tryApplyExactComplexCartesianBinary(const EvalValue::ScalarValue& leftS,
-                                                   const EvalValue::ScalarValue& rightS, char op,
-                                                   EvalValue& outV) {
-  if (leftS.hasRenderRational() || leftS.hasImagRenderRational() || rightS.hasRenderRational() ||
-      rightS.hasImagRenderRational()) {
-    return false;
-  }
-  ExactCartesianComponent lRe{};
-  ExactCartesianComponent lIm{};
-  ExactCartesianComponent rRe{};
-  ExactCartesianComponent rIm{};
-  ExactCartesianComponent oRe{};
-  ExactCartesianComponent oIm{};
-  if (!tryExtractExactCartesianComponent(false, leftS, lRe) ||
-      !tryExtractExactCartesianComponent(true, leftS, lIm) ||
-      !tryExtractExactCartesianComponent(false, rightS, rRe) ||
-      !tryExtractExactCartesianComponent(true, rightS, rIm)) {
-    return false;
-  }
-  if (op == '+') {
-    if (!tryApplyExactCartesianBinaryOp(true, lRe, rRe, oRe) ||
-        !tryApplyExactCartesianBinaryOp(true, lIm, rIm, oIm)) {
-      return false;
-    }
-    setScalarComplexFromExactCartesian(outV, oRe, oIm);
-    return true;
-  }
-  if (op == '-') {
-    if (!tryApplyExactCartesianBinaryOp(false, lRe, rRe, oRe) ||
-        !tryApplyExactCartesianBinaryOp(false, lIm, rIm, oIm)) {
-      return false;
-    }
-    setScalarComplexFromExactCartesian(outV, oRe, oIm);
-    return true;
-  }
-  if (op == '*') {
-    SmInt lar = 0;
-    SmInt lai = 0;
-    SmInt lbr = 0;
-    SmInt lbi = 0;
-    SmInt p1 = 0;
-    SmInt p2 = 0;
-    SmInt p3 = 0;
-    SmInt p4 = 0;
-    SmInt oreI = 0;
-    SmInt oimI = 0;
-    if (!tryExactCartesianComponentToSmInt(lRe, lar) || !tryExactCartesianComponentToSmInt(lIm, lai) ||
-        !tryExactCartesianComponentToSmInt(rRe, lbr) || !tryExactCartesianComponentToSmInt(rIm, lbi) ||
-        !tryMulSmIntChecked(lar, lbr, p1) || !tryMulSmIntChecked(lai, lbi, p2) || !tryMulSmIntChecked(lar, lbi, p3) ||
-        !tryMulSmIntChecked(lai, lbr, p4) || !trySubSmIntChecked(p1, p2, oreI) || !tryAddSmIntChecked(p3, p4, oimI)) {
-      return false;
-    }
-    exactCartesianComponentAssignFromSignedInt(oRe, oreI);
-    exactCartesianComponentAssignFromSignedInt(oIm, oimI);
-    setScalarComplexFromExactCartesian(outV, oRe, oIm);
-    return true;
-  }
-  if (op == '/') {
-    SmInt lar = 0;
-    SmInt lai = 0;
-    SmInt lbr = 0;
-    SmInt lbi = 0;
-    SmInt p1 = 0;
-    SmInt p2 = 0;
-    SmInt p3 = 0;
-    SmInt p4 = 0;
-    SmInt p5 = 0;
-    SmInt p6 = 0;
-    SmInt numRe = 0;
-    SmInt numIm = 0;
-    SmInt denom = 0;
-    SmInt qRe = 0;
-    SmInt qIm = 0;
-    if (!tryExactCartesianComponentToSmInt(lRe, lar) || !tryExactCartesianComponentToSmInt(lIm, lai) ||
-        !tryExactCartesianComponentToSmInt(rRe, lbr) || !tryExactCartesianComponentToSmInt(rIm, lbi) ||
-        !tryMulSmIntChecked(lar, lbr, p1) || !tryMulSmIntChecked(lai, lbi, p2) || !tryAddSmIntChecked(p1, p2, numRe) ||
-        !tryMulSmIntChecked(lbr, lbr, p3) || !tryMulSmIntChecked(lbi, lbi, p4) || !tryAddSmIntChecked(p3, p4, denom) ||
-        denom == 0 || !tryMulSmIntChecked(lai, lbr, p5) || !tryMulSmIntChecked(lar, lbi, p6) ||
-        !trySubSmIntChecked(p5, p6, numIm) || !tryQuotExactSmInt(numRe, denom, qRe) ||
-        !tryQuotExactSmInt(numIm, denom, qIm)) {
-      return false;
-    }
-    exactCartesianComponentAssignFromSignedInt(oRe, qRe);
-    exactCartesianComponentAssignFromSignedInt(oIm, qIm);
-    setScalarComplexFromExactCartesian(outV, oRe, oIm);
-    return true;
-  }
-  return false;
-}
-
-EvalValue setScalarComplexFromEvalRealImagParts(const EvalValue& rePart,
-                                                                        const EvalValue& imPart) {
-  ExactCartesianComponent reC{};
-  ExactCartesianComponent imC{};
-  if (tryExtractExactRealComponent(rePart.scalarValue, reC) &&
-      tryExtractExactRealComponent(imPart.scalarValue, imC)) {
-    EvalValue out{};
-    setScalarComplexFromExactCartesian(out, reC, imC);
-    return out;
-  }
-  return makeScalarComplexFromFloats(rePart.scalarValue.scalar, imPart.scalarValue.scalar);
-}
-
-void setPureImaginaryFromMagnitudeScalar(EvalValue& outV, const EvalValue::ScalarValue& magSv) {
-  // Copy first: callers may pass outV.scalarValue (e.g. tight-imag suffix on a literal).
-  const EvalValue::ScalarValue mag = magSv;
-  outV = makeScalarInt(0);
-  if (scalarHasExactIntegerPayload(mag)) {
-    if (mag.hasExactSmInt()) {
-      outV.scalarValue.setImagExactSmIntValid(true);
-      outV.scalarValue.imagExactInt = mag.exactInt;
-      if (mag.exactInt >= 0) {
-        outV.scalarValue.setImagExactSmUIntValid(true);
-        outV.scalarValue.imagExactUInt = static_cast<SmUInt>(mag.exactInt);
-      } else {
-        outV.scalarValue.setImagExactSmUIntValid(false);
-        outV.scalarValue.imagExactUInt = 0;
-      }
-      outV.scalarValue.imag = static_cast<SmFloat>(mag.exactInt);
-    } else if (mag.hasExactSmUInt()) {
-      outV.scalarValue.setImagExactSmUIntValid(true);
-      outV.scalarValue.imagExactUInt = mag.exactUInt;
-      outV.scalarValue.imag = static_cast<SmFloat>(mag.exactUInt);
-      if (mag.exactUInt <= static_cast<SmUInt>(kIntMax)) {
-        outV.scalarValue.setImagExactSmIntValid(true);
-        outV.scalarValue.imagExactInt = static_cast<SmInt>(mag.exactUInt);
-      } else {
-        outV.scalarValue.setImagExactSmIntValid(false);
-        outV.scalarValue.imagExactInt = 0;
-      }
-    } else {
-      outV.scalarValue.imag = mag.scalar;
-      outV.scalarValue.setImagExactSmIntValid(false);
-      outV.scalarValue.setImagExactSmUIntValid(false);
-    }
-  } else {
-    outV.scalarValue.imag = mag.scalar;
-    outV.scalarValue.setImagExactSmIntValid(false);
-    outV.scalarValue.setImagExactSmUIntValid(false);
-    outV.scalarValue.imagExactInt = 0;
-    outV.scalarValue.imagExactUInt = 0;
-  }
-  scalarRepairExactMetadata(outV.scalarValue);
-}
-
-bool tryNegateExactCartesianComponent(const ExactCartesianComponent& c, ExactCartesianComponent& outC) {
-  SmInt i = 0;
-  if (tryExactCartesianComponentToSmInt(c, i)) {
-    if (i == kIntMin) {
-      return false;
-    }
-    exactCartesianComponentAssignFromSignedInt(outC, -i);
-    return true;
-  }
-  if (c.hasUInt) {
-    return false;
-  }
-  exactCartesianComponentAssignFromSignedInt(outC, 0);
-  return true;
-}
-
-bool tryNegateExactComplexScalar(const EvalValue::ScalarValue& sv, EvalValue& out) {
-  if (!scalarHasNonzeroImaginaryPart(sv)) {
-    return false;
-  }
-  ExactCartesianComponent lRe{};
-  ExactCartesianComponent lIm{};
-  ExactCartesianComponent oRe{};
-  ExactCartesianComponent oIm{};
-  if (!tryExtractExactRealComponent(sv, lRe) || !tryExtractExactImagComponent(sv, lIm) ||
-      !tryNegateExactCartesianComponent(lRe, oRe) || !tryNegateExactCartesianComponent(lIm, oIm)) {
-    return false;
-  }
-  setScalarComplexFromExactCartesian(out, oRe, oIm);
-  return true;
-}
-
-bool tryFoldExactComplexCartesian(const std::vector<EvalValue>& args, char op, EvalValue& out) {
-  bool gotAny = false;
-  EvalValue acc{};
-  const auto processScalar = [&](const EvalValue::ScalarValue& s) -> bool {
-    const EvalValue item = scalarFromScalarValue(s);
-    if (!gotAny) {
-      acc = item;
-      gotAny = true;
-      return true;
-    }
-    EvalValue next{};
-    if (!tryApplyExactComplexCartesianBinary(acc.scalarValue, item.scalarValue, op, next)) {
-      return false;
-    }
-    acc = next;
-    return true;
-  };
-  for (const auto& a : args) {
-    if (a.kind == ValueKind::Scalar) {
-      if (!processScalar(a.scalarValue)) {
-        return false;
-      }
-    } else {
-      for (const auto& item : a.arr) {
-        if (!processScalar(item)) {
-          return false;
-        }
-      }
-    }
-  }
-  if (!gotAny) {
-    return false;
-  }
-  out = acc;
-  return true;
-}
-
-bool tryAvgExactComplexFromSum(const EvalValue& sumV, std::size_t itemCount, EvalValue& out) {
-  if (itemCount == 0) {
-    return false;
-  }
-  const SmInt n = static_cast<SmInt>(itemCount);
-  ExactCartesianComponent lRe{};
-  ExactCartesianComponent lIm{};
-  ExactCartesianComponent oRe{};
-  ExactCartesianComponent oIm{};
-  SmInt reI = 0;
-  SmInt imI = 0;
-  SmInt qRe = 0;
-  SmInt qIm = 0;
-  if (!tryExtractExactRealComponent(sumV.scalarValue, lRe) || !tryExtractExactImagComponent(sumV.scalarValue, lIm) ||
-      !tryExactCartesianComponentToSmInt(lRe, reI) || !tryExactCartesianComponentToSmInt(lIm, imI) ||
-      !tryQuotExactSmInt(reI, n, qRe) || !tryQuotExactSmInt(imI, n, qIm)) {
-    return false;
-  }
-  exactCartesianComponentAssignFromSignedInt(oRe, qRe);
-  exactCartesianComponentAssignFromSignedInt(oIm, qIm);
-  setScalarComplexFromExactCartesian(out, oRe, oIm);
-  return true;
-}
-#endif
-
 EvalValue makeScalarMaybeExact(SmFloat v) {
   EvalValue out = makeScalar(v);
   SmInt asInt = 0;
@@ -6741,39 +6076,6 @@ EvalValue calcRoundingFn(BuiltinFunctionId id, const EvalValue::ScalarValue& s)
   return makeScalarInt(rounded);
 }
 
-#if SMARTMATH_COMPLEX_NUMBERS
-void scalarSplitCartesianParts(const EvalValue::ScalarValue& sv, SmFloat ar, SmFloat ai,
-                               EvalValue::ScalarValue& re, EvalValue::ScalarValue& im) {
-  re = sv;
-  re.scalar = ar;
-  scalarClearImaginary(re);
-  im = EvalValue::ScalarValue{};
-  im.scalar = ai;
-  scalarClearImaginary(im);
-  if (sv.hasImagExactSmInt()) {
-    im.setExactSmIntValid(true);
-    im.exactInt = sv.imagExactInt;
-    if (sv.hasImagExactSmUInt()) {
-      im.setExactSmUIntValid(true);
-      im.exactUInt = sv.imagExactUInt;
-    }
-  }
-}
-
-EvalValue calcRoundingFnCartesian(
-    BuiltinFunctionId rid,
-    const EvalValue::ScalarValue& sv,
-    SmFloat ar,
-    SmFloat ai) {
-  EvalValue::ScalarValue svRe;
-  EvalValue::ScalarValue svIm;
-  scalarSplitCartesianParts(sv, ar, ai, svRe, svIm);
-  const EvalValue outRe = calcRoundingFn(rid, svRe);
-  const EvalValue outIm = calcRoundingFn(rid, svIm);
-  return setScalarComplexFromEvalRealImagParts(outRe, outIm);
-}
-#endif
-
 std::string formatRationalParts(SmInt num, SmUInt den) {
   if (num == 0) {
     return "0";
@@ -6810,68 +6112,6 @@ bool tryFormatIntPowerScalar(const EvalValue::ScalarValue& sv, std::string& outT
     return false;
   }
   outText = formatIntPowerParts(sv.imagExactInt, sv.imagExactUInt);
-  return true;
-}
-#endif
-
-#if SMARTMATH_COMPLEX_NUMBERS
-bool tryFormatComplexRationalScalar(const EvalValue::ScalarValue& sv, std::string& outText) {
-  if (std::isnan(sv.scalar) || std::isnan(sv.imag)) {
-    return false;
-  }
-  if (!sv.hasRenderRational() && !sv.hasImagRenderRational() && !sv.hasImagExactSmInt()) {
-    return false;
-  }
-  std::string rePart;
-  if (sv.hasRenderRational()) {
-    rePart = formatRationalParts(sv.exactInt, sv.exactUInt);
-  } else if (sv.hasExactSmInt()) {
-    if (sv.exactInt != 0) {
-      rePart = smartmath::intToString(sv.exactInt);
-    }
-  } else if (sv.scalar != 0.0) {
-    return false;
-  }
-  std::string imTail;
-  if (sv.hasImagRenderRational()) {
-    const std::string rp = formatRationalParts(sv.imagExactInt, sv.imagExactUInt);
-    if (sv.imagExactUInt > 1u) {
-      imTail = rp + "*i";
-    } else if (sv.imagExactInt == 1) {
-      imTail = STR_I;
-    } else if (sv.imagExactInt == -1) {
-      imTail = std::string("-") + STR_I;
-    } else {
-      imTail = rp + STR_I;
-    }
-  } else if (sv.hasImagExactSmInt()) {
-    const SmInt ni = sv.imagExactInt;
-    if (ni == 1) {
-      imTail = STR_I;
-    } else if (ni == -1) {
-      imTail = std::string("-") + STR_I;
-    } else if (ni != 0) {
-      imTail = smartmath::intToString(ni) + STR_I;
-    }
-  } else if (scalarHasNonzeroImaginaryPart(sv)) {
-    return false;
-  }
-  if (imTail.empty()) {
-    if (rePart.empty()) {
-      rePart = "0";
-    }
-    outText = rePart;
-    return true;
-  }
-  if (rePart.empty() || rePart == "0") {
-    outText = imTail;
-    return true;
-  }
-  if (!imTail.empty() && imTail[0] == '-') {
-    outText = rePart + imTail;
-  } else {
-    outText = rePart + "+" + imTail;
-  }
   return true;
 }
 #endif
@@ -6968,131 +6208,6 @@ std::string valueToString(const EvalValue& v, RenderBase forcedBase, bool suppor
 std::string valueToString(const EvalValue& v, bool supportComplexNumbers) {
   return valueToString(v, v.getRenderBase(), supportComplexNumbers);
 }
-
-#if SMARTMATH_COMPLEX_NUMBERS
-std::string formatComplexScalarValue(const EvalValue::ScalarValue& sv, bool supportComplexNumbers) {
-  std::string ratCx;
-  if (tryFormatComplexRationalScalar(sv, ratCx)) {
-    return ratCx;
-  }
-  SmFloat ar = 0.0;
-  SmFloat ai = 0.0;
-  scalarLoadCartesian(sv, ar, ai);
-  if (std::isnan(ar) || std::isnan(ai)) {
-    return STR_NAN;
-  }
-  EvalValue tmp = makeScalar(ar);
-  tmp.scalarValue.scalarKind = sv.scalarKind;
-  tmp.scalarValue.setExactSmIntValid(sv.hasExactSmInt());
-  tmp.scalarValue.exactInt = sv.exactInt;
-  tmp.scalarValue.setExactSmUIntValid(sv.hasExactSmUInt());
-  tmp.scalarValue.exactUInt = sv.exactUInt;
-  tmp.scalarValue.setDecScientificSmIntBoundHigh(sv.hasDecScientificSmIntBoundHigh());
-  const std::string rePart = formatScalar(tmp, RenderBase::Dec, supportComplexNumbers);
-  const SmFloat coeffAbs = std::fabs(ai);
-  bool negUnit = false;
-  std::string tail;
-  if (std::isnan(ai)) {
-    tail = std::string("nan*") + STR_I;
-  } else if (std::isinf(ai)) {
-    tail = (ai < 0.0) ? (std::string("-") + STR_INF + "*" + STR_I)
-                        : (std::string(STR_INF) + "*" + STR_I);
-  } else if (sv.hasImagExactSmInt()) {
-    const SmInt ii = sv.imagExactInt;
-    const SmUInt ac = (ii == kIntMin) ? kIntMinMag : static_cast<SmUInt>(ii >= 0 ? ii : -ii);
-    if (ac == 1) {
-      tail = STR_I;
-      negUnit = ii < 0;
-    } else if (ii < 0) {
-      tail = std::string("-") + smartmath::intToString(ac) + STR_I;
-    } else {
-      tail = smartmath::intToString(ac) + STR_I;
-    }
-  } else if (coeffAbs == 1.0) {
-    tail = STR_I;
-    negUnit = ai < 0.0;
-  } else if (ai < 0.0) {
-    tail = std::string("-") + formatFloatFast(coeffAbs) + STR_I;
-  } else {
-    tail = formatFloatFast(coeffAbs) + STR_I;
-  }
-  const bool reZero = (sv.hasExactSmInt() && sv.exactInt == 0) || (!sv.hasExactSmInt() && ar == 0.0);
-  return assembleComplexDecimalText(rePart, tail, negUnit, reZero);
-}
-
-std::string assembleComplexDecimalText(
-    const std::string& rePart,
-    const std::string& imagTail,
-    bool negUnitImag,
-    bool reZero) {
-  if (reZero) {
-    return negUnitImag ? (std::string("-") + imagTail) : imagTail;
-  }
-  if (negUnitImag) {
-    return rePart + "-" + imagTail;
-  }
-  if (!imagTail.empty() && imagTail.front() == '-') {
-    return rePart + imagTail;
-  }
-  return rePart + "+" + imagTail;
-}
-
-std::string formatComplexScalarWithRenderBase(
-    const EvalValue::ScalarValue& sv, RenderBase base, bool asUnsigned, bool supportComplexNumbers) {
-  if (!scalarHasNonzeroImaginaryPart(sv) || base == RenderBase::Dec) {
-    return formatComplexScalarValue(sv, supportComplexNumbers);
-  }
-  SmInt im = 0;
-  if (!tryGetExactImagSmIntStrict(sv, im)) {
-    return formatComplexScalarValue(sv, supportComplexNumbers);
-  }
-  if (im == kIntMin) {
-    return formatComplexScalarValue(sv, supportComplexNumbers);
-  }
-
-  EvalValue reTmp = makeScalar(0);
-  SmFloat ar = 0.0;
-  SmFloat ai = 0.0;
-  scalarLoadCartesian(sv, ar, ai);
-  (void)ai;
-  reTmp.scalarValue.scalar = ar;
-  reTmp.scalarValue.scalarKind = sv.scalarKind;
-  reTmp.scalarValue.setExactSmIntValid(sv.hasExactSmInt());
-  reTmp.scalarValue.exactInt = sv.exactInt;
-  // A negative real part renders as signed magnitude, not via a two's-complement SmUInt mirror.
-  reTmp.scalarValue.setExactSmUIntValid(sv.hasExactSmUInt() && !(sv.hasExactSmInt() && sv.exactInt < 0));
-  reTmp.scalarValue.exactUInt = sv.exactUInt;
-  reTmp.scalarValue.setDecScientificSmIntBoundHigh(sv.hasDecScientificSmIntBoundHigh());
-  scalarClearImaginary(reTmp.scalarValue);
-  reTmp.setRenderUnsigned(asUnsigned);
-  std::string rePart = formatScalar(reTmp, base, supportComplexNumbers);
-
-  bool negIm = false;
-  SmInt absIm = 0;
-  if (im >= 0) {
-    absIm = im;
-  } else {
-    negIm = true;
-    absIm = static_cast<SmInt>(-static_cast<SmInt>(im));
-  }
-  std::string tail;
-  if (absIm == 1) {
-    tail = STR_I;
-  } else {
-    EvalValue imTmp = makeScalarInt(absIm);
-    // Imaginary coefficient stays signed magnitude; unsigned applies to the real part only.
-    imTmp.setRenderUnsigned(false);
-    tail = formatScalar(imTmp, base, supportComplexNumbers) + STR_I;
-  }
-
-  const bool reZero =
-      (sv.hasExactSmInt() && sv.exactInt == 0) || (!sv.hasExactSmInt() && ar == 0.0);
-  if (reZero) {
-    return negIm ? (std::string("-") + tail) : tail;
-  }
-  return negIm ? (rePart + std::string("-") + tail) : (rePart + std::string("+") + tail);
-}
-#endif
 
 std::string stripErrorLocationSuffix(const std::string& errFull) {
   const std::size_t posAt = errFull.find(" at ");
@@ -8184,15 +7299,6 @@ bool MathParser::tryConsumeCommaArgSeparator(EvalContext& ctx, bool& hasComma) c
   return true;
 }
 
-bool MathParser::tryConsumeLogicalBinaryOperator(EvalContext& ctx, OperatorNameId keywordId, char symbol) const {
-  skipSpaces(ctx.p);
-  if (ctx.p[0] == symbol && ctx.p[1] == symbol) {
-    ctx.p += 2;
-    return true;
-  }
-  return consumeKeyword(ctx.p, opName(keywordId).c_str());
-}
-
 bool MathParser::parseParenthesizedExprList(
     EvalContext& ctx,
     std::vector<std::unique_ptr<Expr>>& outValues) {
@@ -8215,198 +7321,6 @@ bool MathParser::parseParenthesizedExprList(
     }
   }
 }
-
-std::unique_ptr<MathParser::Expr> MathParser::parseLeftAssocBinary(
-    EvalContext& ctx,
-    std::unique_ptr<Expr> (MathParser::*parseOperand)(EvalContext&),
-    bool (MathParser::*tryConsumeOp)(EvalContext&, Expr::BinaryOp&),
-    bool setPercentFlag) {
-  auto left = (this->*parseOperand)(ctx);
-  if (ctx.parseError || !left) {
-    return nullptr;
-  }
-  int chainOps = 0;
-  const int maxDepth = maxEvalDepthEffective();
-  while (true) {
-    Expr::BinaryOp op = Expr::BinaryOp::None;
-    if (!(this->*tryConsumeOp)(ctx, op)) {
-      break;
-    }
-    if (chainOps >= maxDepth) {
-      ctx.failMaxEvaluationDepthAtParsePosition();
-      return nullptr;
-    }
-    auto right = (this->*parseOperand)(ctx);
-    if (ctx.parseError || !right) {
-      return nullptr;
-    }
-    left = makeBinaryExpr(std::move(left), std::move(right), op, setPercentFlag);
-    ++chainOps;
-  }
-  return left;
-}
-
-bool MathParser::tryConsumeBitAndOp(EvalContext& ctx, Expr::BinaryOp& outOp) {
-  skipSpaces(ctx.p);
-  if (*ctx.p != '&' || ctx.p[1] == '&') {
-    return false;
-  }
-  ++ctx.p;
-  outOp = Expr::BinaryOp::BitAnd;
-  return true;
-}
-
-bool MathParser::tryConsumeBitXorOp(EvalContext& ctx, Expr::BinaryOp& outOp) {
-  skipSpaces(ctx.p);
-  if (*ctx.p != '^') {
-    return false;
-  }
-  ++ctx.p;
-  outOp = Expr::BinaryOp::BitXor;
-  return true;
-}
-
-bool MathParser::tryConsumeBitOrOp(EvalContext& ctx, Expr::BinaryOp& outOp) {
-  skipSpaces(ctx.p);
-  if (*ctx.p != '|' || ctx.p[1] == '|') {
-    return false;
-  }
-  ++ctx.p;
-  outOp = Expr::BinaryOp::BitOr;
-  return true;
-}
-
-bool MathParser::tryConsumeShiftOp(EvalContext& ctx, Expr::BinaryOp& outOp) {
-  skipSpaces(ctx.p);
-  if (ctx.p[0] == '<' && ctx.p[1] == '<') {
-    ctx.p += 2;
-    outOp = Expr::BinaryOp::ShiftLeft;
-    return true;
-  }
-  if (ctx.p[0] == '>' && ctx.p[1] == '>') {
-    ctx.p += 2;
-    outOp = Expr::BinaryOp::ShiftRight;
-    return true;
-  }
-  return false;
-}
-
-bool MathParser::tryConsumeAddSubOp(EvalContext& ctx, Expr::BinaryOp& outOp) {
-  skipSpaces(ctx.p);
-  if (*ctx.p == '+') {
-    ++ctx.p;
-    outOp = Expr::BinaryOp::Add;
-    return true;
-  }
-  if (*ctx.p == '-') {
-    ++ctx.p;
-    outOp = Expr::BinaryOp::Sub;
-    return true;
-  }
-  return false;
-}
-
-bool MathParser::tryConsumeMulDivModOp(EvalContext& ctx, Expr::BinaryOp& outOp) {
-  skipSpaces(ctx.p);
-  if (*ctx.p == '*' && ctx.p[1] != '*') {
-    ++ctx.p;
-    outOp = Expr::BinaryOp::Mul;
-    return true;
-  }
-  if (*ctx.p == '/') {
-    ++ctx.p;
-    outOp = Expr::BinaryOp::Div;
-    return true;
-  }
-  if (*ctx.p == '%') {
-    ++ctx.p;
-    outOp = Expr::BinaryOp::Modulo;
-    return true;
-  }
-  if (*ctx.p == '(') {
-    outOp = Expr::BinaryOp::Mul;
-    return true;
-  }
-  return false;
-}
-
-bool MathParser::tryConsumeCompareOp(EvalContext& ctx, Expr::BinaryOp& outOp) {
-  skipSpaces(ctx.p);
-  if (std::strncmp(ctx.p, STR_LT_EQ, 2) == 0) {
-    ctx.p += 2;
-    outOp = Expr::BinaryOp::CmpLe;
-    return true;
-  }
-  if (std::strncmp(ctx.p, STR_GT_EQ, 2) == 0) {
-    ctx.p += 2;
-    outOp = Expr::BinaryOp::CmpGe;
-    return true;
-  }
-  if (std::strncmp(ctx.p, STR_EQ_EQ, 2) == 0) {
-    ctx.p += 2;
-    outOp = Expr::BinaryOp::CmpEq;
-    return true;
-  }
-  if (std::strncmp(ctx.p, STR_NOT_EQ, 2) == 0 || std::strncmp(ctx.p, STR_LT_GT, 2) == 0) {
-    ctx.p += 2;
-    outOp = Expr::BinaryOp::CmpNe;
-    return true;
-  }
-  if (*ctx.p == '=') {
-    ++ctx.p;
-    outOp = Expr::BinaryOp::CmpEq;
-    return true;
-  }
-  if (*ctx.p == '<') {
-    ++ctx.p;
-    outOp = Expr::BinaryOp::CmpLt;
-    return true;
-  }
-  if (*ctx.p == '>') {
-    ++ctx.p;
-    outOp = Expr::BinaryOp::CmpGt;
-    return true;
-  }
-  return false;
-}
-
-bool MathParser::tryConsumeLogicalAndOp(EvalContext& ctx, Expr::BinaryOp& outOp) {
-  if (!tryConsumeLogicalBinaryOperator(ctx, OperatorNameId::And, '&')) {
-    return false;
-  }
-  outOp = Expr::BinaryOp::LogicalAnd;
-  return true;
-}
-
-bool MathParser::tryConsumeLogicalOrOp(EvalContext& ctx, Expr::BinaryOp& outOp) {
-  if (!tryConsumeLogicalBinaryOperator(ctx, OperatorNameId::Or, '|')) {
-    return false;
-  }
-  outOp = Expr::BinaryOp::LogicalOr;
-  return true;
-}
-
-
-#if SMARTMATH_COMPLEX_NUMBERS
-void MathParser::applyComplexCaretPrincipalEval(
-    const EvalValue::ScalarValue& lv,
-    const EvalValue::ScalarValue& rv,
-    EvalValue& outS) const {
-  SmFloat ar = 0.0;
-  SmFloat ai = 0.0;
-  SmFloat br = 0.0;
-  SmFloat bi = 0.0;
-  scalarLoadCartesian(lv, ar, ai);
-  scalarLoadCartesian(rv, br, bi);
-  SmFloat powR = 0.0;
-  SmFloat powI = 0.0;
-  complexPowPrincipal(ar, ai, br, bi, powR, powI);
-  if (tryRefinePowPrincipalToExactScalarResult(lv, rv, powR, powI, outS)) {
-    return;
-  }
-  outS = makeScalarComplexFromFloats(powR, powI);
-}
-#endif
 
 MathParser::EvalValue MathParser::applyUnarySqrtEval(const EvalValue::ScalarValue& s) const {
 #if SMARTMATH_COMPLEX_NUMBERS
@@ -8554,49 +7468,6 @@ void MathParser::addConst(const std::string& constName, SmFloat dblValue) {
   setVariable(toLower(constName), v);
 }
 
-#if SMARTMATH_COMPLEX_NUMBERS
-bool MathParser::tryApplyComplexBinaryScalars(
-    const EvalValue::ScalarValue& lv, const EvalValue::ScalarValue& rv, char op, EvalValue& outS) const {
-  if (!getSupportComplexNumbers()) {
-    return false;
-  }
-  if (op != '+' && op != '-' && op != '*' && op != '/' && op != '^') {
-    return false;
-  }
-  SmFloat ar = 0.0;
-  SmFloat ai = 0.0;
-  SmFloat br = 0.0;
-  SmFloat bi = 0.0;
-  scalarLoadCartesian(lv, ar, ai);
-  scalarLoadCartesian(rv, br, bi);
-  const bool lIm = scalarHasNonzeroImaginaryPart(lv);
-  const bool rIm = scalarHasNonzeroImaginaryPart(rv);
-  if (op == '^') {
-    EvalValue powSpecial;
-    if (tryApplyScalarPowSpecialPaths(lv, rv, powSpecial)) {
-      outS = std::move(powSpecial);
-      return true;
-    }
-    if (lIm || rIm || complexNeedsPrincipalNegRealPow(ar, ai, br, bi)) {
-      applyComplexCaretPrincipalEval(lv, rv, outS);
-      return true;
-    }
-  }
-  if (!lIm && !rIm) {
-    return false;
-  }
-  if ((op == '+' || op == '-' || op == '*' || op == '/') &&
-      tryApplyExactComplexCartesianBinary(lv, rv, op, outS)) {
-    return true;
-  }
-  SmFloat floatR = 0.0;
-  SmFloat floatI = 0.0;
-  complexCartesianBinary(ar, ai, br, bi, op, floatR, floatI);
-  outS = makeScalarComplexFromFloats(floatR, floatI);
-  return true;
-}
-#endif
-
 #if SMARTMATH_TIME_VALUES
 bool MathParser::scalarValueIsTime(const EvalValue::ScalarValue& s) const {
   if (!getSupportTimeValues()) {
@@ -8662,147 +7533,6 @@ bool MathParser::rejectBuiltinArgsWithComplexImaginary(
   return false;
 }
 #endif
-
-namespace {
-// Three-way compare of two sign-magnitude integers (zero is never negative).
-int cmpSignMagnitude(bool aNeg, SmUInt aMag, bool bNeg, SmUInt bMag) {
-  if (aMag == 0u) {
-    aNeg = false;
-  }
-  if (bMag == 0u) {
-    bNeg = false;
-  }
-  if (aNeg != bNeg) {
-    return aNeg ? -1 : 1;
-  }
-  const int c = (aMag < bMag) ? -1 : ((aMag > bMag) ? 1 : 0);
-  return aNeg ? -c : c;
-}
-
-// Exact three-way compare of an integer (sign-magnitude) with a float that is not NaN.
-int cmpSignMagnitudeWithFloat(bool neg, SmUInt mag, SmFloat f) {
-  if (mag == 0u) {
-    neg = false;
-  }
-  const SmFloat fa = std::fabs(f);
-  const bool fNeg = (f < 0) && (fa != 0);
-  if (neg != fNeg) {
-    return neg ? -1 : 1;
-  }
-  int c = 0;
-  if (fa >= smartmath::kFloatSmUIntBound) {
-    c = -1;  // |f| exceeds every SmUInt magnitude (this includes infinity)
-  } else {
-    const SmFloat fl = std::floor(fa);
-    const SmUInt u = static_cast<SmUInt>(fl);
-    if (mag < u) {
-      c = -1;
-    } else if (mag > u) {
-      c = 1;
-    } else if (fa > fl) {
-      c = -1;
-    }
-  }
-  return neg ? -c : c;
-}
-
-// Real three-way compare, neither operand NaN. SmFloat is exact only below 2^mantissa; at or above it the exact
-// SmInt/SmUInt metadata decides, so 9007199254740993 > 9007199254740992 and uintmax - 1 < uintmax.
-int cmpRealScalars(const smartmath_internal::EvalValue::ScalarValue& sa, const smartmath_internal::EvalValue::ScalarValue& sb) {
-  if (std::fabs(sa.scalar) >= smartmath::kMaxExactIntFromFloat || std::fabs(sb.scalar) >= smartmath::kMaxExactIntFromFloat) {
-    bool aNeg = false;
-    bool bNeg = false;
-    SmUInt aMag = 0;
-    SmUInt bMag = 0;
-    const bool aExact = tryGetExactSignMagnitudeFromScalar(sa, aNeg, aMag);
-    const bool bExact = tryGetExactSignMagnitudeFromScalar(sb, bNeg, bMag);
-    if (aExact && bExact) {
-      return cmpSignMagnitude(aNeg, aMag, bNeg, bMag);
-    }
-    if (aExact) {
-      return cmpSignMagnitudeWithFloat(aNeg, aMag, sb.scalar);
-    }
-    if (bExact) {
-      return -cmpSignMagnitudeWithFloat(bNeg, bMag, sa.scalar);
-    }
-  }
-  return (sa.scalar < sb.scalar) ? -1 : ((sa.scalar > sb.scalar) ? 1 : 0);
-}
-
-bool scalarHasNanForCompare(const smartmath_internal::EvalValue::ScalarValue& s, bool supportComplex) {
-#if SMARTMATH_COMPLEX_NUMBERS
-  if (supportComplex) {
-    SmFloat re = 0.0;
-    SmFloat im = 0.0;
-    scalarLoadCartesian(s, re, im);
-    return std::isnan(re) || std::isnan(im);
-  }
-#else
-  (void)supportComplex;
-#endif
-  return std::isnan(s.scalar);
-}
-
-// One Cartesian part as a real scalar for cmpRealScalars (keeps exact metadata; does not invent it).
-smartmath_internal::EvalValue::ScalarValue scalarProxyCartesianPartForCompare(
-    const smartmath_internal::EvalValue::ScalarValue& src,
-    bool imagPart) {
-  const bool hasInt = imagPart ? src.hasImagExactSmInt() : src.hasExactSmInt();
-  const bool hasUInt = imagPart ? src.hasImagExactSmUInt() : src.hasExactSmUInt();
-  smartmath_internal::EvalValue::ScalarValue out =
-      makeScalar(imagPart ? src.imag : src.scalar).scalarValue;
-  if (hasInt) {
-    out.setExactSmIntValid(true);
-    out.exactInt = imagPart ? src.imagExactInt : src.exactInt;
-    out.scalarKind = ScalarKind::SmInt;
-  }
-  if (hasUInt) {
-    out.setExactSmUIntValid(true);
-    out.exactUInt = imagPart ? src.imagExactUInt : src.exactUInt;
-    if (!hasInt) {
-      out.scalarKind = ScalarKind::SmUInt;
-    }
-  }
-  return out;
-}
-
-smartmath_internal::EvalValue::ScalarValue scalarProxyRealPartForCompare(
-    const smartmath_internal::EvalValue::ScalarValue& src) {
-  return scalarProxyCartesianPartForCompare(src, false);
-}
-
-#if SMARTMATH_COMPLEX_NUMBERS
-smartmath_internal::EvalValue::ScalarValue scalarProxyImagPartForCompare(
-    const smartmath_internal::EvalValue::ScalarValue& src) {
-  return scalarProxyCartesianPartForCompare(src, true);
-}
-
-void cmpComplexScalarsViaRealParts(
-    const smartmath_internal::EvalValue::ScalarValue& sa,
-    const smartmath_internal::EvalValue::ScalarValue& sb,
-    int& cmpOut) {
-  SmFloat ar = 0.0;
-  SmFloat ai = 0.0;
-  SmFloat br = 0.0;
-  SmFloat bi = 0.0;
-  scalarLoadCartesian(sa, ar, ai);
-  scalarLoadCartesian(sb, br, bi);
-  if (std::isnan(ar) || std::isnan(ai) || std::isnan(br) || std::isnan(bi)) {
-    cmpOut = 1;
-    return;
-  }
-  const smartmath_internal::EvalValue::ScalarValue aRe = scalarProxyRealPartForCompare(sa);
-  const smartmath_internal::EvalValue::ScalarValue bRe = scalarProxyRealPartForCompare(sb);
-  cmpOut = cmpRealScalars(aRe, bRe);
-  if (cmpOut != 0) {
-    return;
-  }
-  const smartmath_internal::EvalValue::ScalarValue aIm = scalarProxyImagPartForCompare(sa);
-  const smartmath_internal::EvalValue::ScalarValue bIm = scalarProxyImagPartForCompare(sb);
-  cmpOut = cmpRealScalars(aIm, bIm);
-}
-#endif
-}  // namespace
 
 bool MathParser::cmpScalarValuesForCompare(
     EvalContext* ctx,
@@ -9653,45 +8383,6 @@ std::vector<std::string> enclosingParamNamesThen(
   names.insert(names.end(), own.begin(), own.end());
   return names;
 }
-
-namespace {
-
-bool assignCheckedBodySource(
-    smartmath_internal::EvalContext& bodyCtx,
-    const smartmath_internal::LambdaBodyRef& body) {
-  const char* data = nullptr;
-  std::size_t size = 0;
-  if (!body.resolve(data, size) || (size != 0 && data == nullptr)) {
-    bodyCtx.fail(STR_FAILED_TO_PARSE_USER_FUNCTION_BODY);
-    return false;
-  }
-  if (size == 0) {
-    bodyCtx.sourceExpr.clear();
-  } else {
-    bodyCtx.sourceExpr.assign(data, size);
-  }
-  bodyCtx.sourceKeep.reset();
-  bodyCtx.sourceKeepBase = nullptr;
-  bodyCtx.sourceKeepSize = 0;
-  return true;
-}
-
-void publishCheckedLambdaProgram(smartmath_internal::EvalValue* slot, std::unique_ptr<smartmath_internal::Expr> parsed) {
-  if (slot == nullptr || !parsed) {
-    return;
-  }
-  auto prog = std::make_shared<smartmath_internal::BoundProgram>();
-  smartmath_internal::AstStatement st;
-  st.kind = smartmath_internal::AstStatement::Kind::Expr;
-  st.expr = std::move(parsed);
-  if (!st.expr) {
-    return;
-  }
-  prog->statements.push_back(std::move(st));
-  slot->lambdaProgram = std::move(prog);
-}
-
-}  // namespace
 
 bool MathParser::drainDeferredLambdaSyntaxChecks(
     EvalContext& ctx,
@@ -10647,39 +9338,6 @@ std::unique_ptr<MathParser::Expr> MathParser::parsePrimaryNumericLiteral(EvalCon
   return finishNumericLiteral(emitNumericLiteral(makeScalar(d)));
 }
 
-namespace {
-
-bool isInstanceTypeName(const std::string& typeName) {
-  return typeName == STR_INT || typeName == STR_FLOAT || typeName == STR_TIME || typeName == STR_COMPLEX ||
-         typeName == STR_ARRAY || typeName == STR_LIST;
-}
-
-bool valueIsInstanceOfType(const smartmath_internal::EvalValue& v, const std::string& typeName, bool supportComplex,
-                           bool supportTime) {
-  if (v.kind == smartmath_internal::ValueKind::Array) {
-    return typeName == STR_ARRAY || typeName == STR_LIST;
-  }
-  if (v.kind != smartmath_internal::ValueKind::Scalar) {
-    return false;
-  }
-#if SMARTMATH_COMPLEX_NUMBERS
-  if (supportComplex && scalarHasNonzeroImaginaryPart(v.scalarValue)) {
-    return typeName == STR_COMPLEX;
-  }
-#else
-  (void)supportComplex;
-#endif
-  if (supportTime && v.scalarValue.scalarKind == smartmath_internal::ScalarKind::Time) {
-    return typeName == STR_TIME;
-  }
-  if (scalarHasExactIntegerPayload(v.scalarValue)) {
-    return typeName == STR_INT;
-  }
-  return typeName == STR_FLOAT;
-}
-
-}  // namespace
-
 std::unique_ptr<MathParser::Expr> MathParser::parseIsInstanceCall(EvalContext& ctx) {
   const std::string fnName = getFunctionName(BuiltinFunctionId::IsInstance);
   skipSpaces(ctx.p);
@@ -10860,87 +9518,6 @@ std::unique_ptr<MathParser::Expr> MathParser::parsePrimaryIdentifierOrCall(EvalC
   return call;
 }
 
-std::unique_ptr<MathParser::Expr> MathParser::parseUnary(EvalContext& ctx) {
-  // Iterative prefix consume (+ - ~ !) with soft-cap; avoids native stack overflow.
-  std::vector<char> ops;
-  ops.reserve(8);
-  const int maxDepth = maxEvalDepthEffective();
-  for (;;) {
-    skipSpaces(ctx.p);
-    if (*ctx.p == '+') {
-      if (static_cast<int>(ops.size()) >= maxDepth) {
-        ctx.failMaxEvaluationDepthAtParsePosition();
-        return nullptr;
-      }
-      ++ctx.p;
-      ops.push_back('+');
-      continue;
-    }
-    if (*ctx.p == '-') {
-      if (static_cast<int>(ops.size()) >= maxDepth) {
-        ctx.failMaxEvaluationDepthAtParsePosition();
-        return nullptr;
-      }
-      ++ctx.p;
-      ops.push_back('-');
-      continue;
-    }
-    if (*ctx.p == '~') {
-      if (static_cast<int>(ops.size()) >= maxDepth) {
-        ctx.failMaxEvaluationDepthAtParsePosition();
-        return nullptr;
-      }
-      ++ctx.p;
-      ops.push_back('~');
-      continue;
-    }
-    if (*ctx.p == '!' && ctx.p[1] != '=') {
-      if (static_cast<int>(ops.size()) >= maxDepth) {
-        ctx.failMaxEvaluationDepthAtParsePosition();
-        return nullptr;
-      }
-      ++ctx.p;
-      ops.push_back('N');
-      continue;
-    }
-    break;
-  }
-
-  std::unique_ptr<Expr> inner;
-  if (consumeKeyword(ctx.p, opName(OperatorNameId::Not).c_str())) {
-    if (static_cast<int>(ops.size()) >= maxDepth) {
-      ctx.failMaxEvaluationDepthAtParsePosition();
-      return nullptr;
-    }
-    auto logical = parseLogicalNot(ctx);
-    if (hasExprParseFailure(ctx, logical)) {
-      return nullptr;
-    }
-    auto u = std::make_unique<Expr>();
-    u->tag = Expr::Tag::Unary;
-    u->unaryOp = 'N';
-    u->child = std::move(logical);
-    inner = std::move(u);
-  } else {
-    inner = parsePower(ctx);
-  }
-  if (hasExprParseFailure(ctx, inner)) {
-    return nullptr;
-  }
-
-  for (auto it = ops.rbegin(); it != ops.rend(); ++it) {
-    if (*it == '+') {
-      continue;
-    }
-    auto u = std::make_unique<Expr>();
-    u->tag = Expr::Tag::Unary;
-    u->unaryOp = *it;
-    u->child = std::move(inner);
-    inner = std::move(u);
-  }
-  return inner;
-}
-
 std::unique_ptr<MathParser::Expr> MathParser::parseOneBracket(EvalContext& ctx, std::unique_ptr<Expr> base) {
   ++ctx.p;
   ++ctx.arrayIndexBracketDepth;
@@ -11074,121 +9651,356 @@ std::unique_ptr<MathParser::Expr> MathParser::parseTrailingIndexes(EvalContext& 
   return prim;
 }
 
-std::unique_ptr<MathParser::Expr> MathParser::parsePower(EvalContext& ctx) {
-  auto left = parsePrimary(ctx);
-  if (ctx.parseError || !left) {
+std::unique_ptr<MathParser::Expr> MathParser::parsePrecedence(EvalContext& ctx, int minPrec, int operandMode) {
+  if (ctx.p == nullptr) {
+    ctx.fail(ParseErrorId::UnexpectedToken);
     return nullptr;
   }
-  skipSpaces(ctx.p);
-  // `%` immediately before `**` is the base: `2%**3` is `(2%)**3`.
-  // A trailing `%` stays for parsePostfixPercent: `2**3%` is `(2**3)%`.
-  if (percentTailStartsPower(ctx.p)) {
-    ++ctx.p;
-    left = makePostfixPercentExpr(std::move(left));
-    skipSpaces(ctx.p);
-  }
-  if (!(ctx.p[0] == '*' && ctx.p[1] == '*')) {
-    return left;
-  }
-  // Soft-cap right-assoc ``**`` spines (parseUnary -> parsePower recursion).
-  if (ctx.parseDepth >= maxEvalDepthEffective()) {
-    ctx.failMaxEvaluationDepthAtParsePosition();
-    return nullptr;
-  }
-  ctx.p += 2;
-  struct ParseDepthGuard {
-    EvalContext& ctx;
-    explicit ParseDepthGuard(EvalContext& c) : ctx(c) { ++ctx.parseDepth; }
-    ~ParseDepthGuard() { --ctx.parseDepth; }
-  } powerDepthGuard(ctx);
-  auto right = parseUnary(ctx);
-  if (ctx.parseError || !right) {
-    return nullptr;
-  }
-  auto out = std::make_unique<Expr>();
-  out->tag = Expr::Tag::Binary;
-  out->binaryOp = Expr::BinaryOp::Pow;
-  out->left = std::move(left);
-  out->right = std::move(right);
-  return out;
-}
-
-std::unique_ptr<MathParser::Expr> MathParser::parsePostfixPercent(EvalContext& ctx) {
-  auto prim = parseUnary(ctx);
-  if (hasExprParseFailure(ctx, prim)) {
-    return nullptr;
-  }
-  skipSpaces(ctx.p);
-  if (!isPercentPostfixContext(ctx.p)) {
-    return prim;
-  }
-  ++ctx.p;
-  return makePostfixPercentExpr(std::move(prim));
-}
-
-std::unique_ptr<MathParser::Expr> MathParser::parseMulDivMod(EvalContext& ctx) {
-  return parseLeftAssocBinary(ctx, &MathParser::parsePostfixPercent, &MathParser::tryConsumeMulDivModOp);
-}
-
-std::unique_ptr<MathParser::Expr> MathParser::parseShift(EvalContext& ctx) {
-  return parseLeftAssocBinary(ctx, &MathParser::parseAddSub, &MathParser::tryConsumeShiftOp);
-}
-
-std::unique_ptr<MathParser::Expr> MathParser::parseBitAnd(EvalContext& ctx) {
-  return parseLeftAssocBinary(ctx, &MathParser::parseShift, &MathParser::tryConsumeBitAndOp);
-}
-
-std::unique_ptr<MathParser::Expr> MathParser::parseBitXor(EvalContext& ctx) {
-  return parseLeftAssocBinary(ctx, &MathParser::parseBitAnd, &MathParser::tryConsumeBitXorOp);
-}
-
-std::unique_ptr<MathParser::Expr> MathParser::parseBitOr(EvalContext& ctx) {
-  return parseLeftAssocBinary(ctx, &MathParser::parseBitXor, &MathParser::tryConsumeBitOrOp);
-}
-
-std::unique_ptr<MathParser::Expr> MathParser::parseAddSub(EvalContext& ctx) {
-  return parseLeftAssocBinary(ctx, &MathParser::parseMulDivMod, &MathParser::tryConsumeAddSubOp, true);
-}
-
-std::unique_ptr<MathParser::Expr> MathParser::parseCompare(EvalContext& ctx) {
-  return parseLeftAssocBinary(ctx, &MathParser::parseBitOr, &MathParser::tryConsumeCompareOp);
-}
-
-std::unique_ptr<MathParser::Expr> MathParser::parseLogicalNot(EvalContext& ctx) {
-  // Iterative ``not`` chains with soft-cap (same limit as nest depth).
-  int notCount = 0;
   const int maxDepth = maxEvalDepthEffective();
-  for (;;) {
-    skipSpaces(ctx.p);
-    if (!consumeKeyword(ctx.p, opName(OperatorNameId::Not).c_str())) {
-      break;
-    }
-    ++notCount;
-    if (notCount > maxDepth) {
-      ctx.failMaxEvaluationDepthAtParsePosition();
+  auto wrapNot = [](std::unique_ptr<Expr> inner) -> std::unique_ptr<Expr> {
+    if (!inner) {
       return nullptr;
     }
-  }
-  auto inner = parseCompare(ctx);
-  if (ctx.parseError || !inner) {
-    return nullptr;
-  }
-  for (int i = 0; i < notCount; ++i) {
     auto u = std::make_unique<Expr>();
     u->tag = Expr::Tag::Unary;
     u->unaryOp = 'N';
     u->child = std::move(inner);
-    inner = std::move(u);
+    return u;
+  };
+
+  if (operandMode == kModePostfix) {
+    auto prim = parsePrecedence(ctx, 0, kModeUnary);
+    if (hasExprParseFailure(ctx, prim)) {
+      return nullptr;
+    }
+    skipSpaces(ctx.p);
+    if (ctx.p == nullptr || !isPercentPostfixContext(ctx.p)) {
+      return prim;
+    }
+    ++ctx.p;
+    return makePostfixPercentExpr(std::move(prim));
   }
-  return inner;
-}
 
-std::unique_ptr<MathParser::Expr> MathParser::parseAnd(EvalContext& ctx) {
-  return parseLeftAssocBinary(ctx, &MathParser::parseLogicalNot, &MathParser::tryConsumeLogicalAndOp);
-}
+  if (operandMode == kModeUnary) {
+    std::vector<char> ops;
+    ops.reserve(8);
+    for (;;) {
+      skipSpaces(ctx.p);
+      if (ctx.p == nullptr) {
+        ctx.fail(ParseErrorId::UnexpectedToken);
+        return nullptr;
+      }
+      char opCh = 0;
+      if (*ctx.p == '+') {
+        opCh = '+';
+      } else if (*ctx.p == '-') {
+        opCh = '-';
+      } else if (*ctx.p == '~') {
+        opCh = '~';
+      } else if (*ctx.p == '!' && ctx.p[1] != '=') {
+        opCh = 'N';
+      } else {
+        break;
+      }
+      if (static_cast<int>(ops.size()) >= maxDepth) {
+        ctx.failMaxEvaluationDepthAtParsePosition();
+        return nullptr;
+      }
+      ++ctx.p;
+      ops.push_back(opCh);
+    }
 
-std::unique_ptr<MathParser::Expr> MathParser::parseOr(EvalContext& ctx) {
-  return parseLeftAssocBinary(ctx, &MathParser::parseAnd, &MathParser::tryConsumeLogicalOrOp);
+    std::unique_ptr<Expr> inner;
+    if (consumeKeyword(ctx.p, opName(OperatorNameId::Not).c_str())) {
+      if (static_cast<int>(ops.size()) >= maxDepth) {
+        ctx.failMaxEvaluationDepthAtParsePosition();
+        return nullptr;
+      }
+      int notCount = 0;
+      for (;;) {
+        skipSpaces(ctx.p);
+        if (!consumeKeyword(ctx.p, opName(OperatorNameId::Not).c_str())) {
+          break;
+        }
+        ++notCount;
+        if (notCount > maxDepth) {
+          ctx.failMaxEvaluationDepthAtParsePosition();
+          return nullptr;
+        }
+      }
+      inner = parsePrecedence(ctx, kPrecCmp, kModeExpr);
+      if (ctx.parseError || !inner) {
+        return nullptr;
+      }
+      for (int i = 0; i < notCount; ++i) {
+        inner = wrapNot(std::move(inner));
+      }
+      inner = wrapNot(std::move(inner));
+    } else {
+      inner = parsePrimary(ctx);
+      if (ctx.parseError || !inner) {
+        return nullptr;
+      }
+      skipSpaces(ctx.p);
+      // `%` immediately before `**` is the base: `2%**3` is `(2%)**3`.
+      // A trailing `%` stays outside this body: `2**3%` is `(2**3)%`.
+      if (ctx.p != nullptr && percentTailStartsPower(ctx.p)) {
+        ++ctx.p;
+        inner = makePostfixPercentExpr(std::move(inner));
+        skipSpaces(ctx.p);
+      }
+      if (ctx.p != nullptr && ctx.p[0] == '*' && ctx.p[1] == '*') {
+        if (ctx.parseDepth >= maxDepth) {
+          ctx.failMaxEvaluationDepthAtParsePosition();
+          return nullptr;
+        }
+        ctx.p += 2;
+        struct ParseDepthGuard {
+          EvalContext& ctx;
+          explicit ParseDepthGuard(EvalContext& c) : ctx(c) { ++ctx.parseDepth; }
+          ~ParseDepthGuard() { --ctx.parseDepth; }
+        } powerDepthGuard(ctx);
+        auto right = parsePrecedence(ctx, 0, kModeUnary);
+        if (ctx.parseError || !right) {
+          return nullptr;
+        }
+        auto pow = std::make_unique<Expr>();
+        pow->tag = Expr::Tag::Binary;
+        pow->binaryOp = Expr::BinaryOp::Pow;
+        pow->left = std::move(inner);
+        pow->right = std::move(right);
+        inner = std::move(pow);
+      }
+    }
+    if (!inner) {
+      return nullptr;
+    }
+    for (auto it = ops.rbegin(); it != ops.rend(); ++it) {
+      if (*it == '+') {
+        continue;
+      }
+      auto u = std::make_unique<Expr>();
+      u->tag = Expr::Tag::Unary;
+      u->unaryOp = *it;
+      u->child = std::move(inner);
+      inner = std::move(u);
+    }
+    return inner;
+  }
+
+  std::unique_ptr<Expr> left;
+  int notCount = 0;
+  if (minPrec <= kPrecNot) {
+    for (;;) {
+      skipSpaces(ctx.p);
+      if (ctx.p == nullptr || !consumeKeyword(ctx.p, opName(OperatorNameId::Not).c_str())) {
+        break;
+      }
+      ++notCount;
+      if (notCount > maxDepth) {
+        ctx.failMaxEvaluationDepthAtParsePosition();
+        return nullptr;
+      }
+    }
+  }
+  if (notCount > 0) {
+    left = parsePrecedence(ctx, kPrecCmp, kModeExpr);
+    if (ctx.parseError || !left) {
+      return nullptr;
+    }
+    for (int i = 0; i < notCount; ++i) {
+      left = wrapNot(std::move(left));
+    }
+  } else {
+    left = parsePrecedence(ctx, 0, kModePostfix);
+    if (hasExprParseFailure(ctx, left)) {
+      return nullptr;
+    }
+  }
+
+  struct SeenInfix {
+    int prec = 0;
+    Expr::BinaryOp op = Expr::BinaryOp::None;
+    int advance = 0;
+    bool keyword = false;
+    OperatorNameId keywordId = OperatorNameId::And;
+  };
+  auto peekInfix = [](const char* p) -> SeenInfix {
+    SeenInfix s;
+    if (p == nullptr) {
+      return s;
+    }
+    if (p[0] == '|' && p[1] == '|') {
+      s.prec = kPrecOr;
+      s.op = Expr::BinaryOp::LogicalOr;
+      s.advance = 2;
+      return s;
+    }
+    if (peekKeywordNoConsume(p, opName(OperatorNameId::Or).c_str())) {
+      s.prec = kPrecOr;
+      s.op = Expr::BinaryOp::LogicalOr;
+      s.keyword = true;
+      s.keywordId = OperatorNameId::Or;
+      return s;
+    }
+    if (p[0] == '&' && p[1] == '&') {
+      s.prec = kPrecAnd;
+      s.op = Expr::BinaryOp::LogicalAnd;
+      s.advance = 2;
+      return s;
+    }
+    if (peekKeywordNoConsume(p, opName(OperatorNameId::And).c_str())) {
+      s.prec = kPrecAnd;
+      s.op = Expr::BinaryOp::LogicalAnd;
+      s.keyword = true;
+      s.keywordId = OperatorNameId::And;
+      return s;
+    }
+    if (p[0] == '<' && p[1] == '<') {
+      s.prec = kPrecShift;
+      s.op = Expr::BinaryOp::ShiftLeft;
+      s.advance = 2;
+      return s;
+    }
+    if (p[0] == '>' && p[1] == '>') {
+      s.prec = kPrecShift;
+      s.op = Expr::BinaryOp::ShiftRight;
+      s.advance = 2;
+      return s;
+    }
+    if (p[0] == '<' && p[1] == '=') {
+      s.prec = kPrecCmp;
+      s.op = Expr::BinaryOp::CmpLe;
+      s.advance = 2;
+      return s;
+    }
+    if (p[0] == '>' && p[1] == '=') {
+      s.prec = kPrecCmp;
+      s.op = Expr::BinaryOp::CmpGe;
+      s.advance = 2;
+      return s;
+    }
+    if (p[0] == '=' && p[1] == '=') {
+      s.prec = kPrecCmp;
+      s.op = Expr::BinaryOp::CmpEq;
+      s.advance = 2;
+      return s;
+    }
+    if ((p[0] == '!' && p[1] == '=') || (p[0] == '<' && p[1] == '>')) {
+      s.prec = kPrecCmp;
+      s.op = Expr::BinaryOp::CmpNe;
+      s.advance = 2;
+      return s;
+    }
+    if (p[0] == '=') {
+      s.prec = kPrecCmp;
+      s.op = Expr::BinaryOp::CmpEq;
+      s.advance = 1;
+      return s;
+    }
+    if (p[0] == '<') {
+      s.prec = kPrecCmp;
+      s.op = Expr::BinaryOp::CmpLt;
+      s.advance = 1;
+      return s;
+    }
+    if (p[0] == '>') {
+      s.prec = kPrecCmp;
+      s.op = Expr::BinaryOp::CmpGt;
+      s.advance = 1;
+      return s;
+    }
+    if (p[0] == '|') {
+      s.prec = kPrecBitOr;
+      s.op = Expr::BinaryOp::BitOr;
+      s.advance = 1;
+      return s;
+    }
+    if (p[0] == '^') {
+      s.prec = kPrecBitXor;
+      s.op = Expr::BinaryOp::BitXor;
+      s.advance = 1;
+      return s;
+    }
+    if (p[0] == '&') {
+      s.prec = kPrecBitAnd;
+      s.op = Expr::BinaryOp::BitAnd;
+      s.advance = 1;
+      return s;
+    }
+    if (p[0] == '+') {
+      s.prec = kPrecAdd;
+      s.op = Expr::BinaryOp::Add;
+      s.advance = 1;
+      return s;
+    }
+    if (p[0] == '-') {
+      s.prec = kPrecAdd;
+      s.op = Expr::BinaryOp::Sub;
+      s.advance = 1;
+      return s;
+    }
+    if (p[0] == '*' && p[1] != '*') {
+      s.prec = kPrecMul;
+      s.op = Expr::BinaryOp::Mul;
+      s.advance = 1;
+      return s;
+    }
+    if (p[0] == '/') {
+      s.prec = kPrecMul;
+      s.op = Expr::BinaryOp::Div;
+      s.advance = 1;
+      return s;
+    }
+    if (p[0] == '%') {
+      s.prec = kPrecMul;
+      s.op = Expr::BinaryOp::Modulo;
+      s.advance = 1;
+      return s;
+    }
+    if (p[0] == '(') {
+      s.prec = kPrecMul;
+      s.op = Expr::BinaryOp::Mul;
+      s.advance = 0;
+      return s;
+    }
+    return s;
+  };
+
+  int chainCount[kPrecMul + 1] = {};
+  while (true) {
+    if (ctx.parseError || !left) {
+      return nullptr;
+    }
+    skipSpaces(ctx.p);
+    if (ctx.p == nullptr) {
+      ctx.fail(ParseErrorId::UnexpectedToken);
+      return nullptr;
+    }
+    const SeenInfix seen = peekInfix(ctx.p);
+    if (seen.prec < minPrec || seen.prec > kPrecMul) {
+      break;
+    }
+    if (seen.keyword) {
+      if (!consumeKeyword(ctx.p, opName(seen.keywordId).c_str())) {
+        break;
+      }
+    } else if (seen.advance > 0) {
+      ctx.p += seen.advance;
+    }
+    if (chainCount[seen.prec] >= maxDepth) {
+      ctx.failMaxEvaluationDepthAtParsePosition();
+      return nullptr;
+    }
+    auto right = parsePrecedence(ctx, seen.prec + 1, kModeExpr);
+    if (ctx.parseError || !right) {
+      return nullptr;
+    }
+    const bool percentFlag = (seen.op == Expr::BinaryOp::Add || seen.op == Expr::BinaryOp::Sub);
+    left = makeBinaryExpr(std::move(left), std::move(right), seen.op, percentFlag);
+    ++chainCount[seen.prec];
+  }
+  return left;
 }
 
 std::unique_ptr<MathParser::Expr> MathParser::parseExpression(EvalContext& ctx) {
@@ -11208,7 +10020,7 @@ std::unique_ptr<MathParser::Expr> MathParser::parseExpression(EvalContext& ctx) 
   // Statement start is fixed by the statement parser after skipSpaces.
   // A nested expression must not move it, or a bare name before ')' inside an
   // argument is reported as a mismatched closer.
-  return parseOr(ctx);
+  return parsePrecedence(ctx, kPrecOr, kModeExpr);
 }
 
 bool MathParser::tryAppendTrailingFormatterSugarStatement(
@@ -11361,59 +10173,6 @@ bool MathParser::parseProgram(EvalContext& ctx, std::vector<AstStatement>& out) 
   ctx.compilingUserFunctionParams = nullptr;
   return true;
 }
-
-namespace {
-
-// Structural Expr/program queries (cpp-class-design): not MathParser session state.
-bool exprIsScalarOnly(const smartmath_internal::Expr& e) {
-  using Expr = smartmath_internal::Expr;
-  using ValueKind = smartmath_internal::ValueKind;
-  switch (e.tag) {
-    case Expr::Tag::Literal:
-      if (e.literalValue.kind == ValueKind::InlineLambda) {
-        return false;
-      }
-#if SMARTMATH_COMPLEX_NUMBERS
-      if (e.literalValue.kind == ValueKind::Scalar &&
-          scalarHasNonzeroImaginaryPart(e.literalValue.scalarValue)) {
-        return false;
-      }
-#endif
-      return true;
-    case Expr::Tag::Variable:
-      return true;
-    case Expr::Tag::Unary:
-    case Expr::Tag::PostfixPercent:
-      return e.child ? exprIsScalarOnly(*e.child) : false;
-    case Expr::Tag::Binary:
-      return e.left && e.right && exprIsScalarOnly(*e.left) && exprIsScalarOnly(*e.right);
-    case Expr::Tag::ArrayOrParens:
-      if (e.elements.size() != 1U) return false;
-      return exprIsScalarOnly(*e.elements[0]);
-    case Expr::Tag::Call:
-    case Expr::Tag::Index:
-    case Expr::Tag::Slice:
-    case Expr::Tag::FunctionRef:
-      return false;
-    default:
-      return false;
-  }
-}
-
-bool programIsScalarOnly(const std::vector<smartmath_internal::AstStatement>& program) {
-  using AstStatement = smartmath_internal::AstStatement;
-  for (const auto& st : program) {
-    if (st.kind == AstStatement::Kind::FunDef || st.kind == AstStatement::Kind::IndexAssign) {
-      return false;
-    }
-    if (!st.expr || !exprIsScalarOnly(*st.expr)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-}  // namespace
 
 void bindExprVariableRefs(
     smartmath_internal::Expr& e,
@@ -11695,71 +10454,6 @@ MathParser::EvalValue MathParser::evalSmIntBinaryOp(
   }
   return out;
 }
-
-namespace {
-
-void scalarMarkInexactFloat(EvalValue::ScalarValue& sv) {
-  sv.setExactSmIntValid(false);
-  sv.setExactSmUIntValid(false);
-  sv.scalarKind = ScalarKind::SmFloatingPoint;
-}
-
-bool tryApplyPostfixPercent(EvalContext& ctx, EvalValue& v, bool supportTimeValues, bool supportComplexNumbers) {
-#if SMARTMATH_TIME_VALUES
-  if (supportTimeValues && v.scalarValue.scalarKind == ScalarKind::Time) {
-    ctx.fail(ParseErrorId::IncompatibleOperands);
-    return false;
-  }
-#else
-  (void)supportTimeValues;
-#endif
-#if SMARTMATH_COMPLEX_NUMBERS
-  if (supportComplexNumbers && scalarHasNonzeroImaginaryPart(v.scalarValue)) {
-    ctx.fail(ParseErrorId::IncompatibleOperands);
-    return false;
-  }
-#else
-  (void)supportComplexNumbers;
-#endif
-  v.scalarValue.scalar /= 100.0;
-  scalarMarkInexactFloat(v.scalarValue);
-  return true;
-}
-
-// IEEE unordered NaN for comparison ops (not sort). Pure time vs time is never NaN;
-// time vs a NaN numeric still counts as unordered.
-bool scalarPairHasUnorderedNan(const EvalValue::ScalarValue& a, const EvalValue::ScalarValue& b,
-                               bool supportComplex) {
-#if SMARTMATH_TIME_VALUES
-  const bool ta = a.scalarKind == ScalarKind::Time;
-  const bool tb = b.scalarKind == ScalarKind::Time;
-  if (ta && tb) {
-    return false;
-  }
-  if (ta) {
-    return scalarHasNanForCompare(b, supportComplex);
-  }
-  if (tb) {
-    return scalarHasNanForCompare(a, supportComplex);
-  }
-#endif
-#if SMARTMATH_COMPLEX_NUMBERS
-  if (supportComplex) {
-    SmFloat ar = 0.0;
-    SmFloat ai = 0.0;
-    SmFloat br = 0.0;
-    SmFloat bi = 0.0;
-    scalarLoadCartesian(a, ar, ai);
-    scalarLoadCartesian(b, br, bi);
-    return std::isnan(ar) || std::isnan(ai) || std::isnan(br) || std::isnan(bi);
-  }
-#else
-  (void)supportComplex;
-#endif
-  return std::isnan(a.scalar) || std::isnan(b.scalar);
-}
-
-}  // namespace
 
 MathParser::EvalValue MathParser::evalExprScalar(
     const Expr& e,
@@ -12964,6 +11658,12 @@ bool MathParser::validateBuiltinArgs(
     return validateIntegerRepresentableArgs(ctx, fnName, args, true);
   }
   if (hasBuiltinFlag(id, BuiltinFlags::IntegerOnly)) {
+    // fact(inf) with complex support is Gamma, which returns nan. A finite non-integer still fails here.
+#if SMARTMATH_COMPLEX_NUMBERS
+    if (id == BuiltinFunctionId::Fact && getSupportComplexNumbers() && argsContainNonFinite(args)) {
+      return true;
+    }
+#endif
     return validateIntegerRepresentableArgs(ctx, fnName, args, false);
   }
   if (hasBuiltinFlag(id, BuiltinFlags::NonCalculating)) {
@@ -14134,33 +12834,6 @@ bool MathParser::prepareUnaryCallableScalars(
   return true;
 }
 
-namespace {
-
-bool tryGetSingleBuiltinHoCall(
-    const std::vector<smartmath_internal::AstStatement>& program,
-    const smartmath_internal::Expr*& outCall,
-    smartmath_internal::BuiltinFunctionId& outId) {
-  using AstStatement = smartmath_internal::AstStatement;
-  using Expr = smartmath_internal::Expr;
-  using BuiltinFunctionId = smartmath_internal::BuiltinFunctionId;
-  if (program.size() != 1 || program[0].kind != AstStatement::Kind::Expr || !program[0].expr) {
-    return false;
-  }
-  if (program[0].expr->tag != Expr::Tag::Call) {
-    return false;
-  }
-  outCall = program[0].expr.get();
-  outId = outCall->builtinFunctionId;
-  if (outId == BuiltinFunctionId::Count) {
-    if (!tryGetBuiltinFunctionId(outCall->name, outId)) {
-      return false;
-    }
-  }
-  return outId == BuiltinFunctionId::Sortby || outId == BuiltinFunctionId::Filter;
-}
-
-}  // namespace
-
 bool MathParser::ensureHoLambdaProgram(
     EvalContext& ctx,
     const EvalValue& fnArg,
@@ -15297,220 +13970,6 @@ MathParser::EvalValue MathParser::builtinDegRad(
   return makeArrayFromScalars(outVals);
 }
 
-bool MathParser::tryUnaryComplexBuiltinSupport(
-    BuiltinFunctionId id,
-    const EvalValue::ScalarValue& sv,
-    EvalValue& out) const {
-  const bool isCxComponentUnary =
-      id == BuiltinFunctionId::Real || id == BuiltinFunctionId::Imag || id == BuiltinFunctionId::Phase ||
-      id == BuiltinFunctionId::Polar || id == BuiltinFunctionId::Cart || id == BuiltinFunctionId::Conj;
-#if SMARTMATH_COMPLEX_NUMBERS
-  if (!getSupportComplexNumbers() && !isCxComponentUnary) {
-    return false;
-  }
-#else
-  if (!isCxComponentUnary) {
-    return false;
-  }
-#endif
-  SmFloat ar = 0.0;
-  SmFloat ai = 0.0;
-  scalarLoadCartesian(sv, ar, ai);
-#if SMARTMATH_COMPLEX_NUMBERS
-  if (!getSupportComplexNumbers() && scalarHasNonzeroImaginaryPart(sv)) {
-    return false;
-  }
-#endif
-  switch (id) {
-    case BuiltinFunctionId::Real: {
-      ExactCartesianComponent cRe{};
-      if (tryExtractExactRealComponent(sv, cRe)) {
-        setScalarFromExactCartesianComponent(out, cRe);
-      } else {
-        out = makeScalarMaybeExact(ar);
-        scalarClearImaginary(out.scalarValue);
-      }
-      return true;
-    }
-    case BuiltinFunctionId::Imag: {
-#if SMARTMATH_COMPLEX_NUMBERS
-      if (getSupportComplexNumbers()) {
-      // Keep behavior consistent with complex formatting:
-      // if the complex value is stored in a "render rational" imag form,
-      // `imag(z)` must return that component (not a snapped/rounded float 0).
-      if (sv.hasImagRenderRational()) {
-        const SmInt num = sv.imagExactInt;
-        const SmUInt den = sv.imagExactUInt;
-        if (den == 0u) {
-          out = makeScalar(0.0);
-          scalarClearImaginary(out.scalarValue);
-          return true;
-        }
-        if (den == 1u) {
-          ExactCartesianComponent cIm{};
-          if (num < 0) {
-            exactCartesianComponentAssignFromSignedInt(cIm, num);
-          } else {
-            exactCartesianComponentAssignFromSignedInt(cIm, num);
-          }
-          setScalarFromExactCartesianComponent(out, cIm);
-          return true;
-        }
-        const SmFloat imOut = static_cast<SmFloat>(num) / static_cast<SmFloat>(den);
-        out = makeScalar(imOut);
-        scalarClearImaginary(out.scalarValue);
-        return true;
-      }
-
-      // Prefer correct "exact imag" when it's nonzero; otherwise, use the
-      // floating component loaded from the scalar (used by complex formatting).
-      if (sv.hasImagExactSmInt() && sv.imagExactInt != 0) {
-        ExactCartesianComponent cIm{};
-        exactCartesianComponentAssignFromSignedInt(cIm, sv.imagExactInt);
-        setScalarFromExactCartesianComponent(out, cIm);
-        return true;
-      }
-      if (sv.hasImagExactSmUInt() && sv.imagExactUInt != 0u) {
-        ExactCartesianComponent cIm{};
-        exactCartesianComponentAssignFromSmUInt(cIm, sv.imagExactUInt);
-        setScalarFromExactCartesianComponent(out, cIm);
-        return true;
-      }
-
-      out = makeScalar(ai); // (float) imag component
-      scalarClearImaginary(out.scalarValue);
-      return true;
-      }
-#endif
-      out = makeScalar(ai);
-      scalarClearImaginary(out.scalarValue);
-      return true;
-    }
-    case BuiltinFunctionId::Phase:
-      out = makeScalarMaybeExact(calcAtan2Basic(ai, ar));
-      return true;
-    case BuiltinFunctionId::Polar: {
-      std::vector<EvalValue> elems;
-      elems.emplace_back(makeScalarMaybeExact(calcHypotBasic(ar, ai)));
-      elems.emplace_back(makeScalarMaybeExact(calcAtan2Basic(ai, ar)));
-      out = makeArrayFromScalars(elems);
-      return true;
-    }
-    case BuiltinFunctionId::Cart: {
-#if SMARTMATH_COMPLEX_NUMBERS
-      if (getSupportComplexNumbers()) {
-        ExactCartesianComponent cReCart{};
-        ExactCartesianComponent cImCart{};
-        if (tryExtractExactRealComponent(sv, cReCart) && tryExtractExactImagComponent(sv, cImCart)) {
-          setScalarComplexFromExactCartesian(out, cReCart, cImCart);
-        } else {
-          out = makeScalarComplexFromFloats(ar, ai);
-        }
-        return true;
-      }
-#endif
-      out = makeScalarMaybeExact(ar);
-      scalarClearImaginary(out.scalarValue);
-      return true;
-    }
-    case BuiltinFunctionId::Conj: {
-#if SMARTMATH_COMPLEX_NUMBERS
-      if (getSupportComplexNumbers()) {
-        ExactCartesianComponent cRe{};
-        ExactCartesianComponent cIm{};
-        ExactCartesianComponent cImConj{};
-        if (tryExtractExactRealComponent(sv, cRe) && tryExtractExactImagComponent(sv, cIm)) {
-          if (scalarHasNonzeroImaginaryPart(sv) && !tryNegateExactCartesianComponent(cIm, cImConj)) {
-            out = makeScalarComplexFromFloats(ar, -ai);
-          } else if (scalarHasNonzeroImaginaryPart(sv)) {
-            setScalarComplexFromExactCartesian(out, cRe, cImConj);
-          } else {
-            setScalarComplexFromExactCartesian(out, cRe, cIm);
-          }
-        } else {
-          out = makeScalarComplexFromFloats(ar, -ai);
-        }
-        return true;
-      }
-#endif
-      out = makeScalarMaybeExact(ar);
-      scalarClearImaginary(out.scalarValue);
-      return true;
-    }
-#if SMARTMATH_COMPLEX_NUMBERS
-    case BuiltinFunctionId::Int:
-    case BuiltinFunctionId::Trunc:
-    case BuiltinFunctionId::Floor:
-    case BuiltinFunctionId::Ceil:
-    case BuiltinFunctionId::Round:
-      out = calcRoundingFnCartesian(id, sv, ar, ai);
-      return true;
-    case BuiltinFunctionId::Frac: {
-      EvalValue::ScalarValue svFracRe;
-      EvalValue::ScalarValue svFracIm;
-      scalarSplitCartesianParts(sv, ar, ai, svFracRe, svFracIm);
-      const EvalValue fracIntRe = calcRoundingFn(BuiltinFunctionId::Int, svFracRe);
-      const EvalValue fracIntIm = calcRoundingFn(BuiltinFunctionId::Int, svFracIm);
-      EvalValue fRe = makeScalar(ar - fracIntRe.scalarValue.scalar);
-      EvalValue fIm = makeScalar(ai - fracIntIm.scalarValue.scalar);
-      out = setScalarComplexFromEvalRealImagParts(fRe, fIm);
-      return true;
-    }
-    case BuiltinFunctionId::Abs:
-      if (!scalarHasNonzeroImaginaryPart(sv)) {
-        out = applyAbsScalarValue(sv);
-        return true;
-      }
-      if (!std::isfinite(ar) || !std::isfinite(ai)) {
-        out = makeScalar(std::numeric_limits<SmFloat>::quiet_NaN());
-      } else {
-        out = makeScalarMaybeExact(calcHypotBasic(ar, ai));
-      }
-      return true;
-    case BuiltinFunctionId::Sign: {
-      // A real operand keeps the real sign (exact int; sign(nan) is nan, sign(+-inf) is +-1).
-      if (!scalarHasNonzeroImaginaryPart(sv)) {
-        return false;
-      }
-      const SmFloat mag = calcHypotBasic(ar, ai);
-      if (mag == 0.0 || !std::isfinite(mag) || !std::isfinite(ar) || !std::isfinite(ai)) {
-        out = makeScalarComplexFromFloats(0.0, 0.0);
-      } else {
-        out = makeScalarComplexFromFloats(ar / mag, ai / mag);
-      }
-      return true;
-    }
-    case BuiltinFunctionId::Fact: {
-      if (ai == 0.0 && !scalarHasNonzeroImaginaryPart(sv)) {
-        SmInt n = 0;
-        const bool exactNeg = sv.hasExactSmInt() && sv.exactInt < 0;
-        if (exactNeg || (nearlyInt(sv.scalar, n) && n < 0)) {
-          return false;
-        }
-        if (sv.hasExactSmInt()) {
-          n = sv.exactInt;
-        }
-        if ((sv.hasExactSmInt() || nearlyInt(sv.scalar, n)) && n >= 0) {
-          if (n <= kMaxFactorialArg) {
-            out = makeScalarInt(factorialInt(static_cast<int>(n)));
-            return true;
-          }
-          out = makeScalar(factorialScalarFloatFromInt(n));
-          return true;
-        }
-      }
-      SmFloat gr = 0.0;
-      SmFloat gi = 0.0;
-      complexGamma(ar + 1.0, ai, gr, gi);
-      out = makeScalarComplexFromFloats(gr, gi);
-      return true;
-    }
-#endif
-    default:
-      return false;
-  }
-}
-
 MathParser::EvalValue MathParser::builtinPolarCart(
     EvalContext& ctx,
     const std::string& fnName,
@@ -15597,124 +14056,53 @@ MathParser::EvalValue MathParser::builtinPolarCart(
   return makeScalar(0);
 }
 
-#if SMARTMATH_COMPLEX_NUMBERS
-bool MathParser::applyUnaryComplexMathOverlay(
+#if !SMARTMATH_COMPLEX_NUMBERS
+bool MathParser::tryUnaryComplexBuiltinSupport(
     BuiltinFunctionId id,
     const EvalValue::ScalarValue& sv,
-    bool& trigOutOfRange,
-    bool& realUnaryOk,
-    EvalValue& outV) const {
-  if (!getSupportComplexNumbers()) {
+    EvalValue& out) const {
+  const bool isCxComponentUnary =
+      id == BuiltinFunctionId::Real || id == BuiltinFunctionId::Imag || id == BuiltinFunctionId::Phase ||
+      id == BuiltinFunctionId::Polar || id == BuiltinFunctionId::Cart || id == BuiltinFunctionId::Conj;
+  if (!isCxComponentUnary) {
     return false;
   }
-  const SmFloat nanv = std::numeric_limits<SmFloat>::quiet_NaN();
-  const SmFloat x = sv.scalar;
-  if (scalarHasNonzeroImaginaryPart(sv)) {
-    SmFloat arCx = 0.0;
-    SmFloat aiCx = 0.0;
-    scalarLoadCartesian(sv, arCx, aiCx);
-    if (id == BuiltinFunctionId::Sqrt || id == BuiltinFunctionId::Sqr) {
-      if (!std::isfinite(arCx) || !std::isfinite(aiCx)) {
-        outV = makeScalarComplexFromFloats(nanv, nanv);
-        return true;
-      }
-      if (id == BuiltinFunctionId::Sqr) {
-        if (tryApplyExactComplexCartesianBinary(sv, sv, '*', outV)) {
-          return true;
-        }
-        outV = makeScalarComplexFromFloats(arCx * arCx - aiCx * aiCx, 2.0 * arCx * aiCx);
-        return true;
-      }
-      outV = applyUnarySqrtEval(sv);
-      return true;
-    }
-    if (id == BuiltinFunctionId::Exp) {
-      if (!std::isfinite(arCx) || !std::isfinite(aiCx)) {
-        outV = makeScalarComplexFromFloats(nanv, nanv);
-        return true;
-      }
-      if (!isTrigRadiansInRange(aiCx)) {
-        outV = makeScalarComplexFromFloats(nanv, nanv);
-        return true;
-      }
-      const SmFloat ea = std::exp(arCx);
-      SmFloat pr = ea * calcCos(aiCx);
-      SmFloat pi = ea * calcSin(aiCx);
-      snapComplexNearZeroAxis(pr, pi);
-      outV = makeScalarComplexFromFloats(pr, pi);
-      return true;
-    }
-    if (id == BuiltinFunctionId::Ln || id == BuiltinFunctionId::Log10) {
-      SmFloat loR = 0.0;
-      SmFloat loI = 0.0;
-      scalarPrincipalLnCartesian(arCx, aiCx, loR, loI);
-      if (id == BuiltinFunctionId::Ln) {
-        outV = makeScalarComplexFromFloats(loR, loI);
+  SmFloat ar = 0.0;
+  SmFloat ai = 0.0;
+  scalarLoadCartesian(sv, ar, ai);
+  switch (id) {
+    case BuiltinFunctionId::Real: {
+      ExactCartesianComponent cRe{};
+      if (tryExtractExactRealComponent(sv, cRe)) {
+        setScalarFromExactCartesianComponent(out, cRe);
       } else {
-        outV = makeScalarComplexFromFloats(loR * kInvLn10, loI * kInvLn10);
+        out = makeScalarMaybeExact(ar);
+        scalarClearImaginary(out.scalarValue);
       }
       return true;
     }
-    if (isComplexUnaryTrigBuiltin(id)) {
-      SmFloat or_ = 0.0;
-      SmFloat oi = 0.0;
-      if (!complexUnaryTrigCartesian(id, arCx, aiCx, or_, oi)) {
-        trigOutOfRange = true;
-        outV = makeScalar(0);
-        return true;
-      }
-      snapComplexNearZeroAxis(or_, oi);
-      outV = makeScalarComplexFromFloats(or_, oi);
+    case BuiltinFunctionId::Imag:
+      out = makeScalar(ai);
+      scalarClearImaginary(out.scalarValue);
+      return true;
+    case BuiltinFunctionId::Phase:
+      out = makeScalarMaybeExact(calcAtan2Basic(ai, ar));
+      return true;
+    case BuiltinFunctionId::Polar: {
+      std::vector<EvalValue> elems;
+      elems.emplace_back(makeScalarMaybeExact(calcHypotBasic(ar, ai)));
+      elems.emplace_back(makeScalarMaybeExact(calcAtan2Basic(ai, ar)));
+      out = makeArrayFromScalars(elems);
       return true;
     }
-    realUnaryOk = false;
-    outV = makeScalar(0);
-    return true;
+    case BuiltinFunctionId::Cart:
+    case BuiltinFunctionId::Conj:
+      out = makeScalarMaybeExact(ar);
+      scalarClearImaginary(out.scalarValue);
+      return true;
+    default:
+      return false;
   }
-  if ((id == BuiltinFunctionId::Ln || id == BuiltinFunctionId::Log10) && std::isfinite(x)) {
-    if (x < 0.0) {
-      if (id == BuiltinFunctionId::Ln) {
-        SmFloat loR = std::log(-x);
-        SmFloat loI = kPi;
-        snapComplexNearZeroAxis(loR, loI);
-        outV = makeScalarComplexFromFloats(loR, loI);
-      } else {
-        SmFloat loR = std::log10(-x);
-        SmFloat loI = kPi * kInvLn10;
-        snapComplexNearZeroAxis(loR, loI);
-        outV = makeScalarComplexFromFloats(loR, loI);
-      }
-      return true;
-    }
-    if (x == 0.0) {
-      SmFloat loR = 0.0;
-      SmFloat loI = 0.0;
-      scalarPrincipalLnCartesian(0.0, 0.0, loR, loI);
-      if (id == BuiltinFunctionId::Ln) {
-        outV = makeScalarComplexFromFloats(loR, loI);
-      } else {
-        outV = makeScalarComplexFromFloats(loR * kInvLn10, loI * kInvLn10);
-      }
-      return true;
-    }
-  }
-  if (std::isfinite(x)) {
-    const bool outOfRealDomain =
-        ((id == BuiltinFunctionId::Asin || id == BuiltinFunctionId::Acos || id == BuiltinFunctionId::Atanh) &&
-         std::fabs(x) > 1.0) ||
-        (id == BuiltinFunctionId::Acosh && x < 1.0);
-    if (outOfRealDomain) {
-      SmFloat or_ = 0.0;
-      SmFloat oi = 0.0;
-      if (!complexUnaryTrigCartesian(id, x, 0.0, or_, oi)) {
-        return false;
-      }
-      snapComplexNearZeroAxis(or_, oi);
-      outV = makeScalarComplexFromFloats(or_, oi);
-      return true;
-    }
-  }
-  return false;
 }
 #endif
 

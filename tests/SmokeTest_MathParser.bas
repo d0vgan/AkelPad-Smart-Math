@@ -2007,6 +2007,20 @@ private sub RunComplexNumberSupportOptionTests()
     print "[complex-opt] PASS: acosh(0.5) principal value"
     subPass += 1
   end if
+  if Parser_TryEvaluateEx("acosh(0)", r, rt, ia) = FALSE orelse ResultCloseEnough(rt, "1.570796326794897i") = FALSE then
+    print "[complex-opt] FAIL: acosh(0) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: acosh(0) principal value"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("acosh(-0.5)", r, rt, ia) = FALSE orelse ResultCloseEnough(rt, "2.094395102393195i") = FALSE then
+    print "[complex-opt] FAIL: acosh(-0.5) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: acosh(-0.5) principal value"
+    subPass += 1
+  end if
   if Parser_TryEvaluateEx("atanh(2)", r, rt, ia) = FALSE orelse ResultCloseEnough(rt, "0.5493061443340549+1.570796326794897i") = FALSE then
     print "[complex-opt] FAIL: atanh(2) -> """ & rt & """ err=" & Parser_GetLastError()
     subFail += 1
@@ -2224,6 +2238,104 @@ private sub RunComplexNumberSupportOptionTests()
     subFail += 1
   else
     print "[complex-opt] PASS: exp(0) -> 1 with complex support"
+    subPass += 1
+  end if
+
+  dim trigOorName(0 to 5) as String = {"sin", "cos", "tan", "sinh", "cosh", "tanh"}
+  dim trigOorI as Integer
+  for trigOorI = 0 to 5
+    dim trigOorExpr as String = trigOorName(trigOorI) & "(0+1e20i)"
+    dim trigOorErr as String = "numeric error in " & trigOorName(trigOorI) & "()"
+    if Parser_TryEvaluateEx(trigOorExpr, r, rt, ia) orelse instr(Parser_GetLastError(), trigOorErr) = 0 then
+      print "[complex-opt] FAIL: " & trigOorExpr & " -> """ & rt & """ err=" & Parser_GetLastError()
+      subFail += 1
+    else
+      print "[complex-opt] PASS: " & trigOorExpr & " -> " & trigOorErr
+      subPass += 1
+    end if
+  next trigOorI
+  if Parser_TryEvaluateEx("sin(0)", r, rt, ia) = FALSE orelse rt <> "0" then
+    print "[complex-opt] FAIL: sin(0) with complex support -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: sin(0) -> 0 with complex support"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("sin(1+i)", r, rt, ia) = FALSE orelse rt <> "1.298457581415977+0.6349639147847361i" then
+    print "[complex-opt] FAIL: sin(1+i) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: sin(1+i) stays the complex value"
+    subPass += 1
+  end if
+
+  dim rawImag0 as RawResult
+  if Parser_TryEvaluateExRaw("imag(1+0i)", rawImag0) = FALSE orelse rawImag0.kind <> RRK_SCALAR orelse _
+     rawImag0.scalar.real.kind <> RSK_SMINT orelse rawImag0.scalar.real.intValue <> 0 then
+    print "[complex-opt] FAIL: imag(1+0i) raw kind"
+    subFail += 1
+  else
+    print "[complex-opt] PASS: imag(1+0i) is exact integer 0"
+    subPass += 1
+  end if
+  dim rawImag2 as RawResult
+  if Parser_TryEvaluateExRaw("imag(1+2i)", rawImag2) = FALSE orelse rawImag2.kind <> RRK_SCALAR orelse _
+     rawImag2.scalar.real.kind <> RSK_SMINT orelse rawImag2.scalar.real.intValue <> 2 then
+    print "[complex-opt] FAIL: imag(1+2i) raw kind"
+    subFail += 1
+  else
+    print "[complex-opt] PASS: imag(1+2i) is exact integer 2"
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("fact(1/0)", r, rt, ia) = FALSE orelse rt <> "nan" then
+    print "[complex-opt] FAIL: fact(1/0) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: fact(1/0) -> nan"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("fact(5)", r, rt, ia) = FALSE orelse rt <> "120" then
+    print "[complex-opt] FAIL: fact(5) with complex support -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: fact(5) -> 120 with complex support"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("fact(-1)", r, rt, ia) orelse instr(Parser_GetLastError(), "fact() expects a non-negative integer") = 0 then
+    print "[complex-opt] FAIL: fact(-1) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: fact(-1) stays rejected"
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("abs(imag(exp(1e-14i))-1e-14)<1e-20", r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[complex-opt] FAIL: exp(1e-14i) imag snapped -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: exp(1e-14i) keeps a tiny imag part"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("abs(real(exp(1e-14i))-1)<1e-20", r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[complex-opt] FAIL: exp(1e-14i) real -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: exp(1e-14i) real stays 1"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("real(1e-15+2i)", r, rt, ia) = FALSE orelse rt <> "1e-015" then
+    print "[complex-opt] FAIL: real(1e-15+2i) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: real(1e-15+2i) -> 1e-015"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("abs(exp(i)-(cos(1)+sin(1)*i))<1e-12", r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[complex-opt] FAIL: exp(i) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: exp(i) stays the complex value"
     subPass += 1
   end if
 

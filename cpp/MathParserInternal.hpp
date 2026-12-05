@@ -36,6 +36,22 @@ namespace smartmath_internal {
   using smartmath::kIntMinMag;
   using smartmath::kUIntMax;
 
+  constexpr SmFloat kPi = static_cast<SmFloat>(3.1415926535897932384626433832795L);
+  constexpr SmFloat kHalfPi = kPi / 2.0;
+  constexpr SmFloat kQuarterPi = kPi / 4.0;
+  constexpr SmFloat kSqrtTwoPi = static_cast<SmFloat>(2.506628274631000502415765284811L);  // sqrt(2*pi)
+  constexpr SmFloat kInvLn10 = static_cast<SmFloat>(0.43429448190325182046017448968723710L);  // 1 / ln(10)
+
+  bool isTrigRadiansInRange(SmFloat radians);
+  SmFloat calcSin(SmFloat x);
+  SmFloat calcCos(SmFloat x);
+  SmFloat calcTan(SmFloat x);
+  SmFloat calcAtan2Basic(SmFloat y, SmFloat x);
+  SmFloat calcHypotBasic(SmFloat x, SmFloat y);
+  bool fractionalPowerIsOddUnitRoot(SmFloat p, SmInt& outN);
+  bool fractionalPowerResolveRootDegree(SmFloat p, SmInt& outN);
+  bool tryGetSmallIntegerExponent(SmFloat p, SmInt& outN);
+
   enum class BuiltinFunctionId {
     Rand = 0,
     Random,
@@ -305,6 +321,30 @@ namespace smartmath_internal {
   EvalValue makeInlineLambdaValue(std::vector<std::string> params, LambdaBodyRef body);
 
   void scalarClearImaginary(EvalValue::ScalarValue& s);
+  void scalarLoadCartesian(const EvalValue::ScalarValue& s, SmFloat& re, SmFloat& im);
+#if SMARTMATH_COMPLEX_NUMBERS
+  bool scalarHasNonzeroImaginaryPart(const EvalValue::ScalarValue& s);
+  void scalarPrincipalLnCartesian(SmFloat ar, SmFloat ai, SmFloat& outRe, SmFloat& outIm);
+  void complexMultiply(SmFloat ar, SmFloat ai, SmFloat br, SmFloat bi, SmFloat& outR, SmFloat& outI);
+  void complexDivide(SmFloat numR, SmFloat numI, SmFloat denR, SmFloat denI, SmFloat& outR, SmFloat& outI);
+  void complexPowPrincipal(SmFloat ar, SmFloat ai, SmFloat br, SmFloat bi, SmFloat& outRe, SmFloat& outIm);
+  bool complexExpCartesian(SmFloat ar, SmFloat ai, SmFloat& outR, SmFloat& outI);
+  void complexPrincipalSqrt(SmFloat ar, SmFloat ai, SmFloat& outR, SmFloat& outI);
+  void complexGamma(SmFloat zr, SmFloat zi, SmFloat& outR, SmFloat& outI);
+#endif
+  SmFloat factorialScalarFloatFromInt(SmInt n);
+  bool tryAddSmUIntChecked(SmUInt a, SmUInt b, SmUInt& out);
+  bool tryAddSmIntChecked(SmInt a, SmInt b, SmInt& out);
+  bool trySubSmIntChecked(SmInt a, SmInt b, SmInt& out);
+  bool tryMulSmIntChecked(SmInt a, SmInt b, SmInt& out);
+  bool tryPowSmIntChecked(SmInt base, SmInt exp, SmInt& out);
+  EvalValue scalarFromScalarValue(const EvalValue::ScalarValue& sv);
+  void scalarRepairExactMetadata(EvalValue::ScalarValue& sv);
+  bool tryPowVerifyRootExactValue(SmInt valueInt, SmInt rootCand, SmInt rootDeg);
+#if SMARTMATH_COMPLEX_NUMBERS
+  bool imagExactMetadataMatchesFloat(const EvalValue::ScalarValue& sv);
+  bool isComplexUnaryTrigBuiltin(BuiltinFunctionId id);
+#endif
 
   enum class ExactSignedIntPolicy {
     AllowSmUIntBitReinterpret,
@@ -323,7 +363,6 @@ namespace smartmath_internal {
     bool hasUInt = false;
     SmUInt uintV = 0;
   };
-
 
   inline bool isWithinExactIntFromFloatRange(SmFloat v) {
     return std::isfinite(v) && std::fabs(v) <= smartmath::kMaxExactIntFromFloat;
@@ -655,6 +694,7 @@ namespace smartmath_internal {
     bool hasUIntValue);
 #endif
 
+  std::string formatFloatFast(SmFloat v);
   std::string formatRationalParts(SmInt num, SmUInt den);
   bool tryFormatRationalScalar(const EvalValue::ScalarValue& sv, std::string& outText);
   std::string formatScalar(const EvalValue& v, RenderBase base, bool supportComplexNumbers);

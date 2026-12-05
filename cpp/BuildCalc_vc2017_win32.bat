@@ -22,7 +22,7 @@ goto Building
 set MSSDK=%ProgramFiles(x86)%\Microsoft SDKs\Windows\v7.1A
 set PATH=%MSSDK%\bin;%PATH%
 
-cl /O2 /EHsc %* calc.cpp MathParser.cpp MathParserFactorInt.cpp MathParserRawResult.cpp /Fe:calc.exe
+cl /O2 /EHsc %* calc.cpp MathParser.cpp MathParserComplex.cpp MathParserFactorInt.cpp MathParserRawResult.cpp /Fe:calc.exe
 if errorlevel 1 exit /b 1
 goto End
 

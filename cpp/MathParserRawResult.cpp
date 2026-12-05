@@ -184,5 +184,4 @@ MathParser::RawResult toRawResult(const EvalValue& v) {
   return out;
 }
 
-
 }  // namespace smartmath_internal

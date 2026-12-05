@@ -19,9 +19,9 @@ call "%VC_ROOT%\Community\VC\Auxiliary\Build\vcvarsall.bat" %VCVARS_ARG%
 goto Building
 
 :Building
-cl /O2 /EHsc /I. %* tests\StressTests_MathParser.cpp MathParser.cpp MathParserFactorInt.cpp MathParserRawResult.cpp /Fe:StressTests_MathParser.exe
+cl /O2 /EHsc /I. %* tests\StressTests_MathParser.cpp MathParser.cpp MathParserComplex.cpp MathParserFactorInt.cpp MathParserRawResult.cpp /Fe:StressTests_MathParser.exe
 if errorlevel 1 goto End
-del /q StressTests_MathParser.obj MathParser.obj MathParserFactorInt.obj MathParserRawResult.obj >nul 2>&1
+del /q StressTests_MathParser.obj MathParser.obj MathParserComplex.obj MathParserFactorInt.obj MathParserRawResult.obj >nul 2>&1
 goto End
 
 :ErrorNoVcVarsAll

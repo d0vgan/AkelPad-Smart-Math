@@ -29,7 +29,7 @@ If those paths are clean, no backup is required.
 
 Create a backup **before** any edit, revert, reset, `git checkout` / `git restore` / `git stash push` that could lose work:
 
-1. **Required:** copy each affected file to `tools/backup/<filename>.<YYYYMMDD-HHMMSS>.bak` (create `tools/backup/` if needed). Use a filesystem copy — do not rely on git alone.
+1. **Required:** copy each affected file to `tools/backup/<filename>.<YYYYMMDD-HHMMSS>.bak` (create `tools/backup/` if needed). Use a byte-for-byte filesystem copy — do not rely on git alone, and do not rewrite CRLF/LF while copying. An edit or a stage checkpoint must not change the file's newline sequence (coding-standards "Line endings"). Restoring endings is not `git checkout` / `git restore` of the whole file.
 2. **Optional extra:** `git stash store -m "agent-backup-before-<task-summary>" $(git stash create)` records tracked changes without touching the working tree; only in addition to the file copy, and only when tracked files have changes (otherwise `git stash create` prints nothing and `store` fails). Never use `git stash push` for a backup: it reverts the files it stashes and skips untracked files.
 3. In the first progress note to the user, list the **exact** backup path(s).
 4. **Forbidden without explicit user request:** `git checkout HEAD -- <file>`, `git restore --source=HEAD <file>`, or any overwrite of the user’s uncommitted version. Recover from the timestamped copy or ask the user.

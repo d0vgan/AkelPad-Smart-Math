@@ -12,6 +12,7 @@ Authoritative detail: `.cursor/skills/mathparser-add-or-fix/flows/coding-standar
 
 - Use only `SmFloat` / `SmInt` / `SmUInt` and limits from `cpp/MathParserTypes.hpp` / `Inc/MathParserTypes.bi`. Never write `double`, `long long`, `int64_t`, `Double`, `LongInt`, `ULongInt`, or width literals like `2^53` / `9223372036854775807` in parser code outside marked `SM_FIXED_WIDTH` regions. Run `tools/check_type_literals.ps1 -Strict` when touching types/limits.
 - **ASCII in comments:** every comment byte in source/headers/tests must be `\x00-\x7F`. Replace non-ASCII before finishing.
+- **Line endings:** keep the file's existing newline sequence (coding-standards "Line endings"). Do not convert it. Restore endings when they no longer match, without changing the bytes of each line.
 - Prefer existing helpers; extend shared compare helpers for scalar compare/order/dedupe — no site-local float `<` / `==` for scalars.
 - Exact-int / exact-uint metadata: provenance preserve vs Bound-H MaybeExact promote — do not conflate (coding-standards).
 - No UB: use the checked overflow / sign-magnitude / float-to-int helpers from coding-standards.

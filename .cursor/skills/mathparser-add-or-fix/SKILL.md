@@ -86,6 +86,7 @@ Follow in order. Skip a step only when its trigger does not apply.
 - New stress cases live only in `tests/StressTest_MathParser.bas` and `cpp/tests/StressTests_MathParser.cpp` (combined stress suite), never in smoke / `Tests_MathParser`.
 - Integer metadata, helpers, string constants, and non-finite handling follow coding-standards; numeric edge rules follow numeric-behavior; USAGE stays end-user (usage-docs).
 - ASCII rule: comments in source/header files and all text in `USAGE_AND_SYNTAX.md` use only bytes `\x00-\x7F` (coding-standards / usage-docs / smoke-tests).
+- Line endings: keep each file's existing newline sequence; restore a mismatch without rewriting line bytes (coding-standards "Line endings").
 - Comparison / equality / ordering / dedupe paths use the shared compare helpers (and exact-int-aware unique hash); no site-local float `<`/`==` for scalars (numeric-behavior / coding-standards).
 - Array and `()` results follow empty-array-policy; implementation, tests, and docs agree with it.
 - User-function and lambda work covered both surfaces through the shared helpers (user-functions-and-lambdas flow).

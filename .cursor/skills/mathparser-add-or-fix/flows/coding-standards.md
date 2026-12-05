@@ -14,6 +14,10 @@ Architecture and design patterns while analyzing, planning, or editing: `.cursor
 - Reuse existing locals/state before adding temporaries.
 - Keep project indentation and clean nested blocks.
 
+## Line endings
+
+An edit keeps the newline sequence that file already uses (CRLF or LF). Do not convert the file. A new file uses the same sequence as the sibling it was split from, or as the other files of that kind in the same directory. When a working copy's endings differ from that established sequence, restore the endings and leave the bytes of each line alone. Restoring endings is not `git checkout` or `git restore` of the whole file.
+
 ## C++ class shape
 
 C++ helper placement follows `.cursor/skills/mathparser-add-or-fix/flows/cpp-class-design.md`: a `MathParser` method only when it reads or writes session state. Basic stays procedural; do not restructure `MathParser.bas` to match C++ types.

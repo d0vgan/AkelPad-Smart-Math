@@ -142,6 +142,69 @@ template <typename F>
 struct BaselineOr<F, true> {
   static constexpr F get(double baseline, F) { return baseline; }
 };
+
+/// Largest n with 10^n <= kUIntMax (19 for 64-bit).
+constexpr int maxPow10ExponentOfSmUInt() {
+  int n = 0;
+  SmUInt p = 1;
+  while (p <= kUIntMax / 10u) {
+    p *= 10u;
+    ++n;
+  }
+  return n;
+}
+/// Largest n with 10^n <= kIntMax (18 for 64-bit).
+constexpr int maxPow10ExponentOfInt() {
+  int n = 0;
+  SmInt p = 1;
+  while (p <= kIntMax / 10) {
+    p *= 10;
+    ++n;
+  }
+  return n;
+}
+/// Largest n with n! <= kIntMax (20 for 64-bit).
+constexpr int maxFactorialArgOfInt() {
+  int n = 0;
+  SmInt f = 1;
+  while (f <= kIntMax / static_cast<SmInt>(n + 1)) {
+    f *= static_cast<SmInt>(n + 1);
+    ++n;
+  }
+  return n;
+}
+
+// Same counts as smartmath::kPow10SmUIntCount and smartmath::kMaxFactorialArg, which are
+// published after this block and cannot be named from inside it.
+constexpr int kPow10TableCount = maxPow10ExponentOfSmUInt() + 1;
+constexpr int kFactorialTableLast = maxFactorialArgOfInt();
+
+struct Pow10SmUIntTable {
+  SmUInt v[kPow10TableCount];
+  constexpr Pow10SmUIntTable() : v() {
+    SmUInt p = 1;
+    for (int i = 0; i < kPow10TableCount; ++i) {
+      v[i] = p;
+      if (i + 1 < kPow10TableCount) {
+        p *= 10u;
+      }
+    }
+  }
+};
+struct FactorialIntTable {
+  SmInt v[kFactorialTableLast + 1];
+  constexpr FactorialIntTable() : v() {
+    SmInt f = 1;
+    for (int i = 0; i <= kFactorialTableLast; ++i) {
+      if (i > 0) {
+        f *= static_cast<SmInt>(i);
+      }
+      v[i] = f;
+    }
+  }
+};
+constexpr Pow10SmUIntTable kPow10SmUIntTableData{};
+constexpr FactorialIntTable kFactorialIntTableData{};
 }  // namespace detail
 
 template <typename F>
@@ -179,39 +242,6 @@ inline bool isFloatInSmUIntRange(SmFloat v) {
 }
 
 // ---- decimal digits of the integer type -------------------------------------------------------
-namespace detail {
-/// Largest n with 10^n <= kUIntMax (19 for 64-bit).
-constexpr int maxPow10ExponentOfSmUInt() {
-  int n = 0;
-  SmUInt p = 1;
-  while (p <= kUIntMax / 10u) {
-    p *= 10u;
-    ++n;
-  }
-  return n;
-}
-/// Largest n with 10^n <= kIntMax (18 for 64-bit).
-constexpr int maxPow10ExponentOfInt() {
-  int n = 0;
-  SmInt p = 1;
-  while (p <= kIntMax / 10) {
-    p *= 10;
-    ++n;
-  }
-  return n;
-}
-/// Largest n with n! <= kIntMax (20 for 64-bit).
-constexpr int maxFactorialArgOfInt() {
-  int n = 0;
-  SmInt f = 1;
-  while (f <= kIntMax / static_cast<SmInt>(n + 1)) {
-    f *= static_cast<SmInt>(n + 1);
-    ++n;
-  }
-  return n;
-}
-}  // namespace detail
-
 /// Number of decimal digits of kUIntMax (20 for 64-bit).
 constexpr int kUIntDigits10 = detail::maxPow10ExponentOfSmUInt() + 1;
 /// Number of entries in kPow10SmUInt: 10^0 ... 10^(kUIntDigits10-1), all fit SmUInt.
@@ -220,35 +250,8 @@ constexpr int kPow10SmUIntCount = kUIntDigits10;
 constexpr int kMaxFactorialArg = detail::maxFactorialArgOfInt();
 /// Largest n with 10^n <= kIntMax (18 for 64-bit): 10^n converts to SmInt without overflow.
 constexpr int kMaxPow10ExponentOfInt = detail::maxPow10ExponentOfInt();
-
-namespace detail {
-struct Pow10SmUIntTable {
-  SmUInt v[kPow10SmUIntCount];
-  constexpr Pow10SmUIntTable() : v() {
-    SmUInt p = 1;
-    for (int i = 0; i < kPow10SmUIntCount; ++i) {
-      v[i] = p;
-      if (i + 1 < kPow10SmUIntCount) {
-        p *= 10u;
-      }
-    }
-  }
-};
-struct FactorialIntTable {
-  SmInt v[kMaxFactorialArg + 1];
-  constexpr FactorialIntTable() : v() {
-    SmInt f = 1;
-    for (int i = 0; i <= kMaxFactorialArg; ++i) {
-      if (i > 0) {
-        f *= static_cast<SmInt>(i);
-      }
-      v[i] = f;
-    }
-  }
-};
-constexpr Pow10SmUIntTable kPow10SmUIntTableData{};
-constexpr FactorialIntTable kFactorialIntTableData{};
-}  // namespace detail
+static_assert(kPow10SmUIntCount == detail::kPow10TableCount, "pow10 table count");
+static_assert(kMaxFactorialArg == detail::kFactorialTableLast, "factorial table count");
 
 /// 10^i as SmUInt. Precondition: 0 <= i < kPow10SmUIntCount (checked by assert only; Basic Pow10SmUInt returns 1 outside).
 inline SmUInt pow10SmUInt(int i) {

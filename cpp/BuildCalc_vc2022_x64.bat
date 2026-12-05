@@ -19,7 +19,7 @@ call "%VC_ROOT%\Community\VC\Auxiliary\Build\vcvarsall.bat" %VCVARS_ARG%
 goto Building
 
 :Building
-cl /O2 /EHsc %* calc.cpp MathParser.cpp MathParserFactorInt.cpp MathParserRawResult.cpp /Fe:calc.exe
+cl /O2 /EHsc %* calc.cpp MathParser.cpp MathParserComplex.cpp MathParserFactorInt.cpp MathParserRawResult.cpp /Fe:calc.exe
 if errorlevel 1 exit /b 1
 goto End
 

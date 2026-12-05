@@ -181,7 +181,6 @@ private:
       std::string& ownedParseBuffer,
       bool& strippedTrailingSemicolon);
   bool tryConsumeCommaArgSeparator(EvalContext& ctx, bool& hasComma) const;
-  bool tryConsumeLogicalBinaryOperator(EvalContext& ctx, OperatorNameId keywordId, char symbol) const;
   bool parseParenthesizedExprList(
       EvalContext& ctx,
       std::vector<std::unique_ptr<Expr>>& outValues);
@@ -394,33 +393,8 @@ private:
   bool tryCompileSingleExpressionProgram(EvalContext& ctx, std::vector<AstStatement>& out);
   bool parseProgram(EvalContext& ctx, std::vector<AstStatement>& out);
   std::unique_ptr<Expr> parseExpression(EvalContext& ctx);
-  std::unique_ptr<Expr> parseOr(EvalContext& ctx);
-  std::unique_ptr<Expr> parseAnd(EvalContext& ctx);
-  std::unique_ptr<Expr> parseLogicalNot(EvalContext& ctx);
-  std::unique_ptr<Expr> parseCompare(EvalContext& ctx);
-  std::unique_ptr<Expr> parseLeftAssocBinary(
-      EvalContext& ctx,
-      std::unique_ptr<Expr> (MathParser::*parseOperand)(EvalContext&),
-      bool (MathParser::*tryConsumeOp)(EvalContext&, Expr::BinaryOp&),
-      bool setPercentFlag = false);
-  bool tryConsumeBitAndOp(EvalContext& ctx, Expr::BinaryOp& outOp);
-  bool tryConsumeBitXorOp(EvalContext& ctx, Expr::BinaryOp& outOp);
-  bool tryConsumeBitOrOp(EvalContext& ctx, Expr::BinaryOp& outOp);
-  bool tryConsumeShiftOp(EvalContext& ctx, Expr::BinaryOp& outOp);
-  bool tryConsumeAddSubOp(EvalContext& ctx, Expr::BinaryOp& outOp);
-  bool tryConsumeMulDivModOp(EvalContext& ctx, Expr::BinaryOp& outOp);
-  bool tryConsumeCompareOp(EvalContext& ctx, Expr::BinaryOp& outOp);
-  bool tryConsumeLogicalAndOp(EvalContext& ctx, Expr::BinaryOp& outOp);
-  bool tryConsumeLogicalOrOp(EvalContext& ctx, Expr::BinaryOp& outOp);
-  std::unique_ptr<Expr> parseBitOr(EvalContext& ctx);
-  std::unique_ptr<Expr> parseBitXor(EvalContext& ctx);
-  std::unique_ptr<Expr> parseBitAnd(EvalContext& ctx);
-  std::unique_ptr<Expr> parseShift(EvalContext& ctx);
-  std::unique_ptr<Expr> parseAddSub(EvalContext& ctx);
-  std::unique_ptr<Expr> parseMulDivMod(EvalContext& ctx);
-  std::unique_ptr<Expr> parsePower(EvalContext& ctx);
-  std::unique_ptr<Expr> parsePostfixPercent(EvalContext& ctx);
-  std::unique_ptr<Expr> parseUnary(EvalContext& ctx);
+  // operandMode 0: full expression from minPrec. 1: prefix/power body. 2: that body plus one postfix %.
+  std::unique_ptr<Expr> parsePrecedence(EvalContext& ctx, int minPrec, int operandMode = 0);
   std::unique_ptr<Expr> parseOneBracket(EvalContext& ctx, std::unique_ptr<Expr> base);
   std::unique_ptr<Expr> parseTrailingIndexes(EvalContext& ctx, std::unique_ptr<Expr> prim);
   std::unique_ptr<Expr> parsePrimary(EvalContext& ctx);

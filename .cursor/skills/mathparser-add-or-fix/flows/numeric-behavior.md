@@ -46,6 +46,8 @@ Every scalar comparison, ordering, or equality site must go through the shared e
 
 **Complex `exp`:** a non-finite part, or a finite imaginary angle outside that same trig bound, is `nan` (both parts). That matches principal complex power. `exp(0)` stays `1`.
 
+**Complex `acosh` of a real argument:** with complex support on, real `x` in `(-1, 1)` is `0 + acos(x)·i` (`acosh(0.5)` is `1.047197551196598i`, `acosh(0)` is `1.570796326794897i`, `acosh(-0.5)` is `2.094395102393195i`). Do not use `ln(z + sqrt(z-1)*sqrt(z+1))` on that interval: the magnitude is 1, and a hypot one ulp low becomes a real part of `-2^-53`. `acosh(1)` stays `0` and `acosh(-1)` stays `pi·i`. A nonzero imaginary part stays on the general path. Real-only mode still returns `nan` for `x < 1`.
+
 ## Exact-int promote vs false exact (Bound H)
 
 coding-standards owns the two-tier rule (provenance preserve vs float promote). Summary for numeric tests:

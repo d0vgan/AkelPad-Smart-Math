@@ -30,7 +30,7 @@ CPP = ROOT / "cpp"
 WEB = TOOLS / "web"
 WASM_TESTS = TOOLS / "_wasm-tests"
 
-PARSER_SOURCES = ["MathParser.cpp", "MathParserFactorInt.cpp", "MathParserRawResult.cpp"]
+PARSER_SOURCES = ["MathParser.cpp", "MathParserComplex.cpp", "MathParserFactorInt.cpp", "MathParserRawResult.cpp"]
 STATIC_FILES = ["index.html", "app.js", "style.css"]
 
 # The parser recurses per nesting level; Emscripten's default 64 KB stack is far below MSVC's 1 MB.
