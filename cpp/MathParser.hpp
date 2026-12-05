@@ -109,6 +109,10 @@ public:
   bool getSupportComplexNumbers() const;
   void setSupportTimeValues(bool enabled);
   bool getSupportTimeValues() const;
+#if SMARTMATH_TIME_VALUES
+  void installTimeUnitVariables();
+  void eraseTimeUnitVariables();
+#endif
   void setSupportLambdaFunctions(bool enabled);
   bool getSupportLambdaFunctions() const;
   /** Test-only: when > 0, replaces the nest soft limit for subsequent evaluates; 0 restores default. */
@@ -503,14 +507,20 @@ private:
       std::vector<EvalValue::ScalarValue>& vals,
       bool& isLambda,
       bool& emptyArray) const;
-  EvalValue evalUnaryCallableOnScalar(
+  /// sortby / filter share one heap trampoline so nested lambdas and UDF keys do not OS-recurse.
+  enum class HoUnaryOp { Sortby, Filter };
+  EvalValue evalBuiltinHoUnary(
+      EvalContext& ctx,
+      HoUnaryOp op,
+      const std::string& fnName,
+      const std::vector<EvalValue>& args,
+      const std::unordered_map<std::string, EvalValue>* scopedVars);
+  bool ensureHoLambdaProgram(
       EvalContext& ctx,
       const EvalValue& fnArg,
-      bool isLambda,
       const EvalValue::ScalarValue& elem,
-      const std::unordered_map<std::string, EvalValue>* scopedVars,
-      const char* expectsUnaryFunction,
-      LambdaProgramCache* lambdaCache = nullptr);
+      const std::unordered_map<std::string, EvalValue>* parentScopedVars,
+      LambdaProgramCache& cache);
   EvalValue builtinSortby(
       EvalContext& ctx,
       const std::string& fnName,
@@ -534,6 +544,14 @@ private:
       const std::vector<EvalValue>& args,
       const std::unordered_map<std::string, EvalValue>* scopedVars);
   enum class CmpScalarIncompatiblePolicy { SetError, SortUniqueReturnOne, SortLess, SortGreater };
+  bool lexCompareEvalValuesWalk(
+      EvalContext& ctx,
+      const EvalValue& a,
+      const EvalValue& b,
+      int& cmpOut,
+      CmpScalarIncompatiblePolicy policy,
+      bool treatUnorderedNan,
+      bool& unorderedNanHit) const;
   bool tryLexicographicCompareEvalValues(
       EvalContext& ctx,
       const EvalValue& a,

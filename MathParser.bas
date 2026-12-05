@@ -26,15 +26,41 @@ private function CrtLibm() as any ptr
   return h
 end function
 
+'' cdecl CRT sin/cos (not FB fsin/fcos). FailCrtLibmResolve / MakeNaN are defined later.
+declare function MakeNaN() as SmFloat
+declare sub FailCrtLibmResolve()
+
+private function ResolveCdeclLibm(byref symbol as string) as any ptr
+  dim h as any ptr = CrtLibm()
+  if h = 0 then return 0
+  return dylibsymbol(h, symbol)
+end function
+
 private function LibSin(byval x as SmFloat) as SmFloat
   static fn as function cdecl(byval as double) as double = 0
-  if fn = 0 then fn = dylibsymbol(CrtLibm(), "sin")
+  static resolveFailed as Boolean = FALSE
+  if fn = 0 andalso resolveFailed = FALSE then
+    fn = ResolveCdeclLibm("sin")
+    if fn = 0 then resolveFailed = TRUE
+  end if
+  if fn = 0 then
+    FailCrtLibmResolve()
+    return MakeNaN()
+  end if
   return fn(x)
 end function
 
 private function LibCos(byval x as SmFloat) as SmFloat
   static fn as function cdecl(byval as double) as double = 0
-  if fn = 0 then fn = dylibsymbol(CrtLibm(), "cos")
+  static resolveFailed as Boolean = FALSE
+  if fn = 0 andalso resolveFailed = FALSE then
+    fn = ResolveCdeclLibm("cos")
+    if fn = 0 then resolveFailed = TRUE
+  end if
+  if fn = 0 then
+    FailCrtLibmResolve()
+    return MakeNaN()
+  end if
   return fn(x)
 end function
 '' SM_FIXED_WIDTH_END
@@ -1382,6 +1408,10 @@ private sub SetParseErrorById(byval id as ParseErrorId)
   SetParseError(msg)
 end sub
 
+private sub FailCrtLibmResolve()
+  SetParseErrorById(PARSE_ERR_NUMERIC_ERROR_IN_EXPRESSION)
+end sub
+
 private sub AppendUniqueName(byref listText as String, byref n as String)
   dim token as String = "," & listText & ","
   if instr(token, "," & n & ",") > 0 then exit sub
@@ -2054,6 +2084,16 @@ private function quickMult10(byval x as SmUInt) as SmUInt
   return (x shl 3) + (x shl 1)
 end function
 
+private sub AccumulateSmUIntDecimalDigit(byref acc as SmUInt, byval digit as Integer, byref overflow as Boolean, byval maxDiv10 as SmUInt, byval maxMod10 as Integer)
+  if overflow then exit sub
+  if (acc > maxDiv10) orelse (acc = maxDiv10 andalso digit > maxMod10) then
+    overflow = TRUE
+    acc = 0
+  else
+    acc = quickMult10(acc) + SmCUInt(digit)
+  end if
+end sub
+
 private function TryMult10OnceChecked(byval x as SmUInt, byref outV as SmUInt) as Boolean
   if x > (SM_UINT_MAX \ SmCUInt(10)) then return FALSE
   outV = quickMult10(x)
@@ -2590,11 +2630,6 @@ end function
 
 private function UniqueHashKeyMix(byval h1 as SmUInt, byval h2 as SmUInt) as SmUInt
   return h1 xor (h2 + &h9e3779b9u + (h1 shl 6) + (h1 shr 2))
-end function
-
-'' Combine real/imag float keys the same way as C++ CartesianKeyHash (unique complex path).
-private function UniqueHashKeyFromCartesian(byval re as SmFloat, byval im as SmFloat) as SmUInt
-  return UniqueHashKeyMix(UniqueHashKeyFromFloat(re), UniqueHashKeyFromFloat(im))
 end function
 
 '' Hash a real scalar: exact sign+magnitude when |shadow| >= 2^mantissa and metadata exists.
@@ -4079,6 +4114,7 @@ private function UdfBodyCallsDefinedFunction(byref bodyText as String, byref fnN
 end function
 
 declare function TryValidateUserFunctionBodyExpression(byref body as String, fnParams() as String, byref errText as String) as Boolean
+declare sub SetRecursiveUserFunctionCallError(byref fnName as String)
 
 private function UdfBodyIsEmptyTupleLiteral(byref body as string) as Boolean
   dim t as string = trim(body)
@@ -4094,11 +4130,38 @@ private function UdfBodyIsEmptyTupleLiteral(byref body as string) as Boolean
   return TRUE
 end function
 
+'' Shared empty-body rule for named defs, lambda finalize, and HO lambda push.
+private function BodyIsEffectivelyEmpty(byref body as string) as Boolean
+  return (len(trim(body)) = 0) orelse UdfBodyIsEmptyTupleLiteral(body)
+end function
+
+private function CountedStringArrayLen(arr() as string) as Integer
+  if ubound(arr) < lbound(arr) then return 0
+  return ubound(arr) - lbound(arr) + 1
+end function
+
+private function EvalArgCount(args() as EvalValue) as Integer
+  if ubound(args) < lbound(args) then return 0
+  return ubound(args) - lbound(args) + 1
+end function
+
+'' TRUE when a recursive call of this name was reported (error already set).
+private function UdfRecursionNameBlocked(byref fnName as String, byref lowNm as String) as Boolean
+  dim si as Integer
+  for si = 0 to gSession.udfCallStackSp - 1
+    if gSession.udfCallStack(si) = lowNm then
+      SetRecursiveUserFunctionCallError(fnName)
+      return TRUE
+    end if
+  next si
+  return FALSE
+end function
+
 private function TryValidateUserFunctionDefinition(byref fnName as String, fnParams() as String, byref body as String, byref errText as String) as Boolean
   if TryValidateUserFunctionDefinitionNames(fnName, fnParams(), errText) = FALSE then
     return FALSE
   end if
-  if len(trim(body)) = 0 orelse UdfBodyIsEmptyTupleLiteral(body) then
+  if BodyIsEffectivelyEmpty(body) then
     errText = FB_STR_FUNCTION_BODY_IS_EMPTY
     return FALSE
   end if
@@ -4510,7 +4573,7 @@ private function ValidateBuiltinCallArity(byval fnId as Integer, byref fnName as
   dim maxArgs as Integer = 0
   GetBuiltinArity(fnId, minArgs, maxArgs)
   if minArgs < 0 then return TRUE
-  return ValidateCallArity(minArgs, maxArgs, ubound(args) + 1, fnName)
+  return ValidateCallArity(minArgs, maxArgs, EvalArgCount(args()), fnName)
 end function
 
 private sub SetScalarValuesError(byref fnName as String)
@@ -5055,10 +5118,6 @@ end sub
 private sub SetFunctionBodyIsEmptyError()
   SetParseError(FB_STR_FUNCTION_BODY_IS_EMPTY)
 end sub
-
-private function InlineLambdaBodyIsEffectivelyEmpty(byref body as string) as Boolean
-  return (len(trim(body)) = 0) orelse UdfBodyIsEmptyTupleLiteral(body)
-end function
 
 private sub SetValidationError(byref errText as String)
   SetParseError(errText)
@@ -6126,14 +6185,8 @@ private function EvaluateUserFunction(byref fnName as String, args() as EvalValu
   dim idx as Integer = FindFunctionIndex(fnName)
   if idx < 0 then return FALSE
 
-  dim pCount as Integer = 0
-  if ubound(userFunctions(idx).params) >= lbound(userFunctions(idx).params) then
-    pCount = ubound(userFunctions(idx).params) - lbound(userFunctions(idx).params) + 1
-  end if
-  dim aCount as Integer = 0
-  if ubound(args) >= lbound(args) then
-    aCount = ubound(args) - lbound(args) + 1
-  end if
+  dim pCount as Integer = CountedStringArrayLen(userFunctions(idx).params())
+  dim aCount as Integer = EvalArgCount(args())
   if pCount <> aCount then
     SetExactArgCountError(fnName, pCount, aCount)
     return TRUE
@@ -6142,13 +6195,7 @@ private function EvaluateUserFunction(byref fnName as String, args() as EvalValu
   if NestCheckEvalDepth(fnName) = FALSE then return TRUE
 
   dim lowNm as String = lcase(fnName)
-  dim si as Integer
-  for si = 0 to gSession.udfCallStackSp - 1
-    if gSession.udfCallStack(si) = lowNm then
-      SetRecursiveUserFunctionCallError(fnName)
-      return TRUE
-    end if
-  next si
+  if UdfRecursionNameBlocked(fnName, lowNm) then return TRUE
   if gSession.udfCallStackSp >= BoundEvalDepthMaxEffective() orelse gSession.udfCallStackSp >= UDF_CALL_STACK_MAX then
     SetParseErrorById(PARSE_ERR_USER_FUNCTION_CALL_STACK_OVERFLOW)
     return TRUE
@@ -6170,40 +6217,6 @@ private function EvaluateUserFunction(byref fnName as String, args() as EvalValu
   dim evalError as Boolean = EvaluateBoundBody(userFunctions(idx).params(), 0, args(), 0, pCount, userFunctions(idx).expr, FALSE, FALSE, outV)
   gSession.boundEvalDepth -= 1
   gSession.udfCallStackSp -= 1
-  if evalError then gSession.parseError = TRUE
-  return TRUE
-end function
-
-private function EvaluateInlineLambda(fnParams() as string, byref lambdaBodyTxt as string, args() as EvalValue, byref outV as EvalValue) as Boolean
-  dim pCount as Integer = 0
-  if ubound(fnParams) >= lbound(fnParams) then pCount = ubound(fnParams) - lbound(fnParams) + 1
-  dim aCount as Integer = 0
-  if ubound(args) >= lbound(args) then aCount = ubound(args) - lbound(args) + 1
-  dim lamErrName as string = "lambda"
-  if pCount <> aCount then
-    SetExactArgCountError(lamErrName, pCount, aCount)
-    return TRUE
-  end if
-  if InlineLambdaBodyIsEffectivelyEmpty(lambdaBodyTxt) then
-    SetFunctionBodyIsEmptyError()
-    return TRUE
-  end if
-
-  if NestCheckEvalDepth(lamErrName) = FALSE then return TRUE
-
-  if NestCanYield() then
-    dim waitOff as Integer = NestTakeCallWaitOffset()
-    if NestTryResumeMemoAt(waitOff, outV) then return TRUE
-    if NestPushLambdaFrame(lambdaBodyTxt, fnParams(), lbound(fnParams), args(), lbound(args), pCount, waitOff, TRUE, TRUE) = FALSE then
-      return TRUE
-    end if
-    return TRUE
-  end if
-
-  '' Idle ROOT trampoline (sortby/filter HO normally NestPushLambdaFrame instead).
-  gSession.boundEvalDepth += 1
-  dim evalError as Boolean = EvaluateBoundBody(fnParams(), lbound(fnParams), args(), lbound(args), pCount, lambdaBodyTxt, TRUE, TRUE, outV)
-  gSession.boundEvalDepth -= 1
   if evalError then gSession.parseError = TRUE
   return TRUE
 end function
@@ -9117,10 +9130,6 @@ private const MAP_BINARY_OP_NUMERIC as Integer = 1
 private const MAP_BINARY_OP_SMINT as Integer = 2
 private const MAP_BINARY_OP_SCALAR_MATH as Integer = 3
 
-private const BSD_NUMERIC as Integer = 1
-private const BSD_INT as Integer = 2
-private const BSD_SCALAR_MATH as Integer = 3
-
 declare function ValueApplyBinaryTimeAware(byref leftV as EvalValue, byref rightV as EvalValue, byval op as UByte, byref outV as EvalValue) as Boolean
 
 declare function MapBinaryBroadcastScalarsImpl( _
@@ -9169,19 +9178,16 @@ private function ApplyBinaryEvalPolicy(byval kind as Integer, byref leftV as Eva
       return ApplyStatusFromBoolean(gSession.parseError = FALSE)
     end if
   end if
-  if kind = BSD_INT then
+  if kind = MAP_BINARY_OP_SMINT then
     if RejectSmIntBinaryOperands(leftV, rightV, intOp = OP_BIT_MOD) then
       return APPLY_FAIL
     end if
   end if
-  dim mode as Integer = MAP_BINARY_OP_NUMERIC
   select case kind
-    case BSD_NUMERIC: mode = MAP_BINARY_OP_NUMERIC
-    case BSD_INT: mode = MAP_BINARY_OP_SMINT
-    case BSD_SCALAR_MATH: mode = MAP_BINARY_OP_SCALAR_MATH
-    case else: return APPLY_FAIL
+    case MAP_BINARY_OP_NUMERIC, MAP_BINARY_OP_SMINT, MAP_BINARY_OP_SCALAR_MATH
+      return MapBinaryBroadcastScalarsImpl(FALSE, kind, leftV, rightV, op, intOp, fnId, outV)
   end select
-  return MapBinaryBroadcastScalarsImpl(FALSE, mode, leftV, rightV, op, intOp, fnId, outV)
+  return APPLY_FAIL
 end function
 
 private function TryMapBinaryPair(byval mode as Integer, byref leftS as ScalarValue, byref rightS as ScalarValue, byval op as UByte, byval intOp as OperatorBitNameId, byval fnId as Integer, byref outV as EvalValue) as Integer
@@ -9348,7 +9354,7 @@ private function ValueApplyBinaryTimeAware(byref leftV as EvalValue, byref right
 end function
 
 private function ValueApplyBinary(byref leftV as EvalValue, byref rightV as EvalValue, byval op as UByte, byref outV as EvalValue) as Boolean
-  return ApplyBinaryEvalPolicy(BSD_NUMERIC, leftV, rightV, op, OP_BIT_NONE, -1, outV, FALSE) = APPLY_OK
+  return ApplyBinaryEvalPolicy(MAP_BINARY_OP_NUMERIC, leftV, rightV, op, OP_BIT_NONE, -1, outV, FALSE) = APPLY_OK
 end function
 
 private function ApplyScalarBinaryMathFunctionScalars(byref leftS as ScalarValue, byref rightS as ScalarValue, byval fnId as Integer, byref outV as EvalValue) as Boolean
@@ -9420,7 +9426,7 @@ private function ApplyScalarBinaryMathFunctionScalars(byref leftS as ScalarValue
 end function
 
 private function ApplyScalarBinaryMathFunctionValues(byref leftV as EvalValue, byref rightV as EvalValue, byval fnId as Integer, byref outV as EvalValue) as Boolean
-  return ApplyBinaryEvalPolicy(BSD_SCALAR_MATH, leftV, rightV, 0, OP_BIT_NONE, fnId, outV, FALSE) = APPLY_OK
+  return ApplyBinaryEvalPolicy(MAP_BINARY_OP_SCALAR_MATH, leftV, rightV, 0, OP_BIT_NONE, fnId, outV, FALSE) = APPLY_OK
 end function
 
 private const FLOAT_MOD_SKIP as Integer = 0
@@ -9593,7 +9599,7 @@ private function ValueApplyBinarySmIntScalars(byref leftS as ScalarValue, byref 
 end function
 
 private function ValueApplyBinarySmInt(byref leftV as EvalValue, byref rightV as EvalValue, byval op as OperatorBitNameId, byref outV as EvalValue) as Integer
-  return ApplyBinaryEvalPolicy(BSD_INT, leftV, rightV, 0, op, -1, outV, FALSE)
+  return ApplyBinaryEvalPolicy(MAP_BINARY_OP_SMINT, leftV, rightV, 0, op, -1, outV, FALSE)
 end function
 
 '' Three-way compare of two sign-magnitude integers (zero is never negative).
@@ -9917,11 +9923,6 @@ private function CompareEvalValuesEx(byref leftV as EvalValue, byref rightV as E
   return TRUE
 end function
 
-private function CompareEvalValues(byref leftV as EvalValue, byref rightV as EvalValue, byref cmp as Integer) as Boolean
-  dim unorderedNan as Boolean
-  return CompareEvalValuesEx(leftV, rightV, cmp, FALSE, FALSE, unorderedNan)
-end function
-
 private function ComparisonOpIsTrue(byval op as OperatorCmpNameId, byval cmp as Integer) as Boolean
   select case op
     case OP_CMP_EQ
@@ -10027,7 +10028,7 @@ private function ApplyBinaryParserOp(byref leftV as EvalValue, byref rightV as E
     ValueSetSmInt(outV, 0)
     return TRUE
   end if
-  if ApplyBinaryEvalPolicy(BSD_NUMERIC, leftV, rightV, op, OP_BIT_NONE, -1, outV, TRUE) <> APPLY_OK then
+  if ApplyBinaryEvalPolicy(MAP_BINARY_OP_NUMERIC, leftV, rightV, op, OP_BIT_NONE, -1, outV, TRUE) <> APPLY_OK then
     SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
     return FALSE
   end if
@@ -11171,7 +11172,7 @@ private function TryFinalizeUnaryInlineLambda(fnParams() as string, byref body a
     return FALSE
   end if
   if gSession.inlineLambdaSyntaxCheck then
-    if InlineLambdaBodyIsEffectivelyEmpty(body) then
+    if BodyIsEffectivelyEmpty(body) then
       SetFunctionBodyIsEmptyError()
       return FALSE
     end if
@@ -11845,14 +11846,11 @@ end function
 
 private function NestHoPushLambda(byval fr as NestHoContFrame ptr, byref elem as ScalarValue) as Boolean
   with fr->hoFnArg
-    if InlineLambdaBodyIsEffectivelyEmpty(.lambdaBody) then
+    if BodyIsEffectivelyEmpty(.lambdaBody) then
       SetFunctionBodyIsEmptyError()
       return FALSE
     end if
-    dim pCount as Integer = 0
-    if ubound(.lambdaParams) >= lbound(.lambdaParams) then
-      pCount = ubound(.lambdaParams) - lbound(.lambdaParams) + 1
-    end if
+    dim pCount as Integer = CountedStringArrayLen(.lambdaParams())
     dim la(0 to 0) as EvalValue
     la(0).kind = VK_SCALAR
     la(0).scalarValue = elem
@@ -11868,22 +11866,13 @@ private function NestHoPushUdf(byval fr as NestHoContFrame ptr, byref elem as Sc
     SetParseError(FB_STR_UNKNOWN_FUNCTION_COLON & fnName)
     return FALSE
   end if
-  dim pCount as Integer = 0
-  if ubound(userFunctions(idx).params) >= lbound(userFunctions(idx).params) then
-    pCount = ubound(userFunctions(idx).params) - lbound(userFunctions(idx).params) + 1
-  end if
+  dim pCount as Integer = CountedStringArrayLen(userFunctions(idx).params())
   if pCount <> 1 then
     SetExactArgCountError(fnName, pCount, 1)
     return FALSE
   end if
   dim lowNm as String = lcase(fnName)
-  dim si as Integer
-  for si = 0 to gSession.udfCallStackSp - 1
-    if gSession.udfCallStack(si) = lowNm then
-      SetRecursiveUserFunctionCallError(fnName)
-      return FALSE
-    end if
-  next si
+  if UdfRecursionNameBlocked(fnName, lowNm) then return FALSE
   dim la(0 to 0) as EvalValue
   la(0).kind = VK_SCALAR
   la(0).scalarValue = elem
@@ -11973,41 +11962,30 @@ private function NestHoTryBegin(byval op as Integer, byref fnArg as EvalValue, b
   return TRUE
 end function
 
-private function TryBuiltinFilter(byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
-  if ValidateBuiltinCallArity(FUNC_FILTER, fnName, args()) = FALSE then return TRUE
+private function TryBuiltinHoUnary(byval fnId as Integer, byval hoOp as Integer, byref fnName as String, byref expectsOne as String, byref expectsUnary as String, args() as EvalValue, byref outV as EvalValue) as Boolean
+  if ValidateBuiltinCallArity(fnId, fnName, args()) = FALSE then return TRUE
   dim vals() as ScalarValue
-  dim predIsLambda as Boolean
+  dim isLambda as Boolean
   dim c as Integer
-  dim prep as Integer = PrepareUnaryCallableScalars(fnName, args(0), args(1), FB_STR_FILTER_EXPECTS_ONE_FUNCTION, FB_STR_FILTER_EXPECTS_UNARY_FUNCTION, vals(), predIsLambda, c)
+  dim prep as Integer = PrepareUnaryCallableScalars(fnName, args(0), args(1), expectsOne, expectsUnary, vals(), isLambda, c)
   if prep = 2 then
     ValueInitArrayLike(outV, 0, -1)
     return TRUE
   end if
   if prep <> 0 then return TRUE
-  '' HO-only: filter/sortby run under NestRun (NestCanYield). Syntax-check never reaches here
-  '' (ParseCallInIifSyntaxCheck). FALSE is defensive-unreachable.
-  if NestHoTryBegin(NEST_HO_FILTER, args(1), predIsLambda, vals(), c, FB_STR_FILTER_EXPECTS_UNARY_FUNCTION, outV) = FALSE then
+  '' HO-only: filter/sortby run under NestRun (NestCanYield). Syntax-check never reaches here.
+  if NestHoTryBegin(hoOp, args(1), isLambda, vals(), c, expectsUnary, outV) = FALSE then
     ValueInitArrayLike(outV, 0, -1)
   end if
   return TRUE
 end function
 
+private function TryBuiltinFilter(byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
+  return TryBuiltinHoUnary(FUNC_FILTER, NEST_HO_FILTER, fnName, FB_STR_FILTER_EXPECTS_ONE_FUNCTION, FB_STR_FILTER_EXPECTS_UNARY_FUNCTION, args(), outV)
+end function
+
 private function TryBuiltinSortby(byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
-  if ValidateBuiltinCallArity(FUNC_SORTBY, fnName, args()) = FALSE then return TRUE
-  dim vals() as ScalarValue
-  dim keyIsLambda as Boolean
-  dim c as Integer
-  dim prep as Integer = PrepareUnaryCallableScalars(fnName, args(0), args(1), FB_STR_SORTBY_EXPECTS_ONE_FUNCTION, FB_STR_SORTBY_EXPECTS_UNARY_FUNCTION, vals(), keyIsLambda, c)
-  if prep = 2 then
-    ValueInitArrayLike(outV, 0, -1)
-    return TRUE
-  end if
-  if prep <> 0 then return TRUE
-  '' HO-only (same Strategy as filter); see TryBuiltinFilter.
-  if NestHoTryBegin(NEST_HO_SORTBY, args(1), keyIsLambda, vals(), c, FB_STR_SORTBY_EXPECTS_UNARY_FUNCTION, outV) = FALSE then
-    ValueInitArrayLike(outV, 0, -1)
-  end if
-  return TRUE
+  return TryBuiltinHoUnary(FUNC_SORTBY, NEST_HO_SORTBY, fnName, FB_STR_SORTBY_EXPECTS_ONE_FUNCTION, FB_STR_SORTBY_EXPECTS_UNARY_FUNCTION, args(), outV)
 end function
 
 private sub SortScalarValueArray(a() as ScalarValue)
@@ -12506,10 +12484,7 @@ private function TryAggregateFoldByMode(byval mode as AggregateFoldMode, byval f
   if TryFinishEmptyAggregate(args(), fnName, outV) then return TRUE
   select case mode
   case AFM_COMPLEX
-  if ubound(args) = -1 then
-    SetAtLeastOneArgError(fnName)
-    return TRUE
-  end if
+  '' Empty args already handled by TryFinishEmptyAggregate above.
   if ubound(args) = 0 andalso args(0).kind = VK_SCALAR then
     outV = args(0)
     return TRUE
@@ -13259,10 +13234,7 @@ private function ParseCallInIifSyntaxCheck(byref fnName as String) as EvalValue
     else
       dim udfIdx as Integer = FindFunctionIndex(fnName)
       if udfIdx >= 0 then
-        dim pCount as Integer = 0
-        if ubound(userFunctions(udfIdx).params) >= lbound(userFunctions(udfIdx).params) then
-          pCount = ubound(userFunctions(udfIdx).params) - lbound(userFunctions(udfIdx).params) + 1
-        end if
+        dim pCount as Integer = CountedStringArrayLen(userFunctions(udfIdx).params())
         if pCount <> argsCount then
           SetExactArgCountError(fnName, pCount, argsCount)
           return outV
@@ -13548,14 +13520,7 @@ private function ParseScalarNumericValue(byref n as EvalValue) as Boolean
         intPartStarted = TRUE
       end if
       if intPartStarted then
-        if not decIntOverflow then
-          if (decIntAcc > SMUINT_MAX_DIV10) orelse (decIntAcc = SMUINT_MAX_DIV10 andalso digit > SMUINT_MAX_MOD10) then
-            decIntOverflow = TRUE
-            decIntAcc = 0
-          else
-            decIntAcc = quickMult10(decIntAcc) + SmCUInt(digit)
-          end if
-        end if
+        AccumulateSmUIntDecimalDigit(decIntAcc, digit, decIntOverflow, SMUINT_MAX_DIV10, SMUINT_MAX_MOD10)
         numIntDigits += 1
       end if
       gSession.pStream += 1
@@ -13568,14 +13533,7 @@ private function ParseScalarNumericValue(byref n as EvalValue) as Boolean
       while gSession.pStream[0] >= CHAR_DIGIT_0 andalso gSession.pStream[0] <= CHAR_DIGIT_9
         dim digit as Integer = (gSession.pStream[0] - CHAR_DIGIT_0)
         hasDigit = TRUE
-        if not decIntOverflow then
-          if (decFracAcc > SMUINT_MAX_DIV10) orelse (decFracAcc = SMUINT_MAX_DIV10 andalso digit > SMUINT_MAX_MOD10) then
-            decIntOverflow = TRUE
-            decFracAcc = 0
-          else
-            decFracAcc = quickMult10(decFracAcc) + SmCUInt(digit)
-          end if
-        end if
+        AccumulateSmUIntDecimalDigit(decFracAcc, digit, decIntOverflow, SMUINT_MAX_DIV10, SMUINT_MAX_MOD10)
         numFracDigits += 1
         gSession.pStream += 1
       wend
@@ -14418,6 +14376,25 @@ private sub ResetTopLevelEvaluationState(byref exprInput as String)
   RawResultClear(gSession.lastRawResult)
 end sub
 
+private sub RawCartesianAssignExactInt(byval n as SmInt, byref outC as RawCartesianScalar)
+  outC.kind = RSK_SMINT
+  outC.intValue = n
+end sub
+
+private sub RawCartesianAssignExactUInt(byval u as SmUInt, byref outC as RawCartesianScalar)
+  outC.kind = RSK_SMUINT
+  outC.uintValue = u
+end sub
+
+'' Imaginary uint may still fit SmInt; real path keeps full SmUInt when that is the provenance kind.
+private sub RawCartesianAssignExactUIntPreferInt(byval u as SmUInt, byref outC as RawCartesianScalar)
+  if u <= SM_INT_MAX_U then
+    RawCartesianAssignExactInt(SmCInt(u), outC)
+  else
+    RawCartesianAssignExactUInt(u, outC)
+  end if
+end sub
+
 private sub RawCartesianFromScalarValue(byref sv as ScalarValue, byval imagPart as Boolean, byref outC as RawCartesianScalar)
   ScalarRepairExactMetadata(sv)
   outC.kind = RSK_SMFLOATING
@@ -14443,23 +14420,19 @@ private sub RawCartesianFromScalarValue(byref sv as ScalarValue, byval imagPart 
       end if
     end if
     if ScalarExactSmIntValid(sv) then
-      outC.kind = RSK_SMINT
-      outC.intValue = sv.exactInt
+      RawCartesianAssignExactInt(sv.exactInt, outC)
       exit sub
     end if
     if ScalarExactSmUIntValid(sv) then
-      outC.kind = RSK_SMUINT
-      outC.uintValue = sv.exactUInt
+      RawCartesianAssignExactUInt(sv.exactUInt, outC)
       exit sub
     end if
     if sv.scalarStorageKind = SSK_SMINT then
-      outC.kind = RSK_SMINT
-      outC.intValue = sv.exactInt
+      RawCartesianAssignExactInt(sv.exactInt, outC)
       exit sub
     end if
     if sv.scalarStorageKind = SSK_SMUINT then
-      outC.kind = RSK_SMUINT
-      outC.uintValue = sv.exactUInt
+      RawCartesianAssignExactUInt(sv.exactUInt, outC)
       exit sub
     end if
     outC.kind = RSK_SMFLOATING
@@ -14473,30 +14446,18 @@ private sub RawCartesianFromScalarValue(byref sv as ScalarValue, byval imagPart 
     end if
   end if
   if ScalarImagExactSmIntValid(sv) then
-    outC.kind = RSK_SMINT
-    outC.intValue = sv.imagExactInt
+    RawCartesianAssignExactInt(sv.imagExactInt, outC)
     exit sub
   end if
   if ScalarImagExactSmUIntValid(sv) then
-    if sv.imagExactUInt <= SM_INT_MAX_U then
-      outC.kind = RSK_SMINT
-      outC.intValue = SmCInt(sv.imagExactUInt)
-    else
-      outC.kind = RSK_SMUINT
-      outC.uintValue = sv.imagExactUInt
-    end if
+    RawCartesianAssignExactUIntPreferInt(sv.imagExactUInt, outC)
     exit sub
   end if
   if sv.imagExactInt <> 0 orelse sv.imagExactUInt <> 0 then
     if sv.imagExactInt <> 0 then
-      outC.kind = RSK_SMINT
-      outC.intValue = sv.imagExactInt
-    elseif sv.imagExactUInt <= SM_INT_MAX_U then
-      outC.kind = RSK_SMINT
-      outC.intValue = SmCInt(sv.imagExactUInt)
+      RawCartesianAssignExactInt(sv.imagExactInt, outC)
     else
-      outC.kind = RSK_SMUINT
-      outC.uintValue = sv.imagExactUInt
+      RawCartesianAssignExactUIntPreferInt(sv.imagExactUInt, outC)
     end if
     exit sub
   end if

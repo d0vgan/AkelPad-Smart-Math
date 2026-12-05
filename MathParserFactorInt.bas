@@ -122,21 +122,6 @@ private function AddModU64(byval a as ULongInt, byval b as ULongInt, byval modN 
   return a + b
 end function
 
-private function MulModU64AddDouble(byval a as ULongInt, byval b as ULongInt, byval modN as ULongInt) as ULongInt
-  if modN <= 1ull then return 0ull
-  dim res as ULongInt = 0
-  a = a mod modN
-  while b > 0ull
-    if (b and 1ull) <> 0ull then
-      res = AddModU64(res, a, modN)
-    end if
-    b = b shr 1
-    if b = 0ull then exit while
-    a = AddModU64(a, a, modN)
-  wend
-  return res
-end function
-
 '' (hi:lo) % modN via shifting lo bits into (hi % modN).
 private function RemU128(byval hi as ULongInt, byval lo as ULongInt, byval modN as ULongInt) as ULongInt
   if modN <= 1ull then return 0ull
@@ -159,7 +144,7 @@ private function MulModU64(byval a as ULongInt, byval b as ULongInt, byval modN 
   if a > 0ull andalso b <= &hFFFFFFFFFFFFFFFFull \ a then
     return (a * b) mod modN
   end if
-  '' 32x32->64 limb product, then RemU128 (avoids bit-serial MulModU64AddDouble on the hot path).
+  '' 32x32->64 limb product, then RemU128 (avoids a bit-serial mulmod fallback on the hot path).
   dim a0 as ULongInt = a and &hFFFFFFFFull
   dim a1 as ULongInt = a shr 32
   dim b0 as ULongInt = b and &hFFFFFFFFull

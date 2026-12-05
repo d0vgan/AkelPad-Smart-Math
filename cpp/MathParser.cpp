@@ -31,7 +31,6 @@ using smartmath_internal::tryMulExactSmIntSquare;
 using smartmath_internal::tryGetExactSignedIntNoSmUIntWrapScalarStrict;
 using smartmath_internal::ArrayIndexIntKind;
 using smartmath_internal::classifyArrayIndexInt;
-using smartmath_internal::tryGetArrayIndexIntFromScalarValue;
 using smartmath_internal::normalizePythonSliceBounds;
 using smartmath_internal::estimateSliceItemCount;
 using smartmath_internal::tryResolveArrayIndex;
@@ -2264,11 +2263,38 @@ bool bodyIsEffectivelyEmpty(const std::string& bodyExpr) {
   return true;
 }
 
+// Shared callable call-entry checks (UDF vs lambda keep their own check order).
+bool failExactCallableArity(
+    smartmath_internal::EvalContext& ctx,
+    const std::string& displayName,
+    std::size_t argc,
+    std::size_t expectedArity) {
+  if (argc != expectedArity) {
+    ctx.failCall(smartmath_internal::CallErrorId::ExactCount, displayName, expectedArity);
+    return true;
+  }
+  return false;
+}
+
+bool failCallableEvalDepth(
+    smartmath_internal::EvalContext& ctx,
+    const std::string& displayName,
+    int evalDepth) {
+  if (evalDepth >= maxEvalDepthEffective()) {
+    ctx.failMaxEvaluationDepth(displayName);
+    return true;
+  }
+  return false;
+}
+
 bool isNumericLiteralStart(char c) {
   return std::isdigit(static_cast<unsigned char>(c)) || c == '.';
 }
 
 void skipSpaces(const char*& p) {
+  if (p == nullptr) {
+    return;
+  }
   while (*p && std::isspace(static_cast<unsigned char>(*p))) {
     ++p;
   }
@@ -2726,6 +2752,18 @@ bool flattenArgsToScalars(const EvalValue* args, std::size_t argc, std::vector<E
     }
   }
   return !out.empty();
+}
+
+void copyArgToFlatEvalValues(const EvalValue& a, std::vector<EvalValue>& out) {
+  out.clear();
+  if (a.kind == ValueKind::Scalar) {
+    out.emplace_back(a);
+    return;
+  }
+  out.reserve(a.arr.size());
+  for (const auto& item : a.arr) {
+    out.emplace_back(scalarFromScalarValue(item));
+  }
 }
 
 bool flattenArgsToScalars(const std::vector<EvalValue>& args, std::vector<EvalValue>& out) {
@@ -4669,10 +4707,6 @@ ArrayIndexIntKind classifyArrayIndexInt(const EvalValue::ScalarValue& sIn, SmInt
     return ArrayIndexIntKind::Ok;
   }
   return ArrayIndexIntKind::NotInteger;
-}
-
-bool tryGetArrayIndexIntFromScalarValue(const EvalValue::ScalarValue& sIn, SmInt& outI) {
-  return classifyArrayIndexInt(sIn, outI) == ArrayIndexIntKind::Ok;
 }
 
 void finishExactUIntSqrtOf(SmUInt radicandU, EvalValue& outV) {
@@ -6863,33 +6897,6 @@ std::string valueToString(const EvalValue& v, bool supportComplexNumbers) {
   return valueToString(v, v.getRenderBase(), supportComplexNumbers);
 }
 
-MathParser::RawResult::CartesianScalar rawCartesianAssignReducedRational(SmInt num,
-                                                                                    SmUInt den) {
-  MathParser::RawResult::CartesianScalar out;
-  SmInt n = num;
-  SmUInt d = den;
-  const SmUInt nMag = uintMagnitudeOfSmInt(n);
-  const SmUInt g = gcdSmUInt(nMag, d);
-  if (g > 1u) {
-    d /= g;
-    const SmUInt reducedMag = nMag / g;
-    if (n < 0) {
-      n = (reducedMag == kIntMinMag) ? kIntMin : -static_cast<SmInt>(reducedMag);
-    } else {
-      n = static_cast<SmInt>(reducedMag);
-    }
-  }
-  if (d == 1u) {
-    out.kind = MathParser::RawResult::ScalarKind::SmInt;
-    out.intValue = n;
-  } else {
-    out.kind = MathParser::RawResult::ScalarKind::Rational;
-    out.rational.numerator = n;
-    out.rational.denominator = d;
-  }
-  return out;
-}
-
 #if SMARTMATH_COMPLEX_NUMBERS
 std::string formatComplexScalarValue(const EvalValue::ScalarValue& sv, bool supportComplexNumbers) {
   std::string ratCx;
@@ -7014,112 +7021,6 @@ std::string formatComplexScalarWithRenderBase(
   return negIm ? (rePart + std::string("-") + tail) : (rePart + std::string("+") + tail);
 }
 #endif
-
-MathParser::RawResult::CartesianScalar toRawCartesianScalar(const EvalValue::ScalarValue& v, bool imagPart) {
-  MathParser::RawResult::CartesianScalar out;
-  if (!imagPart) {
-#if SMARTMATH_TIME_VALUES
-    if (v.scalarKind == ScalarKind::Time) {
-      out.kind = MathParser::RawResult::ScalarKind::Time;
-      out.intValue = timeTotalMsFromScalarValue(v);
-      return out;
-    }
-#endif
-    if (v.hasRenderRational() && (v.hasExactSmUIntMetadata() || v.exactUInt != 0)) {
-      return rawCartesianAssignReducedRational(v.exactInt, v.exactUInt);
-    }
-#if SMARTMATH_FACTORINT
-    if (v.hasRenderIntPower() && v.imagExactUInt > 1u) {
-      out.kind = MathParser::RawResult::ScalarKind::IntPower;
-      out.rational.numerator = v.imagExactInt;
-      out.rational.denominator = v.imagExactUInt;
-      return out;
-    }
-#endif
-    if (v.hasExactSmInt()) {
-      out.kind = MathParser::RawResult::ScalarKind::SmInt;
-      out.intValue = v.exactInt;
-      return out;
-    }
-    if (v.hasExactSmUInt()) {
-      out.kind = MathParser::RawResult::ScalarKind::SmUInt;
-      out.uintValue = v.exactUInt;
-      return out;
-    }
-    if (v.scalarKind == ScalarKind::SmInt) {
-      out.kind = MathParser::RawResult::ScalarKind::SmInt;
-      out.intValue = v.exactInt;
-      return out;
-    }
-    if (v.scalarKind == ScalarKind::SmUInt) {
-      out.kind = MathParser::RawResult::ScalarKind::SmUInt;
-      out.uintValue = v.exactUInt;
-      return out;
-    }
-    out.kind = MathParser::RawResult::ScalarKind::SmFloatingPoint;
-    out.floatingPoint = v.scalar;
-    return out;
-  }
-
-#if SMARTMATH_COMPLEX_NUMBERS
-  if (v.hasImagRenderRational() && (v.hasImagExactSmUIntMetadata() || v.imagExactUInt != 0)) {
-    return rawCartesianAssignReducedRational(v.imagExactInt, v.imagExactUInt);
-  }
-  if (v.hasImagExactSmInt()) {
-    out.kind = MathParser::RawResult::ScalarKind::SmInt;
-    out.intValue = v.imagExactInt;
-    return out;
-  }
-  if (v.hasImagExactSmUInt()) {
-    if (v.imagExactUInt <= static_cast<SmUInt>(kIntMax)) {
-      out.kind = MathParser::RawResult::ScalarKind::SmInt;
-      out.intValue = static_cast<SmInt>(v.imagExactUInt);
-    } else {
-      out.kind = MathParser::RawResult::ScalarKind::SmUInt;
-      out.uintValue = v.imagExactUInt;
-    }
-    return out;
-  }
-  out.kind = MathParser::RawResult::ScalarKind::SmFloatingPoint;
-  out.floatingPoint = v.imag;
-#endif
-  return out;
-}
-
-MathParser::RawResult::Scalar toRawScalar(const EvalValue::ScalarValue& v) {
-  MathParser::RawResult::Scalar out;
-#if SMARTMATH_COMPLEX_NUMBERS
-  if (scalarHasNonzeroImaginaryPart(v)) {
-    out.kind = MathParser::RawResult::ScalarKind::Complex;
-    out.real = toRawCartesianScalar(v, false);
-    out.imag = toRawCartesianScalar(v, true);
-    return out;
-  }
-#endif
-  out.real = toRawCartesianScalar(v, false);
-  out.kind = out.real.kind;
-  out.imag.clear();
-  return out;
-}
-
-MathParser::RawResult toRawResult(const EvalValue& v) {
-  MathParser::RawResult out;
-  if (v.kind == ValueKind::DefinedFunction) {
-    return out;
-  }
-  if (v.kind == ValueKind::Scalar) {
-    out.kind = MathParser::RawResult::Kind::Scalar;
-    out.scalar = toRawScalar(v.scalarValue);
-    return out;
-  }
-
-  out.kind = MathParser::RawResult::Kind::Array;
-  out.array.reserve(v.arr.size());
-  for (std::size_t i = 0; i < v.arr.size(); ++i) {
-    out.array.push_back(toRawScalar(v.arr[i]));
-  }
-  return out;
-}
 
 std::string stripErrorLocationSuffix(const std::string& errFull) {
   const std::size_t posAt = errFull.find(" at ");
@@ -7475,6 +7376,24 @@ void EvalContext::failMissingClosingBracketAfterIndex() {
 
 }  // namespace smartmath_internal
 
+#if SMARTMATH_TIME_VALUES
+void MathParser::installTimeUnitVariables() {
+  setVariable(STR_MILLISECOND, makeScalarTimeMs(1));
+  setVariable(STR_SECOND, makeScalarTimeMs(1000));
+  setVariable(STR_MINUTE, makeScalarTimeMs(60000));
+  setVariable(STR_HOUR, makeScalarTimeMs(3600000));
+  setVariable(STR_DAY, makeScalarTimeMs(86400000));
+}
+
+void MathParser::eraseTimeUnitVariables() {
+  variables_.erase(STR_MILLISECOND);
+  variables_.erase(STR_SECOND);
+  variables_.erase(STR_MINUTE);
+  variables_.erase(STR_HOUR);
+  variables_.erase(STR_DAY);
+}
+#endif
+
 MathParser::MathParser() {
   assert(functionNames().size() == static_cast<std::size_t>(BuiltinFunctionId::Count));
   assert(operatorNames().size() == static_cast<std::size_t>(OperatorNameId::Count));
@@ -7483,23 +7402,15 @@ MathParser::MathParser() {
   addConst(STR_INF, std::numeric_limits<SmFloat>::infinity());
   addConst(STR_NAN, std::numeric_limits<SmFloat>::quiet_NaN());
 #if SMARTMATH_TIME_VALUES
-  setVariable(STR_MILLISECOND, makeScalarTimeMs(1));
-  setVariable(STR_SECOND, makeScalarTimeMs(1000));
-  setVariable(STR_MINUTE, makeScalarTimeMs(60000));
-  setVariable(STR_HOUR, makeScalarTimeMs(3600000));
-  setVariable(STR_DAY, makeScalarTimeMs(86400000));
+  installTimeUnitVariables();
 #endif
   setVariable(STR_ANS, makeScalarInt(0));
 }
 
 bool MathParser::isReservedConstantIdent(const std::string& ident) const {
 #if SMARTMATH_COMPLEX_NUMBERS
-  if (getSupportComplexNumbers()) {
-    std::string low = ident;
-    std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (low == STR_I) {
-      return true;
-    }
+  if (getSupportComplexNumbers() && toLower(ident) == STR_I) {
+    return true;
   }
 #endif
   if (isReservedBuiltinConstantName(ident, getSupportTimeValues())) {
@@ -8506,17 +8417,9 @@ void MathParser::setSupportTimeValues(bool enabled) {
   }
   supportTimeValues_ = enabled;
   if (enabled) {
-    setVariable(STR_MILLISECOND, makeScalarTimeMs(1));
-    setVariable(STR_SECOND, makeScalarTimeMs(1000));
-    setVariable(STR_MINUTE, makeScalarTimeMs(60000));
-    setVariable(STR_HOUR, makeScalarTimeMs(3600000));
-    setVariable(STR_DAY, makeScalarTimeMs(86400000));
+    installTimeUnitVariables();
   } else {
-    variables_.erase(STR_MILLISECOND);
-    variables_.erase(STR_SECOND);
-    variables_.erase(STR_MINUTE);
-    variables_.erase(STR_HOUR);
-    variables_.erase(STR_DAY);
+    eraseTimeUnitVariables();
   }
 #else
   (void)enabled;
@@ -9785,12 +9688,8 @@ MathParser::EvalValue MathParser::evalInlineLambdaCall(
     const std::unordered_map<std::string, EvalValue>* parentScopedVars,
     LambdaProgramCache* cache) {
   static const std::string kLambda = "lambda";
-  if (args.size() != paramNames.size()) {
-    ctx.failCall(CallErrorId::ExactCount, kLambda, paramNames.size());
-    return makeScalar(0);
-  }
-  if (ctx.evalDepth >= maxEvalDepthEffective()) {
-    ctx.failMaxEvaluationDepth(kLambda);
+  if (failExactCallableArity(ctx, kLambda, args.size(), paramNames.size()) ||
+      failCallableEvalDepth(ctx, kLambda, ctx.evalDepth)) {
     return makeScalar(0);
   }
 
@@ -12305,20 +12204,8 @@ MathParser::EvalValue MathParser::builtinRepeat(
     EvalContext& ctx,
     const std::string& fnName,
     const std::vector<EvalValue>& args) const {
-  const auto copySingleArgToFlat = [](const EvalValue& a, std::vector<EvalValue>& out) {
-    out.clear();
-    if (a.kind == ValueKind::Scalar) {
-      out.emplace_back(a);
-      return;
-    }
-    out.reserve(a.arr.size());
-    for (const auto& item : a.arr) {
-      out.emplace_back(scalarFromScalarValue(item));
-    }
-  };
-
   std::vector<EvalValue> vals;
-  copySingleArgToFlat(args[0], vals);
+  copyArgToFlatEvalValues(args[0], vals);
   const bool emptyArray = vals.empty() && args[0].kind == ValueKind::Array;
   if (vals.empty() && !emptyArray) {
     ctx.failCall(CallErrorId::AtLeastN, fnName, 1);
@@ -13078,12 +12965,15 @@ bool MathParser::isEligibleUnaryFunctionName(
   return true;
 }
 
-bool MathParser::tryLexicographicCompareEvalValues(
+bool MathParser::lexCompareEvalValuesWalk(
     EvalContext& ctx,
     const EvalValue& a,
     const EvalValue& b,
     int& cmpOut,
-    CmpScalarIncompatiblePolicy policy) const {
+    CmpScalarIncompatiblePolicy policy,
+    bool treatUnorderedNan,
+    bool& unorderedNanHit) const {
+  unorderedNanHit = false;
 #if SMARTMATH_COMPLEX_NUMBERS
   if (!getSupportComplexNumbers()) {
     if (evalValueHasNonzeroImaginary(a) || evalValueHasNonzeroImaginary(b)) {
@@ -13099,9 +12989,17 @@ bool MathParser::tryLexicographicCompareEvalValues(
   const std::size_t na = (a.kind == ValueKind::Scalar) ? 1U : a.arr.size();
   const std::size_t nb = (b.kind == ValueKind::Scalar) ? 1U : b.arr.size();
   const std::size_t n = (na < nb) ? na : nb;
+  const bool supportComplex = getSupportComplexNumbers();
   for (std::size_t i = 0; i < n; ++i) {
+    const EvalValue::ScalarValue& lsv = refAt(a, i);
+    const EvalValue::ScalarValue& rsv = refAt(b, i);
+    if (treatUnorderedNan && scalarPairHasUnorderedNan(lsv, rsv, supportComplex)) {
+      unorderedNanHit = true;
+      cmpOut = 0;
+      return true;
+    }
     int c = 0;
-    if (!cmpScalarValuesForCompare(&ctx, refAt(a, i), refAt(b, i), c, policy)) {
+    if (!cmpScalarValuesForCompare(&ctx, lsv, rsv, c, policy)) {
       cmpOut = 0;
       return false;
     }
@@ -13124,54 +13022,31 @@ bool MathParser::tryLexicographicCompareEvalValues(
   return true;
 }
 
+bool MathParser::tryLexicographicCompareEvalValues(
+    EvalContext& ctx,
+    const EvalValue& a,
+    const EvalValue& b,
+    int& cmpOut,
+    CmpScalarIncompatiblePolicy policy) const {
+  bool unorderedNanHit = false;
+  return lexCompareEvalValuesWalk(ctx, a, b, cmpOut, policy, false, unorderedNanHit);
+}
+
 bool MathParser::tryEvalComparisonOp(
     EvalContext& ctx,
     Expr::BinaryOp op,
     const EvalValue& a,
     const EvalValue& b,
     EvalValue& out) const {
-#if SMARTMATH_COMPLEX_NUMBERS
-  if (!getSupportComplexNumbers()) {
-    if (evalValueHasNonzeroImaginary(a) || evalValueHasNonzeroImaginary(b)) {
-      ctx.fail(ParseErrorId::IncompatibleOperands);
-      return false;
-    }
-  }
-#endif
-  const auto refAt = [](const EvalValue& v, std::size_t i) -> const EvalValue::ScalarValue& {
-    return (v.kind == ValueKind::Scalar) ? v.scalarValue : v.arr[i];
-  };
-  const std::size_t na = (a.kind == ValueKind::Scalar) ? 1U : a.arr.size();
-  const std::size_t nb = (b.kind == ValueKind::Scalar) ? 1U : b.arr.size();
-  const std::size_t n = (na < nb) ? na : nb;
-  const bool supportComplex = getSupportComplexNumbers();
-  for (std::size_t i = 0; i < n; ++i) {
-    const EvalValue::ScalarValue& lsv = refAt(a, i);
-    const EvalValue::ScalarValue& rsv = refAt(b, i);
-    if (scalarPairHasUnorderedNan(lsv, rsv, supportComplex)) {
-      out = makeScalarInt(evalComparisonTruthWhenUnorderedNan(op) ? 1 : 0);
-      return true;
-    }
-    int c = 0;
-    if (!cmpScalarValuesForCompare(
-            &ctx, lsv, rsv, c, CmpScalarIncompatiblePolicy::SetError)) {
-      return false;
-    }
-    if (ctx.parseError) {
-      return false;
-    }
-    if (c != 0) {
-      out = makeScalarInt(evalComparisonByOp(op, c) ? 1 : 0);
-      return true;
-    }
-  }
   int cmp = 0;
-  if (na < nb) {
-    cmp = -1;
-  } else if (na > nb) {
-    cmp = 1;
-  } else {
-    cmp = 0;
+  bool unorderedNanHit = false;
+  if (!lexCompareEvalValuesWalk(
+          ctx, a, b, cmp, CmpScalarIncompatiblePolicy::SetError, true, unorderedNanHit)) {
+    return false;
+  }
+  if (unorderedNanHit) {
+    out = makeScalarInt(evalComparisonTruthWhenUnorderedNan(op) ? 1 : 0);
+    return true;
   }
   out = makeScalarInt(evalComparisonByOp(op, cmp) ? 1 : 0);
   return true;
@@ -13458,27 +13333,454 @@ bool MathParser::prepareUnaryCallableScalars(
   return true;
 }
 
-MathParser::EvalValue MathParser::evalUnaryCallableOnScalar(
+namespace {
+
+bool tryGetSingleBuiltinHoCall(
+    const std::vector<smartmath_internal::AstStatement>& program,
+    const smartmath_internal::Expr*& outCall,
+    smartmath_internal::BuiltinFunctionId& outId) {
+  using AstStatement = smartmath_internal::AstStatement;
+  using Expr = smartmath_internal::Expr;
+  using BuiltinFunctionId = smartmath_internal::BuiltinFunctionId;
+  if (program.size() != 1 || program[0].kind != AstStatement::Kind::Expr || !program[0].expr) {
+    return false;
+  }
+  if (program[0].expr->tag != Expr::Tag::Call) {
+    return false;
+  }
+  outCall = program[0].expr.get();
+  outId = outCall->builtinFunctionId;
+  if (outId == BuiltinFunctionId::Count) {
+    if (!tryGetBuiltinFunctionId(outCall->name, outId)) {
+      return false;
+    }
+  }
+  return outId == BuiltinFunctionId::Sortby || outId == BuiltinFunctionId::Filter;
+}
+
+}  // namespace
+
+bool MathParser::ensureHoLambdaProgram(
     EvalContext& ctx,
     const EvalValue& fnArg,
-    bool isLambda,
     const EvalValue::ScalarValue& elem,
-    const std::unordered_map<std::string, EvalValue>* scopedVars,
-    const char* expectsUnaryFunction,
-    LambdaProgramCache* lambdaCache) {
-#if SMARTMATH_LAMBDA_FUNCTIONS
-  if (isLambda) {
-    std::vector<EvalValue> lamArgs;
-    lamArgs.push_back(scalarFromScalarValue(elem));
-    return evalInlineLambdaCall(
-        ctx, fnArg.lambdaParams, fnArg.lambdaBody, std::move(lamArgs), scopedVars, lambdaCache);
-  }
+    const std::unordered_map<std::string, EvalValue>* parentScopedVars,
+    LambdaProgramCache& cache) {
+#if !SMARTMATH_LAMBDA_FUNCTIONS
+  (void)ctx;
+  (void)fnArg;
+  (void)elem;
+  (void)parentScopedVars;
+  (void)cache;
+  return false;
 #else
-  (void)isLambda;
-  (void)lambdaCache;
+  static const std::string kLambda = "lambda";
+  std::vector<EvalValue> args;
+  args.push_back(scalarFromScalarValue(elem));
+  if (failExactCallableArity(ctx, kLambda, args.size(), fnArg.lambdaParams.size())) {
+    return false;
+  }
+  if (!cache.localVarsReady) {
+    if (parentScopedVars != nullptr) {
+      cache.localVars = *parentScopedVars;
+    } else {
+      cache.localVars.clear();
+    }
+    cache.localVarsReady = true;
+  }
+  for (std::size_t i = 0; i < fnArg.lambdaParams.size(); ++i) {
+    cache.localVars[fnArg.lambdaParams[i]] = std::move(args[i]);
+  }
+  if (cache.ready) {
+    return true;
+  }
+  const std::string trimmedBody = trim(fnArg.lambdaBody);
+  if (bodyIsEffectivelyEmpty(trimmedBody)) {
+    ctx.fail(STR_FUNCTION_BODY_IS_EMPTY);
+    return false;
+  }
+  std::vector<std::string> enclosingNames;
+  if (parentScopedVars != nullptr) {
+    enclosingNames.reserve(parentScopedVars->size());
+    for (const auto& kv : *parentScopedVars) {
+      enclosingNames.push_back(kv.first);
+    }
+  }
+  const std::vector<std::string> boundNames = enclosingParamNamesThen(
+      parentScopedVars != nullptr ? &enclosingNames : nullptr, fnArg.lambdaParams);
+  std::vector<AstStatement> compiledBody;
+  if (!tryCompileExprToProgram(trimmedBody, ctx, nullptr, nullptr, true, &boundNames, compiledBody)) {
+    return false;
+  }
+  cache.program = std::move(compiledBody);
+  cache.ready = true;
+  return true;
 #endif
-  return invokeUnaryFunctionOnElement(
-      ctx, fnArg.funcRefName, elem, scopedVars, expectsUnaryFunction, lambdaCache);
+}
+
+MathParser::EvalValue MathParser::evalBuiltinHoUnary(
+    EvalContext& ctx,
+    HoUnaryOp op,
+    const std::string& fnName,
+    const std::vector<EvalValue>& args,
+    const std::unordered_map<std::string, EvalValue>* scopedVars) {
+  const char* expectsOne =
+      (op == HoUnaryOp::Sortby) ? STR_SORTBY_EXPECTS_ONE_FUNCTION : STR_FILTER_EXPECTS_ONE_FUNCTION;
+  const char* expectsUnary =
+      (op == HoUnaryOp::Sortby) ? STR_SORTBY_EXPECTS_UNARY_FUNCTION : STR_FILTER_EXPECTS_UNARY_FUNCTION;
+
+  bool isLambda = false;
+  bool emptyArray = false;
+  std::vector<EvalValue::ScalarValue> vals;
+  if (!prepareUnaryCallableScalars(
+          ctx, fnName, args[0], args[1], expectsOne, expectsUnary, vals, isLambda, emptyArray)) {
+    if (emptyArray) {
+      return makeArrayFromScalars({});
+    }
+    return makeScalar(0);
+  }
+
+  struct HoUnaryFrame {
+    HoUnaryOp op = HoUnaryOp::Sortby;
+    std::string fnName;
+    const char* expectsOne = nullptr;
+    const char* expectsUnary = nullptr;
+    std::vector<EvalValue::ScalarValue> vals;
+    std::size_t index = 0;
+    EvalValue fnArg;
+    bool isLambda = false;
+    std::vector<EvalValue> keys;
+    std::vector<EvalValue::ScalarValue> kept;
+    LambdaProgramCache cache;
+    int evalDepth = 0;
+    const std::unordered_map<std::string, EvalValue>* callableParentScope = nullptr;
+    std::unordered_map<std::string, EvalValue> scopeStorage;
+    bool popUdfNameOnComplete = false;
+  };
+
+  std::vector<std::string> localUserFunctionCallStack;
+  std::vector<std::string>* const callStack =
+      ctx.userFunctionCallStack ? ctx.userFunctionCallStack : &localUserFunctionCallStack;
+
+  // unique_ptr: LambdaProgramCache holds move-only AstStatement programs.
+  std::vector<std::unique_ptr<HoUnaryFrame>> stack;
+  stack.reserve(16);
+  {
+    auto root = std::make_unique<HoUnaryFrame>();
+    root->op = op;
+    root->fnName = fnName;
+    root->expectsOne = expectsOne;
+    root->expectsUnary = expectsUnary;
+    root->vals = std::move(vals);
+    root->fnArg = args[1];
+    root->isLambda = isLambda;
+    root->evalDepth = ctx.evalDepth;
+    root->callableParentScope = scopedVars;
+    if (root->op == HoUnaryOp::Sortby) {
+      root->keys.resize(root->vals.size());
+    }
+    stack.push_back(std::move(root));
+  }
+
+  EvalValue completedChild = makeScalar(0);
+  bool haveChild = false;
+
+  auto failRemapped = [&](HoUnaryFrame& fr) -> EvalValue {
+    remapParseErrorToUnaryFuncColumn(ctx, fr.fnArg);
+    return makeScalar(0);
+  };
+
+  auto acceptChild = [&](HoUnaryFrame& fr, EvalValue&& child) -> bool {
+    if (fr.op == HoUnaryOp::Sortby) {
+      if (child.kind == ValueKind::FunctionRef || child.kind == ValueKind::InlineLambda ||
+          (child.kind != ValueKind::Scalar && child.kind != ValueKind::Array)) {
+        ctx.fail(STR_SORTBY_KEY_MUST_BE_SCALAR_OR_ARRAY);
+        return false;
+      }
+      fr.keys[fr.index] = std::move(child);
+    } else {
+      if (child.kind != ValueKind::Scalar && child.kind != ValueKind::Array) {
+        ctx.fail(STR_FILTER_PREDICATE_MUST_BE_SCALAR_OR_ARRAY);
+        return false;
+      }
+      if (isTruthy(child)) {
+        fr.kept.push_back(fr.vals[fr.index]);
+      }
+    }
+    fr.index += 1;
+    return true;
+  };
+
+  auto finishFrame = [&](HoUnaryFrame& fr, EvalValue& out) -> bool {
+    if (fr.op == HoUnaryOp::Sortby) {
+      std::vector<int> order;
+      if (!sortbyStableSortIndicesFromKeys(ctx, fr.keys, order)) {
+        return false;
+      }
+      std::vector<EvalValue::ScalarValue> sorted(fr.vals.size());
+      for (std::size_t i = 0; i < fr.vals.size(); ++i) {
+        sorted[i] = fr.vals[static_cast<std::size_t>(order[i])];
+      }
+      std::vector<EvalValue> wrapped;
+      wrapped.reserve(sorted.size());
+      for (const auto& s : sorted) {
+        wrapped.push_back(scalarFromScalarValue(s));
+      }
+      out = makeArrayFromScalars(wrapped);
+      return true;
+    }
+    std::vector<EvalValue> wrapped;
+    wrapped.reserve(fr.kept.size());
+    for (const auto& s : fr.kept) {
+      wrapped.push_back(scalarFromScalarValue(s));
+    }
+    out = makeArrayFromScalars(wrapped);
+    return true;
+  };
+
+  auto pushNestedHoFromCall = [&](HoUnaryFrame& parent, const Expr& callExpr, BuiltinFunctionId hoId,
+                                  const std::unordered_map<std::string, EvalValue>* argScope,
+                                  bool popUdfOnComplete) -> bool {
+    const int savedDepth = ctx.evalDepth;
+    ctx.evalDepth = parent.evalDepth;
+    EvalContext sub;
+    sub.evalDepth = parent.evalDepth + 1;
+    sub.userFunctionCallStack = callStack;
+    sub.suppressBareFunctionTailHint = true;
+    std::vector<EvalValue> callArgs;
+    callArgs.reserve(callExpr.elements.size());
+    for (const auto& ch : callExpr.elements) {
+      callArgs.emplace_back(evalExpr(*ch, sub, argScope));
+      if (sub.parseError) {
+        finishSubEvalFromCompiledProgram(ctx, sub);
+        ctx.evalDepth = savedDepth;
+        return false;
+      }
+    }
+    if (!finishSubEvalFromCompiledProgram(ctx, sub)) {
+      ctx.evalDepth = savedDepth;
+      return false;
+    }
+    ctx.evalDepth = savedDepth;
+    normalizeCallArgs(callArgs);
+
+    const std::string& innerName = getFunctionName(hoId);
+    if (!validateBuiltinArgs(ctx, innerName, hoId, callArgs) ||
+        !validateBuiltinCallArity(ctx, innerName, hoId, callArgs)) {
+      return false;
+    }
+    const char* innerOne =
+        (hoId == BuiltinFunctionId::Sortby) ? STR_SORTBY_EXPECTS_ONE_FUNCTION : STR_FILTER_EXPECTS_ONE_FUNCTION;
+    const char* innerUnary =
+        (hoId == BuiltinFunctionId::Sortby) ? STR_SORTBY_EXPECTS_UNARY_FUNCTION : STR_FILTER_EXPECTS_UNARY_FUNCTION;
+    bool innerLambda = false;
+    bool innerEmpty = false;
+    std::vector<EvalValue::ScalarValue> innerVals;
+    if (!prepareUnaryCallableScalars(
+            ctx, innerName, callArgs[0], callArgs[1], innerOne, innerUnary, innerVals, innerLambda, innerEmpty)) {
+      if (innerEmpty) {
+        completedChild = makeArrayFromScalars({});
+        haveChild = true;
+        if (popUdfOnComplete && !callStack->empty()) {
+          callStack->pop_back();
+        }
+        return true;
+      }
+      return false;
+    }
+
+    auto child = std::make_unique<HoUnaryFrame>();
+    child->op = (hoId == BuiltinFunctionId::Sortby) ? HoUnaryOp::Sortby : HoUnaryOp::Filter;
+    child->fnName = innerName;
+    child->expectsOne = innerOne;
+    child->expectsUnary = innerUnary;
+    child->vals = std::move(innerVals);
+    child->fnArg = std::move(callArgs[1]);
+    child->isLambda = innerLambda;
+    child->evalDepth = parent.evalDepth + 1;
+    child->scopeStorage = argScope != nullptr ? *argScope : std::unordered_map<std::string, EvalValue>{};
+    child->callableParentScope = &child->scopeStorage;
+    child->popUdfNameOnComplete = popUdfOnComplete;
+    if (child->op == HoUnaryOp::Sortby) {
+      child->keys.resize(child->vals.size());
+    }
+    stack.push_back(std::move(child));
+    return true;
+  };
+
+  while (!stack.empty()) {
+    HoUnaryFrame& fr = *stack.back();
+
+    if (haveChild) {
+      if (!acceptChild(fr, std::move(completedChild))) {
+        return failRemapped(fr);
+      }
+      haveChild = false;
+    }
+
+    if (fr.index >= fr.vals.size()) {
+      EvalValue done = makeScalar(0);
+      if (!finishFrame(fr, done)) {
+        return failRemapped(fr);
+      }
+      if (fr.popUdfNameOnComplete && !callStack->empty()) {
+        callStack->pop_back();
+      }
+      stack.pop_back();
+      if (stack.empty()) {
+        return done;
+      }
+      completedChild = std::move(done);
+      haveChild = true;
+      continue;
+    }
+
+    const EvalValue::ScalarValue& elem = fr.vals[fr.index];
+
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    if (fr.isLambda) {
+      static const std::string kLambda = "lambda";
+      if (failCallableEvalDepth(ctx, kLambda, fr.evalDepth)) {
+        return failRemapped(fr);
+      }
+      if (!ensureHoLambdaProgram(ctx, fr.fnArg, elem, fr.callableParentScope, fr.cache)) {
+        return failRemapped(fr);
+      }
+      const Expr* hoCall = nullptr;
+      BuiltinFunctionId hoId = BuiltinFunctionId::Count;
+      if (tryGetSingleBuiltinHoCall(fr.cache.program, hoCall, hoId)) {
+        if (!pushNestedHoFromCall(fr, *hoCall, hoId, &fr.cache.localVars, false)) {
+          return failRemapped(fr);
+        }
+        continue;
+      }
+      const int savedDepth = ctx.evalDepth;
+      ctx.evalDepth = fr.evalDepth;
+      EvalValue leaf = runBoundProgram(ctx, fr.cache.program, &fr.cache.localVars, true);
+      ctx.evalDepth = savedDepth;
+      if (ctx.parseError) {
+        return failRemapped(fr);
+      }
+      completedChild = std::move(leaf);
+      haveChild = true;
+      continue;
+    }
+#endif
+
+    // FunctionRef: builtin unary or UDF (possibly nested sortby/filter body).
+    const std::string& refName = fr.fnArg.funcRefName;
+    BuiltinFunctionId fnId = BuiltinFunctionId::Count;
+    bool isBuiltin = false;
+    bool isRestricted = false;
+    if (fr.cache.refResolved) {
+      isBuiltin = fr.cache.refIsBuiltin;
+      fnId = fr.cache.refFnId;
+      isRestricted = fr.cache.refIsRestricted;
+    } else {
+      isBuiltin = tryGetBuiltinFunctionId(toLower(refName), fnId);
+      if (isBuiltin) {
+        const BuiltinCategory cat = getBuiltinCategory(fnId);
+        isRestricted =
+            (cat == BuiltinCategory::Sortby || cat == BuiltinCategory::Ratio || cat == BuiltinCategory::Filter);
+      }
+      fr.cache.refResolved = true;
+      fr.cache.refIsBuiltin = isBuiltin;
+      fr.cache.refFnId = fnId;
+      fr.cache.refIsRestricted = isRestricted;
+    }
+
+    if (isBuiltin) {
+      if (isRestricted) {
+        ctx.fail(fr.expectsUnary);
+        return failRemapped(fr);
+      }
+      const int savedDepth = ctx.evalDepth;
+      ctx.evalDepth = fr.evalDepth;
+      std::vector<EvalValue> callArgs;
+      callArgs.push_back(scalarFromScalarValue(elem));
+      EvalValue out = evalFunctionCall(ctx, refName, std::move(callArgs), fnId, fr.callableParentScope);
+      ctx.evalDepth = savedDepth;
+      if (ctx.parseError) {
+        return failRemapped(fr);
+      }
+      if (out.kind != ValueKind::Scalar && out.kind != ValueKind::Array) {
+        ctx.fail(fr.expectsUnary);
+        return failRemapped(fr);
+      }
+      completedChild = std::move(out);
+      haveChild = true;
+      continue;
+    }
+
+    // UDF path — trampoline when the body is a single sortby/filter call.
+    if (failCallableEvalDepth(ctx, refName, fr.evalDepth)) {
+      return failRemapped(fr);
+    }
+    UserFunction* cur = findUserFunction(refName);
+    if (!cur) {
+      appendUniqueName(ctx.unknownFuncsText, refName);
+      ctx.referencedUnresolvedName = true;
+      return failRemapped(fr);
+    }
+    if (failExactCallableArity(ctx, refName, 1, cur->params.size())) {
+      return failRemapped(fr);
+    }
+    for (const std::string& active : *callStack) {
+      if (active == refName) {
+        ctx.failRecursiveUserFunction(refName);
+        return failRemapped(fr);
+      }
+    }
+    if (callStack->size() >= static_cast<std::size_t>(maxEvalDepthEffective())) {
+      ctx.fail(ParseErrorId::UserFunctionCallStackOverflow);
+      return failRemapped(fr);
+    }
+    if (!cur->compiledProgramReady) {
+      std::vector<AstStatement> compiledBody;
+      if (!tryCompileExprToProgram(cur->expr, ctx, callStack, refName.c_str(), false, &cur->params,
+                                   compiledBody)) {
+        return failRemapped(fr);
+      }
+      cur->compiledProgram = std::move(compiledBody);
+      cur->compiledProgramReady = true;
+    }
+
+    std::unordered_map<std::string, EvalValue> udfLocals;
+    udfLocals.reserve(cur->params.size());
+    for (std::size_t i = 0; i < cur->params.size(); ++i) {
+      udfLocals.emplace(cur->params[i], scalarFromScalarValue(elem));
+    }
+
+    const Expr* hoCall = nullptr;
+    BuiltinFunctionId hoId = BuiltinFunctionId::Count;
+    if (tryGetSingleBuiltinHoCall(cur->compiledProgram, hoCall, hoId)) {
+      callStack->push_back(refName);
+      if (!pushNestedHoFromCall(fr, *hoCall, hoId, &udfLocals, true)) {
+        if (!callStack->empty()) {
+          callStack->pop_back();
+        }
+        return failRemapped(fr);
+      }
+      continue;
+    }
+
+    const int savedDepth = ctx.evalDepth;
+    ctx.evalDepth = fr.evalDepth;
+    ctx.userFunctionCallStack = callStack;
+    callStack->push_back(refName);
+    EvalValue leaf = runBoundProgram(ctx, cur->compiledProgram, &udfLocals, false);
+    if (!callStack->empty()) {
+      callStack->pop_back();
+    }
+    ctx.evalDepth = savedDepth;
+    if (ctx.parseError) {
+      return failRemapped(fr);
+    }
+    completedChild = std::move(leaf);
+    haveChild = true;
+  }
+
+  return makeScalar(0);
 }
 
 MathParser::EvalValue MathParser::builtinSortby(
@@ -13486,50 +13788,7 @@ MathParser::EvalValue MathParser::builtinSortby(
     const std::string& fnName,
     const std::vector<EvalValue>& args,
     const std::unordered_map<std::string, EvalValue>* scopedVars) {
-  bool isLambda = false;
-  bool emptyArray = false;
-  std::vector<EvalValue::ScalarValue> vals;
-  if (!prepareUnaryCallableScalars(
-          ctx, fnName, args[0], args[1],
-          STR_SORTBY_EXPECTS_ONE_FUNCTION, STR_SORTBY_EXPECTS_UNARY_FUNCTION,
-          vals, isLambda, emptyArray)) {
-    if (emptyArray) {
-      return makeArrayFromScalars({});
-    }
-    return makeScalar(0);
-  }
-  std::vector<EvalValue> keys;
-  keys.reserve(vals.size());
-  LambdaProgramCache lambdaCache;
-  for (std::size_t i = 0; i < vals.size(); ++i) {
-    const EvalValue keyV = evalUnaryCallableOnScalar(
-        ctx, args[1], isLambda, vals[i], scopedVars, STR_SORTBY_EXPECTS_UNARY_FUNCTION, &lambdaCache);
-    if (ctx.parseError) {
-      remapParseErrorToUnaryFuncColumn(ctx, args[1]);
-      return makeScalar(0);
-    }
-    if (keyV.kind == ValueKind::FunctionRef || keyV.kind == ValueKind::InlineLambda ||
-        (keyV.kind != ValueKind::Scalar && keyV.kind != ValueKind::Array)) {
-      ctx.fail(STR_SORTBY_KEY_MUST_BE_SCALAR_OR_ARRAY);
-      return makeScalar(0);
-    }
-    keys.push_back(keyV);
-  }
-  std::vector<int> order;
-  if (!sortbyStableSortIndicesFromKeys(ctx, keys, order)) {
-    remapParseErrorToUnaryFuncColumn(ctx, args[1]);
-    return makeScalar(0);
-  }
-  std::vector<EvalValue::ScalarValue> sorted(vals.size());
-  for (std::size_t i = 0; i < vals.size(); ++i) {
-    sorted[i] = vals[static_cast<std::size_t>(order[i])];
-  }
-  std::vector<EvalValue> wrapped;
-  wrapped.reserve(sorted.size());
-  for (const auto& s : sorted) {
-    wrapped.push_back(scalarFromScalarValue(s));
-  }
-  return makeArrayFromScalars(wrapped);
+  return evalBuiltinHoUnary(ctx, HoUnaryOp::Sortby, fnName, args, scopedVars);
 }
 
 std::unique_ptr<MathParser::Expr> MathParser::parseUnaryFunctionRef(
@@ -13637,37 +13896,7 @@ MathParser::EvalValue MathParser::builtinFilter(
     const std::string& fnName,
     const std::vector<EvalValue>& args,
     const std::unordered_map<std::string, EvalValue>* scopedVars) {
-  bool isLambda = false;
-  bool emptyArray = false;
-  std::vector<EvalValue::ScalarValue> vals;
-  if (!prepareUnaryCallableScalars(
-          ctx, fnName, args[0], args[1],
-          STR_FILTER_EXPECTS_ONE_FUNCTION, STR_FILTER_EXPECTS_UNARY_FUNCTION,
-          vals, isLambda, emptyArray)) {
-    if (emptyArray) {
-      return makeArrayFromScalars({});
-    }
-    return makeScalar(0);
-  }
-  std::vector<EvalValue> kept;
-  kept.reserve(vals.size());
-  LambdaProgramCache lambdaCache;
-  for (const auto& elem : vals) {
-    const EvalValue predV = evalUnaryCallableOnScalar(
-        ctx, args[1], isLambda, elem, scopedVars, STR_FILTER_EXPECTS_UNARY_FUNCTION, &lambdaCache);
-    if (ctx.parseError) {
-      remapParseErrorToUnaryFuncColumn(ctx, args[1]);
-      return makeScalar(0);
-    }
-    if (predV.kind != ValueKind::Scalar && predV.kind != ValueKind::Array) {
-      ctx.fail(STR_FILTER_PREDICATE_MUST_BE_SCALAR_OR_ARRAY);
-      return makeScalar(0);
-    }
-    if (isTruthy(predV)) {
-      kept.push_back(scalarFromScalarValue(elem));
-    }
-  }
-  return makeArrayFromScalars(kept);
+  return evalBuiltinHoUnary(ctx, HoUnaryOp::Filter, fnName, args, scopedVars);
 }
 
 MathParser::EvalValue MathParser::builtinSortFamily(
@@ -13917,20 +14146,8 @@ MathParser::EvalValue MathParser::builtinSortFamily(
     }
   }
 #endif
-  const auto copyArrayScalars = [&](const EvalValue& a, std::vector<EvalValue>& out) {
-    out.clear();
-    out.reserve(a.arr.size());
-    for (const auto& item : a.arr) {
-      out.emplace_back(scalarFromScalarValue(item));
-    }
-  };
-  const auto copySingleArgToFlat = [&](const EvalValue& a, std::vector<EvalValue>& out) {
-    out.clear();
-    if (a.kind == ValueKind::Scalar) {
-      out.emplace_back(a);
-      return;
-    }
-    copyArrayScalars(a, out);
+  const auto copySingleArgToFlat = [](const EvalValue& a, std::vector<EvalValue>& out) {
+    copyArgToFlatEvalValues(a, out);
   };
   // Stable like Python's sorted(): equal values (1 and 1.0, 0 and -0) keep their input order. Sorting an index
   // array moves size_t instead of whole EvalValue objects.
@@ -14862,8 +15079,7 @@ MathParser::EvalValue MathParser::evalUserFunctionCall(
   } trimGuard{callStack, callStackBase};
 
   while (true) {
-    if (depth >= maxEvalDepthEffective()) {
-      ctx.failMaxEvaluationDepth(currentName);
+    if (failCallableEvalDepth(ctx, currentName, depth)) {
       return makeScalar(0);
     }
     UserFunction* cur = findUserFunction(currentName);
@@ -14872,8 +15088,7 @@ MathParser::EvalValue MathParser::evalUserFunctionCall(
       ctx.referencedUnresolvedName = true;
       return makeScalar(0);
     }
-    if (currentArgs.size() != cur->params.size()) {
-      ctx.failCall(CallErrorId::ExactCount, currentName, cur->params.size());
+    if (failExactCallableArity(ctx, currentName, currentArgs.size(), cur->params.size())) {
       return makeScalar(0);
     }
     for (const std::string& active : *callStack) {

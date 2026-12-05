@@ -37,9 +37,9 @@ Shared today:
 
 | Rule | Basic | C++ |
 |---|---|---|
-| Bind parameters and evaluate the body | `EvaluateBoundBody`, called by `EvaluateUserFunction` and `EvaluateInlineLambda` | `tryCompileExprToProgram` + `runBoundProgram` (`runCompiledProgram`), called by `evalUserFunctionCall` and `evalInlineLambdaCall` |
+| Bind parameters and evaluate the body | `EvaluateBoundBody` (idle named calls via `EvaluateUserFunction`); anonymous HO via `NestHoPushLambda` / `NestPushLambdaFrame` (shared bind in nest params) | `tryCompileExprToProgram` + `runBoundProgram` (`runCompiledProgram`), called by `evalUserFunctionCall` and `evalInlineLambdaCall`; nested `sortby`/`filter` callables use heap trampoline `evalBuiltinHoUnary` (Basic NestHO parity; avoids OS stack overflow under fat frames) |
 | Syntax-check the body | `SyntaxCheckBodyWithParams` (`ParseSyntaxCheckedBody`), called by `TryValidateUserFunctionBodyExpression` and `SyntaxCheckInlineLambdaBody` | `tryParseSyntaxCheckedExpression` / `getUserFunctionDefinitionErrorText` |
-| Empty body, including `()` | `UdfBodyIsEmptyTupleLiteral`; `InlineLambdaBodyIsEffectivelyEmpty` is that check | `bodyIsEffectivelyEmpty` in `getUserFunctionDefinitionErrorText`, `makeUnaryInlineLambdaExpr`, and `evalInlineLambdaCall` |
+| Empty body, including `()` | `BodyIsEffectivelyEmpty` (alias / shared with `UdfBodyIsEmptyTupleLiteral`); used at def, lambda finalize, and HO lambda push | `bodyIsEffectivelyEmpty` in `getUserFunctionDefinitionErrorText`, `makeUnaryInlineLambdaExpr`, `evalInlineLambdaCall`, and `ensureHoLambdaProgram` |
 | Reject a definition (names, empty body, direct recursion, body syntax) | `TryValidateUserFunctionDefinition` for both `f(x)=...` and `f=x:...` | `getUserFunctionDefinitionErrorText` / `trySetUserFunctionDefinitionError` for both; lambda-style assignment stores a `UserFunction` |
 | Parameter names during the body check and while the body is compiled | `functionVariableNames` while the body is checked; the same names are variables when the body runs | `boundBodyParamNames` on the parse context in `getUserFunctionDefinitionErrorText`, `makeUnaryInlineLambdaExpr`, and `tryCompileExprToProgram`. A nested lambda binds its own parameters for that check |
 

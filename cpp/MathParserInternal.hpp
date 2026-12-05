@@ -423,7 +423,6 @@ namespace smartmath_internal {
   bool tryGetExactSignedIntNoSmUIntWrapScalarStrict(const EvalValue::ScalarValue& s, SmInt& outI);
   enum class ArrayIndexIntKind { Ok, NotInteger, OutOfSignedRange };
   ArrayIndexIntKind classifyArrayIndexInt(const EvalValue::ScalarValue& sIn, SmInt& outI);
-  bool tryGetArrayIndexIntFromScalarValue(const EvalValue::ScalarValue& sIn, SmInt& outI);
   bool tryGetExactNonNegativeSmUIntFromScalar(const EvalValue::ScalarValue& s, SmUInt& outU);
   bool tryGetSignedIntFromScalar(const EvalValue::ScalarValue& s, SmInt& outI);
   bool tryGetExactSignMagnitudeFromScalar(const EvalValue::ScalarValue& s, bool& isNeg, SmUInt& mag);
