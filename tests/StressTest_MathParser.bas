@@ -1,5 +1,6 @@
-'' Nest-stack stress: elevated soft cap (smBoundEvalDepthMaxOverride) above production 128.
+'' Nest-stack stress: elevated soft cap (smBoundEvalDepthMaxOverride) above production 96.
 '' Run via RunStressTests.bat (not part of regular smoke).
+'' When override > 0, NestRunTrampoline asserts nestEvalSlotCount matches counted nest kinds.
 
 #include once "crt.bi"
 #include once "..\Inc\MathParser.bi"
@@ -61,11 +62,65 @@ private function BuildNestedSortbyUdfExpr(byval depth as Integer) as String
   return expr
 end function
 
+private function BuildNestedFilterLambdaExpr(byval depth as Integer) as String
+  dim expr as String = ""
+  dim i as Integer
+  for i = 1 to depth
+    expr &= "filter((1), x:"
+  next i
+  expr &= "1"
+  for i = 1 to depth
+    expr &= ")"
+  next i
+  return expr
+end function
+
+private function BuildNestedFilterUdfExpr(byval depth as Integer) as String
+  dim expr as String = ""
+  dim i as Integer
+  for i = 1 to depth
+    if i < depth then
+      expr &= "f" & str(i) & "(x)=filter((1), f" & str(i + 1) & "); "
+    else
+      expr &= "f" & str(i) & "(x)=1; "
+    end if
+  next i
+  expr &= "f1(1)"
+  return expr
+end function
+
+private function BuildNestedPowCallExpr(byval depth as Integer) as String
+  dim expr as String = "2"
+  dim i as Integer
+  for i = 1 to depth
+    expr = "pow(" & expr & ",0)"
+  next i
+  return expr
+end function
+
 private function BuildNestedAbsExpr(byval depth as Integer) as String
   dim expr as String = "1"
   dim i as Integer
   for i = 1 to depth
     expr = "abs(" & expr & ")"
+  next i
+  return expr
+end function
+
+private function BuildNestedAbsOnIdent(byval depth as Integer, byref ident as String) as String
+  dim expr as String = ident
+  dim i as Integer
+  for i = 1 to depth
+    expr = "abs(" & expr & ")"
+  next i
+  return expr
+end function
+
+private function BuildNestedAddChainExpr(byval depth as Integer) as String
+  dim expr as String = "1"
+  dim i as Integer
+  for i = 1 to depth
+    expr &= "+1"
   next i
   return expr
 end function
@@ -107,7 +162,7 @@ private sub RunNestStackStressTests()
   dim t0 as SmFloat
   dim elapsed as SmFloat
   const STRESS_DEPTH as Integer = 1280
-  '' iif/index/sortby restart cost is higher; still far above production 128.
+  '' iif/index/sortby restart cost is higher; still far above production 96.
   const STRESS_EXPR as Integer = 400
 
   Parser_SetSupportLambdaFunctions(TRUE)
@@ -184,6 +239,38 @@ private sub RunNestStackStressTests()
   end if
   Parser_ClearVariables()
 
+  dim stressFiltLam as String = BuildNestedFilterLambdaExpr(STRESS_EXPR)
+  dim stressFiltLamPass as Boolean = FALSE
+  t0 = timer
+  if Parser_TryEvaluateEx(stressFiltLam, r, rt, ia) then
+    if rt = "(1)" orelse rt = "1" then stressFiltLamPass = TRUE
+  end if
+  elapsed = timer - t0
+  if stressFiltLamPass = FALSE then
+    print "[stress] FAIL: stress " & str(STRESS_EXPR) & " nested filter lambdas expected (1), got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    print "[stress] PASS: stress " & str(STRESS_EXPR) & " nested filter lambdas succeed (" & FormatSeconds5(elapsed) & " s)"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  dim stressFiltUdf as String = BuildNestedFilterUdfExpr(STRESS_EXPR)
+  dim stressFiltUdfPass as Boolean = FALSE
+  t0 = timer
+  if Parser_TryEvaluateEx(stressFiltUdf, r, rt, ia) then
+    if rt = "(1)" orelse rt = "1" then stressFiltUdfPass = TRUE
+  end if
+  elapsed = timer - t0
+  if stressFiltUdfPass = FALSE then
+    print "[stress] FAIL: stress " & str(STRESS_EXPR) & " nested filter UDFs expected (1), got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    print "[stress] PASS: stress " & str(STRESS_EXPR) & " nested filter UDFs succeed (" & FormatSeconds5(elapsed) & " s)"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
   smBoundEvalDepthMaxOverride = STRESS_DEPTH
   t0 = timer
   if Parser_TryEvaluateEx(BuildNestedIifExpr(STRESS_EXPR), r, rt, ia) = FALSE orelse rt <> "1" then
@@ -205,6 +292,91 @@ private sub RunNestStackStressTests()
     elapsed = timer - t0
     print "[stress] PASS: stress " & str(STRESS_EXPR) & " nested index succeeds (" & FormatSeconds5(elapsed) & " s)"
     subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  '' Multi-arg Call first-arg spines still OS-recurse at parse while soft-cap override is raised.
+  '' Default soft-cap 96 is safe under /analyze; stress depth 400 overflows fat /analyze frames
+  '' on the default 1MB stack (probe: 350 OK, 400 SO). Keep 350 -- core code need not change.
+  const POW_CALL_STRESS_DEPTH as Integer = 350
+  smBoundEvalDepthMaxOverride = STRESS_DEPTH
+  t0 = timer
+  if Parser_TryEvaluateEx(BuildNestedPowCallExpr(POW_CALL_STRESS_DEPTH), r, rt, ia) = FALSE orelse rt <> "1" then
+    elapsed = timer - t0
+    print "[stress] FAIL: stress " & str(POW_CALL_STRESS_DEPTH) & " nested pow Call expected 1, got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    elapsed = timer - t0
+    print "[stress] PASS: stress " & str(POW_CALL_STRESS_DEPTH) & " nested pow Call succeeds (" & FormatSeconds5(elapsed) & " s)"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  '' T1: elevated soft-cap lifts yield-off unselected arm (smoke locks production failure).
+  '' OS-recurse depth stays at 98; do not raise OS depth far above production (analyze AV).
+  const YIELD_OFF_OK as Integer = 98
+  smBoundEvalDepthMaxOverride = STRESS_EXPR
+  dim unselOk as String = "iif(1, 0, " & BuildNestedAbsExpr(YIELD_OFF_OK) & ")"
+  t0 = timer
+  if Parser_TryEvaluateEx(unselOk, r, rt, ia) = FALSE orelse rt <> "0" then
+    elapsed = timer - t0
+    print "[stress] FAIL: unselected abs " & str(YIELD_OFF_OK) & " under override expected 0, got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    elapsed = timer - t0
+    print "[stress] PASS: unselected abs " & str(YIELD_OFF_OK) & " under override -> 0 (" & FormatSeconds5(elapsed) & " s)"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  '' T2: Basic heap-nests residual + chains under override (C++ locks OS ceiling separately).
+  smBoundEvalDepthMaxOverride = STRESS_EXPR
+  t0 = timer
+  if Parser_TryEvaluateEx(BuildNestedAddChainExpr(STRESS_EXPR), r, rt, ia) = FALSE then
+    elapsed = timer - t0
+    print "[stress] FAIL: stress " & str(STRESS_EXPR) & " add-chain under override expected success, err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    elapsed = timer - t0
+    print "[stress] PASS: stress " & str(STRESS_EXPR) & " add-chain under override succeeds (" & FormatSeconds5(elapsed) & " s)"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  '' T3: HO nested UDF args under elevated cap (index-only HO hygiene).
+  smBoundEvalDepthMaxOverride = STRESS_EXPR
+  t0 = timer
+  if Parser_TryEvaluateEx("f(x)=x; g(x)=x; filter((3,1,2), x:f(g(x))); sortby((3,1,2), x:f(g(x)))", r, rt, ia) = FALSE orelse rt <> "(1, 2, 3)" then
+    elapsed = timer - t0
+    print "[stress] FAIL: HO nested f(g) under override expected (1, 2, 3), got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    elapsed = timer - t0
+    print "[stress] PASS: HO nested f(g) under override -> (1, 2, 3) (" & FormatSeconds5(elapsed) & " s)"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  '' T4: deep UDF body then re-call (unique body buffer / NUL-punch integrity).
+  '' Body syntax-check soft-cap; stay under production 96 for C++ parity of that path.
+  const BODY_PUNCH_DEPTH as Integer = 80
+  smBoundEvalDepthMaxOverride = STRESS_EXPR
+  dim deepBody as String = "f(x)=" & BuildNestedAbsOnIdent(BODY_PUNCH_DEPTH, "x") & "; f(1)"
+  t0 = timer
+  if Parser_TryEvaluateEx(deepBody, r, rt, ia) = FALSE orelse rt <> "1" then
+    elapsed = timer - t0
+    print "[stress] FAIL: deep UDF body f(1) expected 1, got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    if Parser_TryEvaluateEx("f(3)", r, rt, ia) = FALSE orelse rt <> "3" then
+      elapsed = timer - t0
+      print "[stress] FAIL: deep UDF body re-call f(3) expected 3, got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+      subFail += 1
+    else
+      elapsed = timer - t0
+      print "[stress] PASS: deep UDF body punch integrity under override (" & FormatSeconds5(elapsed) & " s)"
+      subPass += 1
+    end if
   end if
   Parser_ClearVariables()
   smBoundEvalDepthMaxOverride = 0

@@ -205,12 +205,17 @@ using smartmath_internal::kSqrtTwoPi;
 using smartmath_internal::kInvLn10;
 constexpr SmFloat kTrigMaxAbsRadians = kMaxExactIntFromFloat;  // 2^mantissa (2^53 for binary64)
 // Bound-body / expression-nest soft cap on the heap nest stack. Mirrored in Basic
-// as BOUND_EVAL_DEPTH_MAX. Production default 128; tests may raise via override.
-constexpr int kMaxEvalDepth = 128;
-static int g_boundEvalDepthMaxOverride = 0;
+// as BOUND_EVAL_DEPTH_MAX. Production default 96; tests may raise via per-parser override.
+constexpr int kMaxEvalDepth = 96;
+// Hard ceiling on native evalExpr recursion; never raised by soft-cap override.
+constexpr int kMaxOsEvalRecursion = kMaxEvalDepth;
 
-static int maxEvalDepthEffective() {
-  return g_boundEvalDepthMaxOverride > 0 ? g_boundEvalDepthMaxOverride : kMaxEvalDepth;
+static int maxEvalDepthEffective(const smartmath_internal::EvalContext& ctx) {
+  return ctx.maxEvalDepthOverride > 0 ? ctx.maxEvalDepthOverride : kMaxEvalDepth;
+}
+
+static void seedEvalDepthOverride(smartmath_internal::EvalContext& ctx, int overrideDepth) {
+  ctx.maxEvalDepthOverride = overrideDepth > 0 ? overrideDepth : 0;
 }
 constexpr std::uint8_t kBuiltinArityUnbounded = 255;
 
@@ -462,10 +467,11 @@ bool peekParenParamListThenColon(const char* p) {
   }
 }
 
-bool peekRhsMayBeLambdaSyntaxAt(const char* p) {
+enum class LambdaRhsPeek { No, Yes, DepthExceeded };
+
+LambdaRhsPeek peekRhsMayBeLambdaSyntaxAt(const char* p, int maxDepth) {
   // Iterative leading-'(' walk with the nest soft-cap (no native recursion).
   int depth = 0;
-  const int maxDepth = maxEvalDepthEffective();
   for (;;) {
     p = skipAsciiSpacesPtr(p);
     if (*p != '(') {
@@ -473,16 +479,26 @@ bool peekRhsMayBeLambdaSyntaxAt(const char* p) {
     }
     // (x,y):body, ():body, or one extra grouping paren around those forms
     if (peekParenParamListThenColon(p)) {
-      return true;
+      return LambdaRhsPeek::Yes;
     }
     ++depth;
     if (depth >= maxDepth) {
-      return false;
+      return LambdaRhsPeek::DepthExceeded;
     }
     ++p;
   }
   // x:body, x,y:body, x,y,z:body
-  return peekUnwrappedLambdaParamsThenColon(p);
+  return peekUnwrappedLambdaParamsThenColon(p) ? LambdaRhsPeek::Yes : LambdaRhsPeek::No;
+}
+
+// true = looks like lambda; false = not lambda. DepthExceeded fails ctx (check parseError).
+bool peekRhsIsLambdaOrFail(smartmath_internal::EvalContext& ctx, const char* p) {
+  const LambdaRhsPeek st = peekRhsMayBeLambdaSyntaxAt(p, maxEvalDepthEffective(ctx));
+  if (st == LambdaRhsPeek::DepthExceeded) {
+    ctx.failMaxEvaluationDepth();
+    return false;
+  }
+  return st == LambdaRhsPeek::Yes;
 }
 #endif
 
@@ -1717,7 +1733,7 @@ bool failCallableEvalDepth(
     smartmath_internal::EvalContext& ctx,
     const std::string& displayName,
     int evalDepth) {
-  if (evalDepth >= maxEvalDepthEffective()) {
+  if (evalDepth >= maxEvalDepthEffective(ctx)) {
     ctx.failMaxEvaluationDepth(displayName);
     return true;
   }
@@ -6529,7 +6545,8 @@ void EvalContext::failMaxEvaluationDepth() {
 }
 
 void EvalContext::failMaxEvaluationDepth(const std::string& detail) {
-  std::string msg = std::string(STR_MAX_EVALUATION_DEPTH_REACHED) + " (" + std::to_string(maxEvalDepthEffective()) + ")";
+  const int lim = maxEvalDepthOverride > 0 ? maxEvalDepthOverride : kMaxEvalDepth;
+  std::string msg = std::string(STR_MAX_EVALUATION_DEPTH_REACHED) + " (" + std::to_string(lim) + ")";
   if (!detail.empty()) {
     msg += ": ";
     msg += detail;
@@ -6848,6 +6865,7 @@ bool MathParser::tryCompileExprToProgram(
     const std::vector<std::string>* boundBodyParamNames,
     std::vector<AstStatement>& outProgram) {
   EvalContext parseCtx;
+  parseCtx.maxEvalDepthOverride = parentCtx.maxEvalDepthOverride;
   parseCtx.sourceExpr = expr;
   parseCtx.p = parseCtx.sourceExpr.c_str();
   parseCtx.isRootInputExpr = false;
@@ -6975,6 +6993,7 @@ std::string MathParser::getUserFunctionDefinitionErrorText(
     return STR_RECURSIVE_USER_FUNCTION_CALL_COLON + fnName;
   }
   EvalContext bodyCtx;
+  seedEvalDepthOverride(bodyCtx, maxEvalDepthOverride_);
   std::unordered_map<std::string, std::vector<std::string>> validatingUserFunctionParams;
   validatingUserFunctionParams[fnName] = fnParams;
   bodyCtx.compilingUserFunctionParams = &validatingUserFunctionParams;
@@ -7111,20 +7130,28 @@ bool MathParser::tryAppendAssignOrExpressionStatement(EvalContext& ctx, std::vec
       if (getSupportLambdaFunctions()) {
         std::vector<std::string> lamParams;
         std::string lamBody;
-        if (peekRhsMayBeLambdaSyntaxAt(afterEq) &&
-            tryParseLambdaRhsAfterEquals(ctx, lamParams, lamBody)) {
-          if (trySetUserFunctionDefinitionError(ctx, ident, lamParams, lamBody)) {
-            return false;
+        if (peekRhsIsLambdaOrFail(ctx, afterEq)) {
+          if (tryParseLambdaRhsAfterEquals(ctx, lamParams, lamBody)) {
+            if (trySetUserFunctionDefinitionError(ctx, ident, lamParams, lamBody)) {
+              return false;
+            }
+            AstStatement st;
+            st.kind = AstStatement::Kind::FunDef;
+            st.fun = UserFunction{ident, lamParams, lamBody};
+            out.emplace_back(std::move(st));
+            return true;
           }
-          AstStatement st;
-          st.kind = AstStatement::Kind::FunDef;
-          st.fun = UserFunction{ident, lamParams, lamBody};
-          out.emplace_back(std::move(st));
-          return true;
+        } else if (ctx.parseError) {
+          return false;
         }
-      } else if (peekRhsMayBeLambdaSyntaxAt(afterEq)) {
-        ctx.fail(ParseErrorId::UnexpectedToken);
-        return false;
+      } else {
+        if (peekRhsIsLambdaOrFail(ctx, afterEq)) {
+          ctx.fail(ParseErrorId::UnexpectedToken);
+          return false;
+        }
+        if (ctx.parseError) {
+          return false;
+        }
       }
 #endif
       ctx.p = afterEq;
@@ -7443,11 +7470,11 @@ void MathParser::setSupportLambdaFunctions(bool enabled) {
 }
 
 void MathParser::setMaxEvalDepthOverride(int depth) {
-  g_boundEvalDepthMaxOverride = depth > 0 ? depth : 0;
+  maxEvalDepthOverride_ = depth > 0 ? depth : 0;
 }
 
 int MathParser::getMaxEvalDepthOverride() const {
-  return g_boundEvalDepthMaxOverride;
+  return maxEvalDepthOverride_;
 }
 
 bool MathParser::getSupportLambdaFunctions() const {
@@ -8324,7 +8351,7 @@ bool MathParser::tryParseWrappedParenLambdaSuffix(
   if (*ctx.p != '(') {
     return false;
   }
-  if (!peekRhsMayBeLambdaSyntaxAt(ctx.p + 1)) {
+  if (!peekRhsIsLambdaOrFail(ctx, ctx.p + 1)) {
     return false;
   }
   ++ctx.p;
@@ -8345,7 +8372,7 @@ bool MathParser::tryParseWrappedParenLambdaSuffix(
 bool MathParser::tryParseLambdaRhsAfterEquals(
     EvalContext& ctx, std::vector<std::string>& outParams, std::string& outExpr) const {
   const char* const saveOuter = ctx.p;
-  if (!peekRhsMayBeLambdaSyntaxAt(saveOuter)) {
+  if (!peekRhsIsLambdaOrFail(ctx, saveOuter)) {
     return false;
   }
   smartmath_internal::LambdaBodyRef body;
@@ -8393,11 +8420,13 @@ bool MathParser::drainDeferredLambdaSyntaxChecks(
     EvalValue* slot) {
   auto initCtx = [&](EvalContext& out, const std::vector<std::string>* boundNames,
                      std::vector<EvalContext::DeferredLambdaSyntaxCheck>* queue) {
+    out.maxEvalDepthOverride = ctx.maxEvalDepthOverride;
     out.suppressBareFunctionTailHint = true;
     out.compilingUserFunctionParams = ctx.compilingUserFunctionParams;
     out.validatingUserFunctionName = ctx.validatingUserFunctionName;
     out.boundBodyParamNames = boundNames;
     // Iterative nested checks (queue) avoid OS recursion; evalDepth still soft-caps runtime.
+    // parseDepth is per body (not a global nest-of-lambdas counter).
     out.parseDepth = 0;
     out.deferNestedLambdaSyntaxCheck = true;
     out.deferredLambdaSyntaxQueue = queue;
@@ -8520,20 +8549,27 @@ std::unique_ptr<MathParser::Expr> MathParser::tryParseUnaryLambdaOrFunctionRef(
   const char* const save = ctx.p;
   skipSpaces(ctx.p);
 
-  if (*ctx.p == '(' && peekRhsMayBeLambdaSyntaxAt(ctx.p + 1)) {
-    std::vector<std::string> params;
-    smartmath_internal::LambdaBodyRef body;
-    if (tryParseWrappedParenLambdaSuffix(ctx, params, body, LambdaBodyStop::WrappedParenClose, true)) {
-      if (*ctx.p == ',' || *ctx.p == ')' || *ctx.p == '\0') {
-        return makeUnaryInlineLambdaExpr(
-            ctx, std::move(params), std::move(body), expectsUnaryFunction, *ctx.p != '\0');
+  if (*ctx.p == '(') {
+    if (peekRhsIsLambdaOrFail(ctx, ctx.p + 1)) {
+      std::vector<std::string> params;
+      smartmath_internal::LambdaBodyRef body;
+      if (tryParseWrappedParenLambdaSuffix(ctx, params, body, LambdaBodyStop::WrappedParenClose, true)) {
+        if (*ctx.p == ',' || *ctx.p == ')' || *ctx.p == '\0') {
+          return makeUnaryInlineLambdaExpr(
+              ctx, std::move(params), std::move(body), expectsUnaryFunction, *ctx.p != '\0');
+        }
       }
+    } else if (ctx.parseError) {
+      return nullptr;
     }
   }
 
   ctx.p = save;
   skipSpaces(ctx.p);
-  if (!peekRhsMayBeLambdaSyntaxAt(ctx.p)) {
+  if (!peekRhsIsLambdaOrFail(ctx, ctx.p)) {
+    if (ctx.parseError) {
+      return nullptr;
+    }
     return parseUnaryFunctionRef(ctx, expectsOneFunction, expectsUnaryFunction);
   }
 
@@ -8638,8 +8674,11 @@ std::unique_ptr<MathParser::Expr> MathParser::parseUnaryFunctionRefOnly(
   ctx.errorText.clear();
   skipSpaces(ctx.p);
 #if SMARTMATH_LAMBDA_FUNCTIONS
-  if (peekRhsMayBeLambdaSyntaxAt(ctx.p)) {
+  if (peekRhsIsLambdaOrFail(ctx, ctx.p)) {
     ctx.fail(ParseErrorId::UnexpectedToken);
+    return nullptr;
+  }
+  if (ctx.parseError) {
     return nullptr;
   }
 #endif
@@ -8711,7 +8750,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
   std::vector<Frame> frames;
 
   const auto pushNestedDepth = [&]() -> bool {
-    if (ctx.parseDepth >= maxEvalDepthEffective()) {
+    if (ctx.parseDepth >= maxEvalDepthEffective(ctx)) {
       ctx.failMaxEvaluationDepthAtParsePosition();
       return false;
     }
@@ -9656,7 +9695,7 @@ std::unique_ptr<MathParser::Expr> MathParser::parsePrecedence(EvalContext& ctx, 
     ctx.fail(ParseErrorId::UnexpectedToken);
     return nullptr;
   }
-  const int maxDepth = maxEvalDepthEffective();
+  const int maxDepth = maxEvalDepthEffective(ctx);
   auto wrapNot = [](std::unique_ptr<Expr> inner) -> std::unique_ptr<Expr> {
     if (!inner) {
       return nullptr;
@@ -10007,7 +10046,7 @@ std::unique_ptr<MathParser::Expr> MathParser::parseExpression(EvalContext& ctx) 
   // Cap expression nesting with the same limit as bound-body eval depth so a chain of
   // nested calls (e.g. sortby lambdas) fails cleanly instead of overflowing the C stack
   // when frames are large (/Od, /analyze).
-  if (ctx.parseDepth >= maxEvalDepthEffective()) {
+  if (ctx.parseDepth >= maxEvalDepthEffective(ctx)) {
     ctx.failMaxEvaluationDepthAtParsePosition();
     return nullptr;
   }
@@ -10233,24 +10272,36 @@ MathParser::EvalValue MathParser::evalUnaryExpr(
     return v;
   }
 
-  if (e.unaryOp == '-') {
-    return negateEvalValue(v);
+  if (!applyUnaryOpToValue(ctx, e.unaryOp, v)) {
+    return makeScalar(0);
   }
-  if (e.unaryOp == 'N') {
-    return makeScalarInt(isTruthy(v) ? 0 : 1);
+  return v;
+}
+
+bool MathParser::applyUnaryOpToValue(EvalContext& ctx, char unaryOp, EvalValue& v) const {
+  if (unaryOp == '+') {
+    return true;
   }
-  if (e.unaryOp == '~') {
+  if (unaryOp == '-') {
+    v = negateEvalValue(v);
+    return true;
+  }
+  if (unaryOp == 'N') {
+    v = makeScalarInt(isTruthy(v) ? 0 : 1);
+    return true;
+  }
+  if (unaryOp == '~') {
 #if SMARTMATH_COMPLEX_NUMBERS
     if (getSupportComplexNumbers() && evalValueHasNonzeroImaginary(v)) {
       ctx.fail(ParseErrorId::IncompatibleOperands);
-      return makeScalar(0);
+      return false;
     }
 #endif
-    return evalSmIntBinaryOp(ctx, v, makeScalarInt(-1), Expr::BinaryOp::BitXor);
+    v = evalSmIntBinaryOp(ctx, v, makeScalarInt(-1), Expr::BinaryOp::BitXor);
+    return !ctx.parseError;
   }
-
   ctx.fail(ParseErrorId::InternalUnaryOp);
-  return makeScalar(0);
+  return false;
 }
 
 bool MathParser::tryScaleRhsByDirectPostfixPercent(
@@ -10459,6 +10510,47 @@ MathParser::EvalValue MathParser::evalExprScalar(
     const Expr& e,
     EvalContext& ctx,
     const std::unordered_map<std::string, EvalValue>* scopedVars) {
+  // Same fixed OS-recursion ceiling as evalExpr (scalar-only programs skip evalExpr).
+  struct OsRecursionGuard {
+    EvalContext& ctx;
+    bool armed = false;
+    explicit OsRecursionGuard(EvalContext& c) : ctx(c) {
+      if (ctx.osEvalRecursion >= kMaxOsEvalRecursion) {
+        ctx.failMaxEvaluationDepth();
+        return;
+      }
+      ++ctx.osEvalRecursion;
+      armed = true;
+    }
+    ~OsRecursionGuard() {
+      if (armed) {
+        --ctx.osEvalRecursion;
+      }
+    }
+  } osGuard{ctx};
+  if (!osGuard.armed) {
+    return makeScalar(0);
+  }
+
+  EvalContext* depthCtx = nullptr;
+  if (e.tag == Expr::Tag::Unary || e.tag == Expr::Tag::Binary || e.tag == Expr::Tag::Index ||
+      e.tag == Expr::Tag::Slice) {
+    if (ctx.evalDepth >= maxEvalDepthEffective(ctx)) {
+      ctx.failMaxEvaluationDepth();
+      return makeScalar(0);
+    }
+    ++ctx.evalDepth;
+    depthCtx = &ctx;
+  }
+  struct EvalDepthClear {
+    EvalContext* c;
+    ~EvalDepthClear() {
+      if (c != nullptr) {
+        --c->evalDepth;
+      }
+    }
+  } evalDepthClear{depthCtx};
+
   switch (e.tag) {
     case Expr::Tag::Literal:
       return e.literalValue;
@@ -10610,30 +10702,54 @@ MathParser::EvalValue MathParser::evalExprScalar(
 
 bool MathParser::checkUnevaluatedCallShapes(EvalContext& ctx, const Expr& e) const {
   // Explicit heap stack: an unevaluated iif arm can be a deep tower (/analyze, host stack).
+  // Soft-cap slots mirror Basic NestEval yield-off charging for nested spans.
   struct Item {
     const Expr* expr = nullptr;
     bool childrenDone = false;
+    bool chargedDepth = false;
   };
+  const auto countsTowardUnevalDepth = [](const Expr& node) -> bool {
+    if (node.tag == Expr::Tag::Unary && node.child) {
+      return true;
+    }
+    if (node.tag == Expr::Tag::Index && node.left && node.right) {
+      return true;
+    }
+    if (node.tag == Expr::Tag::Call && !node.elements.empty()) {
+      return true;
+    }
+    return false;
+  };
+  const int savedDepth = ctx.evalDepth;
   std::vector<Item> stack;
-  stack.push_back(Item{&e, false});
+  stack.push_back(Item{&e, false, false});
   while (!stack.empty()) {
     Item& top = stack.back();
     const Expr* cur = top.expr;
     if (!top.childrenDone) {
       top.childrenDone = true;
+      if (countsTowardUnevalDepth(*cur)) {
+        if (ctx.evalDepth >= maxEvalDepthEffective(ctx)) {
+          ctx.failMaxEvaluationDepth();
+          ctx.evalDepth = savedDepth;
+          return false;
+        }
+        ++ctx.evalDepth;
+        top.chargedDepth = true;
+      }
       for (std::size_t ci = cur->elements.size(); ci-- > 0;) {
         if (cur->elements[ci]) {
-          stack.push_back(Item{cur->elements[ci].get(), false});
+          stack.push_back(Item{cur->elements[ci].get(), false, false});
         }
       }
       if (cur->right) {
-        stack.push_back(Item{cur->right.get(), false});
+        stack.push_back(Item{cur->right.get(), false, false});
       }
       if (cur->left) {
-        stack.push_back(Item{cur->left.get(), false});
+        stack.push_back(Item{cur->left.get(), false, false});
       }
       if (cur->child) {
-        stack.push_back(Item{cur->child.get(), false});
+        stack.push_back(Item{cur->child.get(), false, false});
       }
       continue;
     }
@@ -10646,8 +10762,13 @@ bool MathParser::checkUnevaluatedCallShapes(EvalContext& ctx, const Expr& e) con
         }
       }
     }
+    const bool charged = top.chargedDepth;
     stack.pop_back();
+    if (charged) {
+      --ctx.evalDepth;
+    }
     if (ctx.parseError) {
+      ctx.evalDepth = savedDepth;
       return false;
     }
     if (cur->tag != Expr::Tag::Call || directUnpack) {
@@ -10661,6 +10782,7 @@ bool MathParser::checkUnevaluatedCallShapes(EvalContext& ctx, const Expr& e) con
       }
       if (!validateCallArity(
               ctx, getFunctionName(cur->builtinFunctionId), minArgs, maxArgs, cur->elements.size())) {
+        ctx.evalDepth = savedDepth;
         return false;
       }
       continue;
@@ -10672,9 +10794,11 @@ bool MathParser::checkUnevaluatedCallShapes(EvalContext& ctx, const Expr& e) con
     if (uf->params.size() != cur->elements.size()) {
       pointParseCursorAtName(ctx, cur->name);
       ctx.failCall(CallErrorId::ExactCount, cur->name, uf->params.size());
+      ctx.evalDepth = savedDepth;
       return false;
     }
   }
+  ctx.evalDepth = savedDepth;
   return !ctx.parseError;
 }
 
@@ -10727,17 +10851,35 @@ MathParser::EvalValue MathParser::evalIif(
   return evalExpr(selected, ctx, scopedVars);
 }
 
+static bool exprContinuesNestSpine(const smartmath_internal::Expr& e) {
+  // Size-1 ArrayOrParens is transparent (parse usually unwraps; residual wrappers still spine).
+  if (e.tag == smartmath_internal::Expr::Tag::ArrayOrParens && e.elements.size() == 1U && e.elements[0]) {
+    return exprContinuesNestSpine(*e.elements[0]);
+  }
+  if (e.tag == smartmath_internal::Expr::Tag::Unary && e.child) {
+    return true;
+  }
+  if (e.tag == smartmath_internal::Expr::Tag::Index && e.left && e.right) {
+    return true;
+  }
+  if (e.tag == smartmath_internal::Expr::Tag::Call && !e.elements.empty() && e.elements[0]) {
+    return true;
+  }
+  return false;
+}
+
 MathParser::EvalValue MathParser::evalNestSpine(
     const Expr& root,
     EvalContext& ctx,
     const std::unordered_map<std::string, EvalValue>* scopedVars) {
-  // Unary, single-arg builtin calls, iif, and index-expr towers share one heap walk.
-  // User-function calls are not charged here: evalUserFunctionCall already counts them,
-  // so f(x)=abs(g(x)) stays one soft-cap slot per hop (Basic UDF nest).
+  // Unary, single-arg builtin calls, multi-arg Call first-arg spines, iif, and index
+  // towers share one heap walk. User-function calls are not charged here:
+  // evalUserFunctionCall already counts them, so f(x)=abs(g(x)) stays one soft-cap
+  // slot per hop (Basic UDF nest).
   const int savedDepth = ctx.evalDepth;
   int localDepth = savedDepth;
   const auto charge = [&]() -> bool {
-    if (localDepth >= maxEvalDepthEffective()) {
+    if (localDepth >= maxEvalDepthEffective(ctx)) {
       ctx.failMaxEvaluationDepth();
       return false;
     }
@@ -10827,7 +10969,13 @@ MathParser::EvalValue MathParser::evalNestSpine(
       cur = &selected;
       continue;
     }
-    if (cur->tag == Expr::Tag::Call && cur->elements.size() == 1 && cur->elements[0]) {
+    // Single-arg Calls, or multi-arg Calls whose first arg continues a nest spine
+    // (e.g. pow(pow(...), c)). iif is handled above. isinstance and flat multi-arg
+    // Calls stay on the ordinary evalExpr Call path.
+    if (cur->tag == Expr::Tag::Call && !cur->elements.empty() && cur->elements[0] &&
+        !(cur->builtinFunctionId == BuiltinFunctionId::Iif && cur->elements.size() == 3) &&
+        !(cur->builtinFunctionId == BuiltinFunctionId::IsInstance) &&
+        (cur->elements.size() == 1 || exprContinuesNestSpine(*cur->elements[0]))) {
       const bool userCall = (cur->builtinFunctionId == BuiltinFunctionId::Count);
       if (!userCall && !charge()) {
         restoreDepth();
@@ -10884,41 +11032,30 @@ MathParser::EvalValue MathParser::evalNestSpine(
     const SpineStep& stepSlot = steps[i];
     const Expr* step = stepSlot.node;
     if (step->tag == Expr::Tag::Unary) {
-      if (step->unaryOp == '+') {
-        continue;
+      if (!applyUnaryOpToValue(ctx, step->unaryOp, v)) {
+        restoreDepth();
+        return makeScalar(0);
       }
-      if (step->unaryOp == '-') {
-        v = negateEvalValue(v);
-        continue;
-      }
-      if (step->unaryOp == 'N') {
-        v = makeScalarInt(isTruthy(v) ? 0 : 1);
-        continue;
-      }
-      if (step->unaryOp == '~') {
-#if SMARTMATH_COMPLEX_NUMBERS
-        if (getSupportComplexNumbers() && evalValueHasNonzeroImaginary(v)) {
-          ctx.fail(ParseErrorId::IncompatibleOperands);
-          restoreDepth();
-          return makeScalar(0);
-        }
-#endif
-        v = evalSmIntBinaryOp(ctx, v, makeScalarInt(-1), Expr::BinaryOp::BitXor);
-        if (ctx.parseError) {
-          restoreDepth();
-          return v;
-        }
-        continue;
-      }
-      ctx.fail(ParseErrorId::InternalUnaryOp);
-      restoreDepth();
-      return makeScalar(0);
+      continue;
     }
     if (step->tag == Expr::Tag::Call) {
       const bool userCall = (step->builtinFunctionId == BuiltinFunctionId::Count);
       ctx.evalDepth = userCall ? savedDepth : localDepth;
       std::vector<EvalValue> args;
+      args.reserve(step->elements.size());
       args.push_back(std::move(v));
+      for (std::size_t ai = 1; ai < step->elements.size(); ++ai) {
+        if (!step->elements[ai]) {
+          ctx.fail(ParseErrorId::InternalEvalError);
+          restoreDepth();
+          return makeScalar(0);
+        }
+        args.emplace_back(evalExpr(*step->elements[ai], ctx, scopedVars));
+        if (ctx.parseError) {
+          restoreDepth();
+          return makeScalar(0);
+        }
+      }
       v = evalFunctionCall(ctx, step->name, std::move(args), step->builtinFunctionId, scopedVars);
       if (ctx.parseError) {
         restoreDepth();
@@ -10970,20 +11107,47 @@ MathParser::EvalValue MathParser::evalExpr(
     const Expr& e,
     EvalContext& ctx,
     const std::unordered_map<std::string, EvalValue>* scopedVars) {
-  const bool nestSpine = (e.tag == Expr::Tag::Unary && e.child) ||
-                         (e.tag == Expr::Tag::Index && e.left && e.right) ||
-                         (e.tag == Expr::Tag::Call && e.builtinFunctionId == BuiltinFunctionId::Iif &&
-                          e.elements.size() == 3) ||
-                         (e.tag == Expr::Tag::Call && e.elements.size() == 1 && e.elements[0]);
+  // Fixed OS-recursion ceiling (independent of soft-cap override).
+  struct OsRecursionGuard {
+    EvalContext& ctx;
+    bool armed = false;
+    explicit OsRecursionGuard(EvalContext& c) : ctx(c) {
+      if (ctx.osEvalRecursion >= kMaxOsEvalRecursion) {
+        ctx.failMaxEvaluationDepth();
+        return;
+      }
+      ++ctx.osEvalRecursion;
+      armed = true;
+    }
+    ~OsRecursionGuard() {
+      if (armed) {
+        --ctx.osEvalRecursion;
+      }
+    }
+  } osGuard{ctx};
+  if (!osGuard.armed) {
+    return makeScalar(0);
+  }
+
+  const bool nestSpine =
+      (e.tag == Expr::Tag::Unary && e.child) ||
+      (e.tag == Expr::Tag::Index && e.left && e.right) ||
+      (e.tag == Expr::Tag::Call && e.builtinFunctionId == BuiltinFunctionId::Iif &&
+       e.elements.size() == 3) ||
+      (e.tag == Expr::Tag::Call && e.elements.size() == 1 && e.elements[0]) ||
+      (e.tag == Expr::Tag::Call && e.elements.size() >= 2 && e.elements[0] &&
+       e.builtinFunctionId != BuiltinFunctionId::Iif &&
+       e.builtinFunctionId != BuiltinFunctionId::IsInstance &&
+       exprContinuesNestSpine(*e.elements[0]));
   if (nestSpine) {
     return evalNestSpine(e, ctx, scopedVars);
   }
-  // Soft-cap OS recursion for AST walks (unary towers, ``**`` spines, flat left-assoc chains).
+  // Soft-cap for residual recursive AST walks (``**`` spines, flat left-assoc chains).
   const bool countsTowardEvalDepth = e.tag == Expr::Tag::Unary || e.tag == Expr::Tag::Binary ||
                                      e.tag == Expr::Tag::Index || e.tag == Expr::Tag::Slice;
   EvalContext* depthCtx = nullptr;
   if (countsTowardEvalDepth) {
-    if (ctx.evalDepth >= maxEvalDepthEffective()) {
+    if (ctx.evalDepth >= maxEvalDepthEffective(ctx)) {
       ctx.failMaxEvaluationDepth();
       return makeScalar(0);
     }
@@ -12907,6 +13071,8 @@ MathParser::EvalValue MathParser::evalBuiltinHoUnary(
     const std::string& fnName,
     const std::vector<EvalValue>& args,
     const std::unordered_map<std::string, EvalValue>* scopedVars) {
+  // Refresh from the session in case a nested/sub context omitted the copy.
+  seedEvalDepthOverride(ctx, maxEvalDepthOverride_);
   const char* expectsOne =
       (op == HoUnaryOp::Sortby) ? STR_SORTBY_EXPECTS_ONE_FUNCTION : STR_FILTER_EXPECTS_ONE_FUNCTION;
   const char* expectsUnary =
@@ -13021,12 +13187,12 @@ MathParser::EvalValue MathParser::evalBuiltinHoUnary(
     return true;
   };
 
-  auto pushNestedHoFromCall = [&](HoUnaryFrame& parent, const Expr& callExpr, BuiltinFunctionId hoId,
+  auto pushNestedHoFromCall = [&](std::size_t parentIdx, const Expr& callExpr, BuiltinFunctionId hoId,
                                   const std::unordered_map<std::string, EvalValue>* argScope,
                                   bool popUdfOnComplete) -> bool {
-    const int savedDepth = ctx.evalDepth;
-    ctx.evalDepth = parent.evalDepth;
+    HoUnaryFrame& parent = *stack[parentIdx];
     EvalContext sub;
+    sub.maxEvalDepthOverride = ctx.maxEvalDepthOverride;
     sub.evalDepth = parent.evalDepth + 1;
     sub.userFunctionCallStack = callStack;
     sub.suppressBareFunctionTailHint = true;
@@ -13036,15 +13202,12 @@ MathParser::EvalValue MathParser::evalBuiltinHoUnary(
       callArgs.emplace_back(evalExpr(*ch, sub, argScope));
       if (sub.parseError) {
         finishSubEvalFromCompiledProgram(ctx, sub);
-        ctx.evalDepth = savedDepth;
         return false;
       }
     }
     if (!finishSubEvalFromCompiledProgram(ctx, sub)) {
-      ctx.evalDepth = savedDepth;
       return false;
     }
-    ctx.evalDepth = savedDepth;
     normalizeCallArgs(callArgs);
 
     const std::string& innerName = getFunctionName(hoId);
@@ -13072,6 +13235,7 @@ MathParser::EvalValue MathParser::evalBuiltinHoUnary(
       return false;
     }
 
+    const int parentDepth = stack[parentIdx]->evalDepth;
     auto child = std::make_unique<HoUnaryFrame>();
     child->op = (hoId == BuiltinFunctionId::Sortby) ? HoUnaryOp::Sortby : HoUnaryOp::Filter;
     child->fnName = innerName;
@@ -13080,7 +13244,7 @@ MathParser::EvalValue MathParser::evalBuiltinHoUnary(
     child->vals = std::move(innerVals);
     child->fnArg = std::move(callArgs[1]);
     child->isLambda = innerLambda;
-    child->evalDepth = parent.evalDepth + 1;
+    child->evalDepth = parentDepth + 1;
     child->scopeStorage = argScope != nullptr ? *argScope : std::unordered_map<std::string, EvalValue>{};
     child->callableParentScope = &child->scopeStorage;
     child->popUdfNameOnComplete = popUdfOnComplete;
@@ -13092,21 +13256,21 @@ MathParser::EvalValue MathParser::evalBuiltinHoUnary(
   };
 
   while (!stack.empty()) {
-    HoUnaryFrame& fr = *stack.back();
+    const std::size_t frIdx = stack.size() - 1;
 
     if (haveChild) {
-      if (!acceptChild(fr, std::move(completedChild))) {
-        return failRemapped(fr);
+      if (!acceptChild(*stack[frIdx], std::move(completedChild))) {
+        return failRemapped(*stack[frIdx]);
       }
       haveChild = false;
     }
 
-    if (fr.index >= fr.vals.size()) {
+    if (stack[frIdx]->index >= stack[frIdx]->vals.size()) {
       EvalValue done = makeScalar(0);
-      if (!finishFrame(fr, done)) {
-        return failRemapped(fr);
+      if (!finishFrame(*stack[frIdx], done)) {
+        return failRemapped(*stack[frIdx]);
       }
-      if (fr.popUdfNameOnComplete && !callStack->empty()) {
+      if (stack[frIdx]->popUdfNameOnComplete && !callStack->empty()) {
         callStack->pop_back();
       }
       stack.pop_back();
@@ -13118,42 +13282,44 @@ MathParser::EvalValue MathParser::evalBuiltinHoUnary(
       continue;
     }
 
-    const EvalValue::ScalarValue& elem = fr.vals[fr.index];
+    // Index-only across push_back: no long-lived HoUnaryFrame& / elem refs.
+    const EvalValue::ScalarValue elem = stack[frIdx]->vals[stack[frIdx]->index];
 
 #if SMARTMATH_LAMBDA_FUNCTIONS
-    if (fr.isLambda) {
+    if (stack[frIdx]->isLambda) {
       static const std::string kLambda = "lambda";
-      if (failCallableEvalDepth(ctx, kLambda, fr.evalDepth)) {
-        return failRemapped(fr);
+      if (failCallableEvalDepth(ctx, kLambda, stack[frIdx]->evalDepth)) {
+        return failRemapped(*stack[frIdx]);
       }
-      if (!ensureHoLambdaProgram(ctx, fr.fnArg, elem, fr.callableParentScope, fr.cache)) {
-        return failRemapped(fr);
+      if (!ensureHoLambdaProgram(ctx, stack[frIdx]->fnArg, elem, stack[frIdx]->callableParentScope,
+                                 stack[frIdx]->cache)) {
+        return failRemapped(*stack[frIdx]);
       }
       const std::vector<AstStatement>* prog = nullptr;
-      if (fr.fnArg.lambdaProgram && !fr.fnArg.lambdaProgram->statements.empty()) {
-        prog = &fr.fnArg.lambdaProgram->statements;
-      } else if (fr.cache.ready && !fr.cache.program.empty()) {
-        prog = &fr.cache.program;
+      if (stack[frIdx]->fnArg.lambdaProgram && !stack[frIdx]->fnArg.lambdaProgram->statements.empty()) {
+        prog = &stack[frIdx]->fnArg.lambdaProgram->statements;
+      } else if (stack[frIdx]->cache.ready && !stack[frIdx]->cache.program.empty()) {
+        prog = &stack[frIdx]->cache.program;
       }
       if (prog == nullptr) {
         ctx.fail(STR_FAILED_TO_PARSE_USER_FUNCTION_BODY);
-        return failRemapped(fr);
+        return failRemapped(*stack[frIdx]);
       }
       const Expr* hoCall = nullptr;
       BuiltinFunctionId hoId = BuiltinFunctionId::Count;
       if (tryGetSingleBuiltinHoCall(*prog, hoCall, hoId)) {
         if (hoCall == nullptr ||
-            !pushNestedHoFromCall(fr, *hoCall, hoId, &fr.cache.localVars, false)) {
-          return failRemapped(fr);
+            !pushNestedHoFromCall(frIdx, *hoCall, hoId, &stack[frIdx]->cache.localVars, false)) {
+          return failRemapped(*stack[frIdx]);
         }
         continue;
       }
       const int savedDepth = ctx.evalDepth;
-      ctx.evalDepth = fr.evalDepth;
-      EvalValue leaf = runBoundProgram(ctx, *prog, &fr.cache.localVars, true);
+      ctx.evalDepth = stack[frIdx]->evalDepth;
+      EvalValue leaf = runBoundProgram(ctx, *prog, &stack[frIdx]->cache.localVars, true);
       ctx.evalDepth = savedDepth;
       if (ctx.parseError) {
-        return failRemapped(fr);
+        return failRemapped(*stack[frIdx]);
       }
       completedChild = std::move(leaf);
       haveChild = true;
@@ -13162,14 +13328,14 @@ MathParser::EvalValue MathParser::evalBuiltinHoUnary(
 #endif
 
     // FunctionRef: builtin unary or UDF (possibly nested sortby/filter body).
-    const std::string& refName = fr.fnArg.funcRefName;
+    const std::string refName = stack[frIdx]->fnArg.funcRefName;
     BuiltinFunctionId fnId = BuiltinFunctionId::Count;
     bool isBuiltin = false;
     bool isRestricted = false;
-    if (fr.cache.refResolved) {
-      isBuiltin = fr.cache.refIsBuiltin;
-      fnId = fr.cache.refFnId;
-      isRestricted = fr.cache.refIsRestricted;
+    if (stack[frIdx]->cache.refResolved) {
+      isBuiltin = stack[frIdx]->cache.refIsBuiltin;
+      fnId = stack[frIdx]->cache.refFnId;
+      isRestricted = stack[frIdx]->cache.refIsRestricted;
     } else {
       isBuiltin = tryGetBuiltinFunctionId(toLower(refName), fnId);
       if (isBuiltin) {
@@ -13177,29 +13343,30 @@ MathParser::EvalValue MathParser::evalBuiltinHoUnary(
         isRestricted =
             (cat == BuiltinCategory::Sortby || cat == BuiltinCategory::Ratio || cat == BuiltinCategory::Filter);
       }
-      fr.cache.refResolved = true;
-      fr.cache.refIsBuiltin = isBuiltin;
-      fr.cache.refFnId = fnId;
-      fr.cache.refIsRestricted = isRestricted;
+      stack[frIdx]->cache.refResolved = true;
+      stack[frIdx]->cache.refIsBuiltin = isBuiltin;
+      stack[frIdx]->cache.refFnId = fnId;
+      stack[frIdx]->cache.refIsRestricted = isRestricted;
     }
 
     if (isBuiltin) {
       if (isRestricted) {
-        ctx.fail(fr.expectsUnary);
-        return failRemapped(fr);
+        ctx.fail(stack[frIdx]->expectsUnary);
+        return failRemapped(*stack[frIdx]);
       }
       const int savedDepth = ctx.evalDepth;
-      ctx.evalDepth = fr.evalDepth;
+      ctx.evalDepth = stack[frIdx]->evalDepth;
       std::vector<EvalValue> callArgs;
       callArgs.push_back(scalarFromScalarValue(elem));
-      EvalValue out = evalFunctionCall(ctx, refName, std::move(callArgs), fnId, fr.callableParentScope);
+      EvalValue out =
+          evalFunctionCall(ctx, refName, std::move(callArgs), fnId, stack[frIdx]->callableParentScope);
       ctx.evalDepth = savedDepth;
       if (ctx.parseError) {
-        return failRemapped(fr);
+        return failRemapped(*stack[frIdx]);
       }
       if (out.kind != ValueKind::Scalar && out.kind != ValueKind::Array) {
-        ctx.fail(fr.expectsUnary);
-        return failRemapped(fr);
+        ctx.fail(stack[frIdx]->expectsUnary);
+        return failRemapped(*stack[frIdx]);
       }
       completedChild = std::move(out);
       haveChild = true;
@@ -13207,33 +13374,33 @@ MathParser::EvalValue MathParser::evalBuiltinHoUnary(
     }
 
     // UDF path — trampoline when the body is a single sortby/filter call.
-    if (failCallableEvalDepth(ctx, refName, fr.evalDepth)) {
-      return failRemapped(fr);
+    if (failCallableEvalDepth(ctx, refName, stack[frIdx]->evalDepth)) {
+      return failRemapped(*stack[frIdx]);
     }
     UserFunction* cur = findUserFunction(refName);
     if (!cur) {
       appendUniqueName(ctx.unknownFuncsText, refName);
       ctx.referencedUnresolvedName = true;
-      return failRemapped(fr);
+      return failRemapped(*stack[frIdx]);
     }
     if (failExactCallableArity(ctx, refName, 1, cur->params.size())) {
-      return failRemapped(fr);
+      return failRemapped(*stack[frIdx]);
     }
     for (const std::string& active : *callStack) {
       if (active == refName) {
         ctx.failRecursiveUserFunction(refName);
-        return failRemapped(fr);
+        return failRemapped(*stack[frIdx]);
       }
     }
-    if (callStack->size() >= static_cast<std::size_t>(maxEvalDepthEffective())) {
+    if (callStack->size() >= static_cast<std::size_t>(maxEvalDepthEffective(ctx))) {
       ctx.fail(ParseErrorId::UserFunctionCallStackOverflow);
-      return failRemapped(fr);
+      return failRemapped(*stack[frIdx]);
     }
     if (!cur->compiledProgramReady) {
       std::vector<AstStatement> compiledBody;
       if (!tryCompileExprToProgram(cur->expr, ctx, callStack, refName.c_str(), false, &cur->params,
                                    compiledBody)) {
-        return failRemapped(fr);
+        return failRemapped(*stack[frIdx]);
       }
       cur->compiledProgram = std::move(compiledBody);
       cur->compiledProgramReady = true;
@@ -13249,17 +13416,17 @@ MathParser::EvalValue MathParser::evalBuiltinHoUnary(
     BuiltinFunctionId hoId = BuiltinFunctionId::Count;
     if (tryGetSingleBuiltinHoCall(cur->compiledProgram, hoCall, hoId)) {
       callStack->push_back(refName);
-      if (!pushNestedHoFromCall(fr, *hoCall, hoId, &udfLocals, true)) {
+      if (!pushNestedHoFromCall(frIdx, *hoCall, hoId, &udfLocals, true)) {
         if (!callStack->empty()) {
           callStack->pop_back();
         }
-        return failRemapped(fr);
+        return failRemapped(*stack[frIdx]);
       }
       continue;
     }
 
     const int savedDepth = ctx.evalDepth;
-    ctx.evalDepth = fr.evalDepth;
+    ctx.evalDepth = stack[frIdx]->evalDepth;
     ctx.userFunctionCallStack = callStack;
     callStack->push_back(refName);
     EvalValue leaf = runBoundProgram(ctx, cur->compiledProgram, &udfLocals, false);
@@ -13268,12 +13435,13 @@ MathParser::EvalValue MathParser::evalBuiltinHoUnary(
     }
     ctx.evalDepth = savedDepth;
     if (ctx.parseError) {
-      return failRemapped(fr);
+      return failRemapped(*stack[frIdx]);
     }
     completedChild = std::move(leaf);
     haveChild = true;
   }
 
+  ctx.fail(ParseErrorId::InternalEvalError);
   return makeScalar(0);
 }
 
@@ -14314,7 +14482,7 @@ MathParser::EvalValue MathParser::evalUserFunctionCall(
         return makeScalar(0);
       }
     }
-    if (callStack->size() >= static_cast<std::size_t>(maxEvalDepthEffective())) {
+    if (callStack->size() >= static_cast<std::size_t>(maxEvalDepthEffective(ctx))) {
       ctx.fail(ParseErrorId::UserFunctionCallStackOverflow);
       return makeScalar(0);
     }
@@ -14407,32 +14575,10 @@ MathParser::EvalValue MathParser::evalUserFunctionCall(
     for (std::size_t wi = pendingWraps.size(); wi-- > 0;) {
       const TailWrap& wrap = pendingWraps[wi];
       if (wrap.unary) {
-        if (wrap.unaryOp == '+') {
-          continue;
+        if (!applyUnaryOpToValue(ctx, wrap.unaryOp, out)) {
+          return makeScalar(0);
         }
-        if (wrap.unaryOp == '-') {
-          out = negateEvalValue(out);
-          continue;
-        }
-        if (wrap.unaryOp == 'N') {
-          out = makeScalarInt(isTruthy(out) ? 0 : 1);
-          continue;
-        }
-        if (wrap.unaryOp == '~') {
-#if SMARTMATH_COMPLEX_NUMBERS
-          if (getSupportComplexNumbers() && evalValueHasNonzeroImaginary(out)) {
-            ctx.fail(ParseErrorId::IncompatibleOperands);
-            return makeScalar(0);
-          }
-#endif
-          out = evalSmIntBinaryOp(ctx, out, makeScalarInt(-1), Expr::BinaryOp::BitXor);
-          if (ctx.parseError) {
-            return out;
-          }
-          continue;
-        }
-        ctx.fail(ParseErrorId::InternalUnaryOp);
-        return makeScalar(0);
+        continue;
       }
       std::vector<EvalValue> wrapArgs;
       wrapArgs.push_back(std::move(out));
@@ -14556,6 +14702,7 @@ bool MathParser::compile(const std::string& mathExpression) {
   resetCompileState();
 
   EvalContext ctx;
+  seedEvalDepthOverride(ctx, maxEvalDepthOverride_);
   std::string ownedParseBuffer;
   bool strippedTrailingSemicolon = false;
   if (!prepareCompileParseSource(mathExpression, ctx, ownedParseBuffer, strippedTrailingSemicolon)) {
@@ -14619,6 +14766,7 @@ void MathParser::evaluate() {
   resetEvaluateState();
 
   EvalContext ctx;
+  seedEvalDepthOverride(ctx, maxEvalDepthOverride_);
   std::vector<std::string> userFunctionCallStack;
   ctx.userFunctionCallStack = &userFunctionCallStack;
   if (!prepareEvaluate(ctx)) {
@@ -14695,6 +14843,7 @@ MathParser::RawResult MathParser::parseAndEvaluateRaw(const std::string& mathExp
 
 std::string MathParser::addUserFunction(const std::string& mathExpression) {
   EvalContext ctx;
+  seedEvalDepthOverride(ctx, maxEvalDepthOverride_);
   ctx.sourceExpr = stripLineComments(mathExpression);
   const bool nonemptyAfterLineComment = !ctx.sourceExpr.empty();
   stripTrailingSemicolonsForTopLevelInput(ctx.sourceExpr);

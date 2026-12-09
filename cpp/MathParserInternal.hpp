@@ -980,6 +980,13 @@ namespace smartmath_internal {
     /** Nested ``parseExpression`` depth; capped so deep nests fail before native stack overflow. */
     int parseDepth = 0;
     /**
+     * Soft-cap override copied from the owning ``MathParser`` (0 = production default).
+     * Instance-scoped so parallel parsers do not share test overrides.
+     */
+    int maxEvalDepthOverride = 0;
+    /** Native ``evalExpr`` recursion depth; capped independently of soft-cap override. */
+    int osEvalRecursion = 0;
+    /**
      * When true, nested inline-lambda syntax checks enqueue into ``deferredLambdaSyntaxQueue``
      * instead of OS-recursing (Basic ``syntaxCheckDeferNestedLambdas`` parity).
      */

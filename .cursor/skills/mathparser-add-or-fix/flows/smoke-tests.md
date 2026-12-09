@@ -13,10 +13,13 @@ Elevated soft-cap / nest-depth **stress** cases are a separate combined suite. T
 
 - **Every new stress case** goes into those two sources (mirrored), not into `tests/SmokeTest_MathParser.bas` or `cpp/tests/Tests_MathParser.cpp`.
 - Those two files are the **only** homes for stress coverage; they form one Basic↔C++ stress suite (parity skill).
-- Production soft-cap **boundary** cases (e.g. 127 / 128 / 129 nest depth) stay in smoke / `Tests_MathParser.cpp`. Stress is for elevated override depths and long-running nest pressure.
+- Production soft-cap **boundary** cases (e.g. 95 / 96 / 97 nest depth) stay in smoke / `Tests_MathParser.cpp`. Stress is for elevated override depths and long-running nest pressure.
 - Basic can push deeper expression nests than C++ (heap trampoline vs recursive AST / native stack). Keep the same scenarios on both sides; expression depths may differ when C++ would overflow the native stack — document the chosen depths in the stress sources.
+- What counts toward 128 (UDF / lambda / EXPR; not ROOT / HO; idle bound bump): coding-standards "Soft-cap depth 128". Soft-cap **boundary** and unselected-`iif` / nest-mix cases stay in smoke; elevated override stress is separate.
+- Basic EXPR overshoot often uses **98** wrappers (`EXPR_OVER_DEPTH`); C++ nestTower/AST may fail at **97** for the same shape — mirror scenarios, document the constant in each harness.
 - Soft-cap override for stress: Basic `smBoundEvalDepthMaxOverride`; C++ `MathParser::setMaxEvalDepthOverride`. Set the override **above** the expression depth so the soft cap does not fire before the stress depth is reached.
 - Stress gates are separate from smoke / C++ run (build-gates "Gate: Stress").
+- **C++ analyze-stress stack:** `BuildStressTestsAnalyze_vc2022_x64.bat` must keep the **default** process stack. Do not enlarge `/STACK` (or equivalent) so thick `/analyze` frames "fit". The gate exists to prove MathParser survives stress with fat frames; an analyze-only stack overflow means a path still OS-recurses too deep — fix by heap-iterating / trampolining that path (build-gates "Gate: C++ analyze stress"), not by growing the stack or silently shrinking stress depths.
 
 ## Coverage in `tests/SmokeTest_MathParser.bas`
 

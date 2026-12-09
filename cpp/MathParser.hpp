@@ -115,7 +115,11 @@ public:
 #endif
   void setSupportLambdaFunctions(bool enabled);
   bool getSupportLambdaFunctions() const;
-  /** Test-only: when > 0, replaces the nest soft limit for subsequent evaluates; 0 restores default. */
+  /**
+   * Test-only, instance-scoped: when > 0, replaces the nest soft limit for this parser's
+   * subsequent compiles/evaluates; 0 restores the production default. Does not raise the
+   * fixed OS-recursion ceiling used by residual recursive ``evalExpr`` paths.
+   */
   void setMaxEvalDepthOverride(int depth);
   int getMaxEvalDepthOverride() const;
 
@@ -174,6 +178,7 @@ private:
   bool supportComplexNumbers_ = false;
   bool supportTimeValues_ = true;
   bool supportLambdaFunctions_ = true;
+  int maxEvalDepthOverride_ = 0;
 
   bool prepareCompileParseSource(
       const std::string& mathExpression,
@@ -417,6 +422,8 @@ private:
       EvalContext& ctx,
       const std::unordered_map<std::string, EvalValue>* scopedVars,
       bool scalarOnlyMode);
+  /** Apply a unary op to an already-evaluated value (nest spine / UDF wrap trampoline). */
+  bool applyUnaryOpToValue(EvalContext& ctx, char unaryOp, EvalValue& v) const;
   EvalValue evalMappedBinaryOp(
       EvalContext& ctx,
       Expr::BinaryOp op,

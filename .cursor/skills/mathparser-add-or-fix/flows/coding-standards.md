@@ -35,6 +35,34 @@ Stay module-level (not on the session):
 - Process-wide tables and feature knobs: `variables`, `userFunctions`, `Parser_SupportComplexNumbers`, `Parser_SupportTimeValues`, `Parser_SupportLambdaFunctions`, `Parser_ShowErrorLine`.
 - `nestStack`, because `PtrStack` is non-copyable. It is session-owned storage kept beside `gSession`.
 
+### Soft-cap depth 128 (Basic nest trampoline)
+
+Production limit `BOUND_EVAL_DEPTH_MAX` / C++ `kMaxEvalDepth` is **96**. Dual counters on Basic (do not unify without retuning smoke 95/96/97):
+
+| Counter | Counts |
+|---|---|
+| `nestEvalSlotCount` | `NEST_KIND_UDF`, `NEST_KIND_LAMBDA`, `NEST_KIND_EXPR` on `nestStack` |
+| `boundEvalDepth` | UDF/lambda nest pushes, plus idle `EvaluateUserFunction` bumps (no nest slot) |
+
+`NEST_KIND_ROOT` and `NEST_KIND_HO_CONT` do **not** count. Expression nests often need **N−1** heap frames for N wrappers (innermost leaf inline); Basic smoke uses `EXPR_OVER_DEPTH = 98` while some C++ nestTower/AST cases fire at 97 — document chosen overshoots in the test sources. Yield (`nestYield`) is control flow, not `parseError`; unwind with `NestParseStopped()`.
+
+iif unselected-arm shape-check keeps `syntaxCheckDepth > 0` and must **not** trampoline-yield (indexing/bitwise stay stubbed). `NestEval` still soft-caps those nested spans by charging `nestEvalSlotCount` around recursive `NestParseFrameBody`. That yield-off path is **intentional OS recursion** bounded by the soft cap (not heap-iterative); do not trampoline it without a dedicated design.
+
+Pending call-site wait offsets use `nestPendingCallOffsetStack` sized to `UDF_CALL_STACK_MAX`. Overflow sets `PARSE_ERR_INTERNAL_EVAL_ERROR` and must not set `pushedWait`. Idle `NestRunBound` under a live trampoline (`NestDepth() > 0`) also sets INTERNAL — never `NestClearStack` under active frames.
+
+#### Nest shapes matrix (C++ trampolines vs Basic)
+
+Basic owns one unified heap trampoline (`NestRunTrampoline` / `NestHoDrive`). C++ splits the same soft-cap across specialized iterative walks — know which path owns a shape before editing:
+
+| Shape | Parse | Eval soft-cap | Notes |
+|---|---|---|---|
+| Unary / paren / single-arg Call / iif / index towers | `parseNestTower` | `evalNestSpine` | Production soft-cap is the limit |
+| Multi-arg Call spines (`pow(pow(...),c)`) | recursive descent + `parseDepth` | `evalNestSpine` (first-arg spine; size-1 `ArrayOrParens` transparent) | Soft-cap override raises allowed **parseDepth**, so elevated towers still **OS-recurse at parse**. Default soft-cap 96 is safe under `/analyze`. Stress uses depth **350** (not 400): probe showed 350 OK / 400 SO on default 1MB with fat frames. Do **not** enlarge `/STACK` for analyze-stress (build-gates) |
+| UDF forwarding / `abs(g(x))` wraps | body compile | `evalUserFunctionCall` trampoline | Shared `applyUnaryOpToValue` with spine |
+| sortby / filter (lambda + UDF keys) | deferred lambda syntax queue | `evalBuiltinHoUnary` | Index-based HO frames; both surfaces |
+| Residual Binary / bushy AST | `parseDepth` | OS-recursion ceiling (`kMaxOsEvalRecursion`) | Override does **not** raise the OS ceiling |
+| Unselected iif arm | parse of full input | `checkUnevaluatedCallShapes` depth charge | Basic parity with yield-off slot charge |
+
 C++ keeps a typed enum for the same choice (`FloatModuloStatus` from `tryApplyFloatModulo`). It does not copy Basic's integer numbers. Do not add a `MathParser` member or a file-scope static to mirror a call result (cpp-class-design).
 
 ## Non-finite values

@@ -42,7 +42,7 @@ Load when deciding which gates apply, immediately before any compile/test run, o
 
 - `tests/StressTest_MathParser.bas`, `RunStressTests.bat`
 - `cpp/tests/StressTests_MathParser.cpp`, `cpp/BuildStressTests_vc2022_x64.bat`, `cpp/RunStressTests_vc2022_x64.bat`, `cpp/BuildStressTestsAnalyze_vc2022_x64.bat`
-- A new or changed elevated soft-cap / nest-pressure case belongs only in those stress sources (smoke-tests "Stress suite"); editing them is what triggers this gate. Soft-cap **boundary** cases (127/128/129) stay in smoke / regular C++ tests.
+- A new or changed elevated soft-cap / nest-pressure case belongs only in those stress sources (smoke-tests "Stress suite"); editing them is what triggers this gate. Soft-cap **boundary** cases (95/96/97) stay in smoke / regular C++ tests.
 
 **Feature matrix triggers** (`cpp/RunFeatureMatrixTests_vc2022_x64.bat`, instead of the single C++ build/run):
 
@@ -189,7 +189,7 @@ A warning is a finding, exactly like an error. A build that exits 0 but prints a
 
 - Run only for **stress triggers**. Basic stress after smoke (when both are required); C++ stress after the regular C++ build/run (or feature matrix) and analyze when those are required.
 - Basic: `RunStressTests.bat` → `StressTest_MathParser.exe`. C++: `RunStressTests_vc2022_x64.bat` → `StressTests_MathParser.exe`.
-- After the release C++ stress exe passes, run the analyze stress gate: `BuildStressTestsAnalyze_vc2022_x64.bat` (build only), then `StressTests_MathParser_analyze.exe` must exit 0, then delete that exe. Release `/O2` frames are smaller than `/analyze`; a stack overflow only in the analyze exe is a failure, not a reason to lower the depth.
+- After the release C++ stress exe passes, run the analyze stress gate: `BuildStressTestsAnalyze_vc2022_x64.bat` (build only), then `StressTests_MathParser_analyze.exe` must exit 0, then delete that exe. Release `/O2` frames are smaller than `/analyze`; a stack overflow only in the analyze exe is a failure, not a reason to lower the depth **and not a reason to raise the linker stack** (`/STACK`, `editbin`, manifests, etc.).
 - These executables are **not** smoke / `Tests_MathParser`; new stress cases go only into `tests/StressTest_MathParser.bas` and `cpp/tests/StressTests_MathParser.cpp` (smoke-tests "Stress suite").
 - Failures are blockers: toolchain stop, otherwise mismatch handling, then fix and rerun until pass. Long-running; do not fold into smoke or regular C++ gates.
 
@@ -210,9 +210,11 @@ A warning is a finding, exactly like an error. A build that exits 0 but prints a
 ## Gate: C++ analyze stress (`cpp/BuildStressTestsAnalyze_vc2022_x64.bat`)
 
 - Run for **stress triggers** on the C++ side, after `RunStressTests_vc2022_x64.bat` passed. Same flags as the test analyze gate (`/std:c++17 /W4 /analyze /wd4100`). The batch builds only.
+- **Default process stack only.** Do **not** pass `/link /STACK:…`, run `editbin /STACK`, or otherwise enlarge the stack for this exe (or for `BuildStressTests_*.bat`). The point of the analyze-stress gate is that MathParser must survive the stress suite with **thick `/analyze` frames on the default Windows stack** (~1MB). Hiding an overflow by growing the stack defeats the gate.
 - Then run `cpp/StressTests_MathParser_analyze.exe`. Success is exit 0 (every stress case passed, no stack overflow).
 - Zero new warnings, same rule as the test analyze gate.
 - Cleanup: delete `cpp/StressTests_MathParser_analyze.exe` and do not add `cpp/*.nativecodeanalysis.xml`.
+- If analyze-stress stack-overflows while release stress passes: fix the parser (heap-iterate / trampoline the path that still OS-recurses under thick frames). Do not raise `/STACK` and do not weaken the stress depths solely to silence the gate (see Stress gate above).
 
 ## Gate: Factorint (`RunFactorintTimeoutTests.bat`)
 

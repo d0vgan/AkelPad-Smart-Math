@@ -909,8 +909,8 @@ dim shared Parser_SupportComplexNumbers as Boolean = FALSE
 dim shared Parser_SupportTimeValues as Boolean = TRUE
 dim shared Parser_SupportLambdaFunctions as Boolean = TRUE
 '' Soft nest limit (UDF/lambda + expression-nest cousins) on the heap nest stack.
-const BOUND_EVAL_DEPTH_MAX as Integer = 128
-'' Physical UDF name-stack capacity (stress override may raise the soft limit above 128).
+const BOUND_EVAL_DEPTH_MAX as Integer = 96
+'' Physical UDF name-stack capacity (stress override may raise the soft limit above 96).
 const UDF_CALL_STACK_MAX as Integer = 2048
 '' Nest trampoline drive mode (replaces nestActive + nestSyntaxDriver combo).
 const NEST_DRIVE_IDLE as Integer = 0
@@ -956,8 +956,12 @@ type ParserSession
   nestYield as Boolean
   '' Temporary yield gate within EVAL/SYNTAX (FALSE during iif arm shape-check / in-nest syntax body).
   nestAllowYield as Boolean
-  nestPendingCallOffset as Integer
-  nestPendingCallOffsetValid as Boolean
+  '' Pending call-site wait offsets (stack): nested f(g()) must not overwrite the outer key.
+  nestPendingCallOffsetStack(0 to UDF_CALL_STACK_MAX - 1) as Integer
+  nestPendingCallOffsetSp as Integer
+  '' Soft-cap bookkeeping (dual counters; do not unify without retuning 95/96/97 smoke):
+  '' - nestEvalSlotCount: UDF + LAMBDA + EXPR frames on nestStack (ROOT/HO_CONT excluded).
+  '' - boundEvalDepth: UDF + LAMBDA nest pushes, plus idle EvaluateUserFunction bumps (no nest slot).
   '' Soft-limit slots currently on the nest stack (UDF/LAMBDA/EXPR only; O(1) vs full scan).
   nestEvalSlotCount as Integer
   validatingUserFunctionName as String
@@ -4008,7 +4012,9 @@ end sub
 declare function NestParseFrameBody() as EvalValue
 declare function NestEval() as EvalValue
 declare function NestRun(byref bodyText as String, byref outV as EvalValue) as Boolean
+declare function NestParseStopped() as Boolean
 declare function BoundEvalDepthMaxEffective() as Integer
+declare function NestAssertEvalSlotCountMatchesStack() as Boolean
 declare function ParsePrecedence(byval minPrec as Integer, byval operandMode as Integer) as EvalValue
 declare function ParseFactor() as EvalValue
 
@@ -5116,7 +5122,7 @@ private function TryParseSliceStepAfterColon(byref hasStep as Boolean, byref ste
     return TRUE
   end if
   stepValue = NestEval()
-  if gSession.parseError then
+  if NestParseStopped() then
     gSession.arrayIndexBracketDepth -= 1
     return FALSE
   end if
@@ -5156,7 +5162,7 @@ private function TryParseOpenedBracket( _
     gSession.pStream += 1
   else
     startValue = NestEval()
-    if gSession.parseError then
+    if NestParseStopped() then
       gSession.arrayIndexBracketDepth -= 1
       return FALSE
     end if
@@ -5188,7 +5194,7 @@ private function TryParseOpenedBracket( _
     if TryParseSliceStepAfterColon(hasStep, stepValue) = FALSE then return FALSE
   else
     stopValue = NestEval()
-    if gSession.parseError then
+    if NestParseStopped() then
       gSession.arrayIndexBracketDepth -= 1
       return FALSE
     end if
@@ -5349,18 +5355,53 @@ end function
 private function NestCanYield() as Boolean
   if gSession.nestDriveKind = NEST_DRIVE_IDLE orelse gSession.nestAllowYield = FALSE orelse NestDepth() <= 0 then return FALSE
   '' Runtime EVAL: no yield while shape-checking an iif unselected arm (gSession.syntaxCheckDepth > 0).
+  '' Yielding would drop syntaxCheckDepth before the child runs (indexing must stay stubbed).
   '' SYNTAX drive: idle NestRun of a syntax-check body still heap-nests under gSession.syntaxCheckDepth.
   if gSession.syntaxCheckDepth = 0 then return TRUE
   return gSession.nestDriveKind = NEST_DRIVE_SYNTAX
 end function
 
+'' True when parse must unwind: real error or nest trampoline yield (yield is not a parse failure).
+private function NestParseStopped() as Boolean
+  return gSession.parseError orelse gSession.nestYield
+end function
+
+'' Returns FALSE on Sp overflow (sets INTERNAL); caller must not set pushedWait.
+private function NestPushCallWaitOffset(byval off as Integer) as Boolean
+  if gSession.nestPendingCallOffsetSp >= UDF_CALL_STACK_MAX then
+    SetParseErrorById(PARSE_ERR_INTERNAL_EVAL_ERROR)
+    return FALSE
+  end if
+  gSession.nestPendingCallOffsetStack(gSession.nestPendingCallOffsetSp) = off
+  gSession.nestPendingCallOffsetSp += 1
+  return TRUE
+end function
+
 private function NestTakeCallWaitOffset() as Integer
-  if gSession.nestPendingCallOffsetValid then
-    dim off as Integer = gSession.nestPendingCallOffset
-    gSession.nestPendingCallOffsetValid = FALSE
-    return off
+  if gSession.nestPendingCallOffsetSp > 0 then
+    gSession.nestPendingCallOffsetSp -= 1
+    return gSession.nestPendingCallOffsetStack(gSession.nestPendingCallOffsetSp)
   end if
   return CInt(gSession.pStream - gSession.exprStart)
+end function
+
+private sub NestClearCallWaitOffsets()
+  gSession.nestPendingCallOffsetSp = 0
+end sub
+
+private sub NestDropCallWaitOffset()
+  if gSession.nestPendingCallOffsetSp > 0 then gSession.nestPendingCallOffsetSp -= 1
+end sub
+
+'' Debug/stress: nestEvalSlotCount must match counted kinds on nestStack.
+private function NestAssertEvalSlotCountMatchesStack() as Boolean
+  dim scanned as Integer = 0
+  dim i as Integer
+  for i = 0 to nestStack.Depth() - 1
+    dim frBase as NestFrameBase ptr = cast(NestFrameBase ptr, nestStack.At(i))
+    if frBase <> 0 andalso NestKindCountsTowardDepth(frBase->kind) then scanned += 1
+  next i
+  return scanned = gSession.nestEvalSlotCount
 end function
 
 private function NestTopBase() as NestFrameBase ptr
@@ -5453,7 +5494,8 @@ end sub
 private function NestNewRoot(byref bodyText as String, byval parentWaitOffset as Integer, byval fragLen as Integer) as NestRootFrame ptr
   dim fr as NestRootFrame ptr = new NestRootFrame
   NestInitBase(@fr->hdr, NEST_KIND_ROOT, parentWaitOffset, fragLen)
-  fr->bodyText = bodyText
+  '' Unique buffer: trampoline may NUL-punch via StrPtr; must not share userFunctions/caller storage.
+  fr->bodyText = left(bodyText, len(bodyText))
   fr->suppressTailHint = FALSE
   fr->captureLambdaCol = FALSE
   fr->params.pCount = 0
@@ -5465,7 +5507,7 @@ end function
 private function NestNewUdf(byref bodyText as String, byval parentWaitOffset as Integer) as NestUdfFrame ptr
   dim fr as NestUdfFrame ptr = new NestUdfFrame
   NestInitBase(@fr->hdr, NEST_KIND_UDF, parentWaitOffset, 0)
-  fr->bodyText = bodyText
+  fr->bodyText = left(bodyText, len(bodyText))
   fr->pushedUdfName = FALSE
   fr->params.pCount = 0
   fr->params.paramsBound = FALSE
@@ -5476,7 +5518,7 @@ end function
 private function NestNewLambda(byref bodyText as String, byval parentWaitOffset as Integer) as NestLambdaFrame ptr
   dim fr as NestLambdaFrame ptr = new NestLambdaFrame
   NestInitBase(@fr->hdr, NEST_KIND_LAMBDA, parentWaitOffset, 0)
-  fr->bodyText = bodyText
+  fr->bodyText = left(bodyText, len(bodyText))
   fr->suppressTailHint = FALSE
   fr->captureLambdaCol = FALSE
   fr->params.pCount = 0
@@ -5606,7 +5648,7 @@ private sub NestClearStack()
   loop
   gSession.nestEvalSlotCount = 0
   gSession.nestYield = FALSE
-  gSession.nestPendingCallOffsetValid = FALSE
+  NestClearCallWaitOffsets()
 end sub
 
 '' Pop a finished HO_CONT, memo its result into the parent (or leave as outResult if stack empty).
@@ -5615,7 +5657,7 @@ private function NestFinishHoAndMemo(byval fr as NestHoContFrame ptr, byref outR
   dim hoWait as Integer = fr->hdr.parentWaitOffset
   dim hoLen as Integer = fr->hdr.fragLen
   nestStack.Pop()
-  delete fr
+  NestDisposeFrame(@fr->hdr)
   if nestStack.Depth() > 0 then
     NestMemoStore(NestMemoOf(NestTopBase()), hoWait, hoLen, outResult)
     return TRUE
@@ -5624,8 +5666,8 @@ private function NestFinishHoAndMemo(byval fr as NestHoContFrame ptr, byref outR
 end function
 
 private sub NestSignalYield()
+  '' Yield is control flow, not a parse failure. Callers unwind via NestParseStopped().
   gSession.nestYield = TRUE
-  gSession.parseError = TRUE
 end sub
 
 private sub NestFillParamsState(byval params as NestParamsState ptr, paramNames() as string, byval paramBase as Integer, args() as EvalValue, byval argBase as Integer, byval pCount as Integer)
@@ -5703,43 +5745,63 @@ end sub
 
 '' Nested-expression gateway. On yield, returns a dummy EvalValue; the trampoline
 '' memo/reparse supplies the real child result. Call only from parse sites that
-'' the trampoline restarts. Leaf / yield-off paths run NestParseFrameBody in place.
+'' the trampoline restarts. Yield-off (iif shape-check) keeps OS recursion but
+'' charges nestEvalSlotCount so deep unselected arms still hit the soft-cap (1A).
 private function NestEval() as EvalValue
   dim outV as EvalValue
   ValueSetSmInt(outV, 0)
-  '' Syntax-check / non-yield regions keep recursive parse.
-  if NestCanYield() = FALSE then
-    return NestParseFrameBody()
-  end if
-  dim frBase as NestFrameBase ptr = NestTopBase()
-  dim off as Integer = CInt(gSession.pStream - gSession.exprStart)
-  dim memoLen as Integer = 0
-  if NestMemoFind(NestMemoOf(frBase), off, outV, memoLen) then
-    gSession.pStream = gSession.exprStart + off + memoLen
+
+  if NestCanYield() then
+    dim frBase as NestFrameBase ptr = NestTopBase()
+    dim off as Integer = CInt(gSession.pStream - gSession.exprStart)
+    dim memoLen as Integer = 0
+    if NestMemoFind(NestMemoOf(frBase), off, outV, memoLen) then
+      gSession.pStream = gSession.exprStart + off + memoLen
+      return outV
+    end if
+    dim fragLen as Integer = 0
+    dim startPtr as ZString ptr = gSession.pStream
+    NestAdvanceExprSpan(fragLen)
+    dim needsNest as Boolean = FALSE
+    dim si as Integer
+    for si = 0 to fragLen - 1
+      dim ch as Integer = startPtr[si]
+      if ch = CHAR_LPAREN orelse ch = CHAR_LBRACKET then
+        needsNest = TRUE
+        exit for
+      end if
+    next si
+    if needsNest = FALSE then
+      gSession.pStream = startPtr
+      return NestParseFrameBody()
+    end if
+    dim detail as String = ""
+    if NestTryPushExprSpan(startPtr, off, fragLen, detail) = FALSE then
+      return outV
+    end if
     return outV
   end if
-  dim fragLen as Integer = 0
-  dim startPtr as ZString ptr = gSession.pStream
-  NestAdvanceExprSpan(fragLen)
-  '' Leaf fragments (no call/group/index nesting) keep the current frame; only
-  '' real nest cousins need a heap frame. Scan bytes via pointer (not mid()).
-  dim needsNest as Boolean = FALSE
-  dim si as Integer
-  for si = 0 to fragLen - 1
-    dim ch as Integer = startPtr[si]
-    if ch = CHAR_LPAREN orelse ch = CHAR_LBRACKET then
-      needsNest = TRUE
+
+  '' Yield-off: recursive parse with soft-cap slot charge for nested structure.
+  dim fragLenOff as Integer = 0
+  dim startOff as ZString ptr = gSession.pStream
+  NestAdvanceExprSpan(fragLenOff)
+  dim needsNestOff as Boolean = FALSE
+  dim sj as Integer
+  for sj = 0 to fragLenOff - 1
+    dim chOff as Integer = startOff[sj]
+    if chOff = CHAR_LPAREN orelse chOff = CHAR_LBRACKET then
+      needsNestOff = TRUE
       exit for
     end if
-  next si
-  if needsNest = FALSE then
-    gSession.pStream = startPtr
-    return NestParseFrameBody()
-  end if
-  dim detail as String = ""
-  if NestTryPushExprSpan(startPtr, off, fragLen, detail) = FALSE then
-    return outV
-  end if
+  next sj
+  gSession.pStream = startOff
+  if needsNestOff = FALSE then return NestParseFrameBody()
+  dim detailOff as String = ""
+  if NestCheckNestSlots(detailOff) = FALSE then return outV
+  gSession.nestEvalSlotCount += 1
+  outV = NestParseFrameBody()
+  if gSession.nestEvalSlotCount > 0 then gSession.nestEvalSlotCount -= 1
   return outV
 end function
 
@@ -5762,6 +5824,14 @@ private function NestRunTrampoline(byref outV as EvalValue) as Boolean
     dim frBase as NestFrameBase ptr = NestTopBase()
     gSession.nestYield = FALSE
     gSession.parseError = FALSE
+    '' Each frame reparse is a fresh pass; drop wait-offsets left by a prior yield restart.
+    NestClearCallWaitOffsets()
+    if smBoundEvalDepthMaxOverride > 0 andalso NestAssertEvalSlotCountMatchesStack() = FALSE then
+      SetParseErrorById(PARSE_ERR_INTERNAL_EVAL_ERROR)
+      evalError = TRUE
+      NestClearStack()
+      exit do
+    end if
 
     '' sortby/filter continuation: drive next element or finalize; no body parse.
     if frBase->kind = NEST_KIND_HO_CONT then
@@ -5843,11 +5913,11 @@ private function NestRunTrampoline(byref outV as EvalValue) as Boolean
     end if
 
     SkipSpaces()
-    if gSession.parseError = FALSE andalso gSession.pStream[0] = CHAR_SEMICOLON then
+    if NestParseStopped() = FALSE andalso gSession.pStream[0] = CHAR_SEMICOLON then
       gSession.pStream += 1
       SkipSpaces()
     end if
-    if gSession.parseError = FALSE andalso gSession.pStream[0] <> CHAR_NUL then
+    if NestParseStopped() = FALSE andalso gSession.pStream[0] <> CHAR_NUL then
       if frBase->kind = NEST_KIND_ROOT andalso gSession.nestDriveKind <> NEST_DRIVE_SYNTAX then
         if gSession.pStream[0] = CHAR_COMMA then
           SetParseErrorById(PARSE_ERR_UNEXPECTED_COMMA)
@@ -5929,6 +5999,11 @@ end function
 
 '' Bound ROOT trampoline: params + optional suppress/capture flags (UDF/lambda idle entry).
 private function NestRunBound(byref bodyText as String, paramNames() as string, byval paramBase as Integer, args() as EvalValue, byval argBase as Integer, byval pCount as Integer, byval suppressTailHint as Boolean, byval captureLambdaCol as Boolean, byref outV as EvalValue) as Boolean
+  '' Fresh ROOT only: never NestClearStack under a live trampoline (SYNTAX idle NestRun is OK).
+  if NestDepth() > 0 then
+    SetParseErrorById(PARSE_ERR_INTERNAL_EVAL_ERROR)
+    return TRUE
+  end if
   NestClearStack()
   dim fr as NestRootFrame ptr = NestNewRoot(bodyText, 0, len(bodyText))
   fr->suppressTailHint = suppressTailHint
@@ -7059,12 +7134,12 @@ private function TryBuiltinPolarCart(byval fnId as Integer, byref fnName as Stri
       dim nCart as Integer = ValueArrayLen(cartIn)
       if nCart = 1 then
         dim rOnly as SmFloat = cartIn.arr(lbound(cartIn.arr)).scalar
-        if TryCartFromPolarScalars(rOnly, 0.0, outV) = FALSE andalso gSession.parseError = FALSE then SetNumericErrorInFunction(fnName)
+        if TryCartFromPolarScalars(rOnly, 0.0, outV) = FALSE andalso NestParseStopped() = FALSE then SetNumericErrorInFunction(fnName)
         return TRUE
       elseif nCart = 2 then
         dim rMagA as SmFloat = cartIn.arr(lbound(cartIn.arr)).scalar
         dim rAngA as SmFloat = cartIn.arr(lbound(cartIn.arr) + 1).scalar
-        if TryCartFromPolarScalars(rMagA, rAngA, outV) = FALSE andalso gSession.parseError = FALSE then SetNumericErrorInFunction(fnName)
+        if TryCartFromPolarScalars(rMagA, rAngA, outV) = FALSE andalso NestParseStopped() = FALSE then SetNumericErrorInFunction(fnName)
         return TRUE
       end if
     end if
@@ -7079,7 +7154,7 @@ private function TryBuiltinPolarCart(byval fnId as Integer, byref fnName as Stri
       SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
       return TRUE
     end if
-    if TryCartFromPolarScalars(args(0).scalar, args(1).scalar, outV) = FALSE andalso gSession.parseError = FALSE then SetNumericErrorInFunction(fnName)
+    if TryCartFromPolarScalars(args(0).scalar, args(1).scalar, outV) = FALSE andalso NestParseStopped() = FALSE then SetNumericErrorInFunction(fnName)
     return TRUE
   end if
   return FALSE
@@ -8568,7 +8643,7 @@ private function ApplySmIntParserOp(byref leftV as EvalValue, byref rightV as Ev
   end if
   dim st as Integer = ValueApplyBinarySmInt(leftV, rightV, op, outV)
   if st <> APPLY_OK then
-    if gSession.parseError = FALSE andalso op = OP_BIT_MOD andalso st = MOD_ERR_RANGE then
+    if NestParseStopped() = FALSE andalso op = OP_BIT_MOD andalso st = MOD_ERR_RANGE then
       SetParseErrorById(PARSE_ERR_NUMERIC_ERROR_IN_EXPRESSION)
     else
       SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
@@ -9190,7 +9265,7 @@ private function TryParseCallArguments(args() as EvalValue, byref argsCount as I
   end if
   do
     dim a as EvalValue = NestEval()
-    if gSession.parseError then return FALSE
+    if NestParseStopped() then return FALSE
     AppendEvalArg(args(), argsCount, argsCap, a)
     SkipSpaces()
     dim hasComma as Boolean
@@ -9455,7 +9530,7 @@ private function ParseSyntaxCheckedBody(byref body as String, byref errText as S
   dim runErr as Boolean = FALSE
   if gSession.nestDriveKind <> NEST_DRIVE_IDLE then
     '' Already inside a trampoline frame (e.g. inline-lambda finalize). Must not
-    '' NestClearStack via NestRun; parse the isolated body with yield off.
+    '' NestClearStack via NestRun; keep yield off so body syntax cannot trampoline-yield mid finalize.
     dim savedAllow as Boolean = gSession.nestAllowYield
     gSession.nestAllowYield = FALSE
     gSession.pStream = StrPtr(body)
@@ -9463,7 +9538,7 @@ private function ParseSyntaxCheckedBody(byref body as String, byref errText as S
     gSession.exprStart = gSession.pStream
     dummy = NestParseFrameBody()
     SkipSpaces()
-    if gSession.parseError = FALSE andalso gSession.pStream[0] <> CHAR_NUL then
+    if NestParseStopped() = FALSE andalso gSession.pStream[0] <> CHAR_NUL then
       SetParseErrorById(PARSE_ERR_UNEXPECTED_INPUT)
     end if
     gSession.nestAllowYield = savedAllow
@@ -9807,7 +9882,7 @@ private function TryParseUnaryFunctionRef(byref outV as EvalValue, byref expects
   dim p as ZString ptr = gSession.pStream
   if p[0] = CHAR_LPAREN then
     dim parsed as EvalValue = NestEval()
-    if gSession.parseError then return FALSE
+    if NestParseStopped() then return FALSE
     if parsed.kind = VK_ARRAY then
       SetParseError(expectsOne)
       return FALSE
@@ -9852,7 +9927,7 @@ private function TryParseUnaryFunctionCallArguments(args() as EvalValue, byref a
     return FALSE
   end if
   dim a as EvalValue = NestEval()
-  if gSession.parseError then return FALSE
+  if NestParseStopped() then return FALSE
   AppendEvalArg(args(), argsCount, argsCap, a)
   SkipSpaces()
   dim hasComma as Boolean
@@ -10201,7 +10276,7 @@ private function TryBuiltinRatio(byref fnName as String, args() as EvalValue, by
   for i = 0 to c - 1
     dim tmp as EvalValue
     if TryBuiltinRatioScalar(vals(i), tmp) = FALSE then return FALSE
-    if gSession.parseError then return FALSE
+    if NestParseStopped() then return FALSE
     arr(i) = tmp.scalarValue
   next i
   ValueSetArrayFromScalarValues(outV, arr())
@@ -10404,7 +10479,7 @@ private function NestHoStartElement(byval fr as NestHoContFrame ptr) as Boolean
   end if
   dim outV as EvalValue
   InvokeUnaryFunctionOnElement(fnName, elem, outV, fr->hoExpectsUnary)
-  if gSession.parseError then return FALSE
+  if NestParseStopped() then return FALSE
   if NestHoValidateStored(fr, outV) = FALSE then return FALSE
   fr->hoIndex += 1
   return TRUE
@@ -11459,27 +11534,27 @@ end function
 private function TryHandleBuiltinScalarBinary(byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
   select case fnId
     case FUNC_LOG
-      if TryBuiltinMapBinaryTwoArgCore(args(), fnName, FUNC_LOG, FALSE, outV) = FALSE andalso gSession.parseError = FALSE then
+      if TryBuiltinMapBinaryTwoArgCore(args(), fnName, FUNC_LOG, FALSE, outV) = FALSE andalso NestParseStopped() = FALSE then
         SetBinaryBuiltinBroadcastFailure(fnName, args(0), args(1), 2)
       end if
       return TRUE
     case FUNC_ATAN2
-      if TryBuiltinMapBinaryTwoArgCore(args(), fnName, FUNC_ATAN2, TRUE, outV) = FALSE andalso gSession.parseError = FALSE then
+      if TryBuiltinMapBinaryTwoArgCore(args(), fnName, FUNC_ATAN2, TRUE, outV) = FALSE andalso NestParseStopped() = FALSE then
         SetBinaryBuiltinBroadcastFailure(fnName, args(0), args(1), 2)
       end if
       return TRUE
     case FUNC_HYPOT
-      if TryBuiltinMapBinaryTwoArgCore(args(), fnName, FUNC_HYPOT, FALSE, outV) = FALSE andalso gSession.parseError = FALSE then
+      if TryBuiltinMapBinaryTwoArgCore(args(), fnName, FUNC_HYPOT, FALSE, outV) = FALSE andalso NestParseStopped() = FALSE then
         SetBinaryBuiltinBroadcastFailure(fnName, args(0), args(1), 2)
       end if
       return TRUE
     case FUNC_MOD
-      if ValueApplyBinarySmInt(args(0), args(1), OP_BIT_MOD, outV) <> APPLY_OK andalso gSession.parseError = FALSE then
+      if ValueApplyBinarySmInt(args(0), args(1), OP_BIT_MOD, outV) <> APPLY_OK andalso NestParseStopped() = FALSE then
         SetBinaryBuiltinBroadcastFailure(fnName, args(0), args(1), 2)
       end if
       return TRUE
     case FUNC_POW
-      if ValueApplyBinary(args(0), args(1), CHAR_CARET, outV) = FALSE andalso gSession.parseError = FALSE then
+      if ValueApplyBinary(args(0), args(1), CHAR_CARET, outV) = FALSE andalso NestParseStopped() = FALSE then
         SetBinaryBuiltinBroadcastFailure(fnName, args(0), args(1), 2)
       end if
       return TRUE
@@ -11654,20 +11729,21 @@ private function ParseIifArgSpans(spanStart() as ZString ptr, byref spanCount as
     '' Bracket-scan positions arms without OS-recursing through nested iif.
     dim fragLen as Integer = 0
     NestAdvanceExprSpan(fragLen)
-    if gSession.parseError then return FALSE
+    if NestParseStopped() then return FALSE
     if validateFrags then
       dim armEnd as ZString ptr = gSession.pStream
       dim savedStream as ZString ptr = gSession.pStream
       dim savedExprStart as ZString ptr = gSession.exprStart
       dim savedAllow as Boolean = gSession.nestAllowYield
       dim savedByte as UByte = armEnd[0]
+      '' Yield off: nested-iif arm validate must not trampoline-yield mid span extract.
       gSession.nestAllowYield = FALSE
       armEnd[0] = CHAR_NUL
       gSession.pStream = armStart
       gSession.exprStart = gSession.pStream
       dim ignored as EvalValue = NestParseFrameBody()
       gSession.nestAllowYield = savedAllow
-      if gSession.parseError then
+      if NestParseStopped() then
         armEnd[0] = savedByte
         gSession.pStream = savedStream
         gSession.exprStart = savedExprStart
@@ -11719,7 +11795,7 @@ private function ParseCallInIifSyntaxCheck(byref fnName as String) as EvalValue
     if TryParseCallArguments(args(), argsCount, argsCap) = FALSE then return outV
   end if
   if TryConsumeClosingParenOrSetError() = FALSE then return outV
-  if gSession.parseError then return outV
+  if NestParseStopped() then return outV
 
   dim fnId as Integer = TryFindBuiltinFunctionId(fnLower)
   dim skipArity as Boolean = FALSE
@@ -11765,7 +11841,7 @@ private function ParseIifCall() as EvalValue
     dim nestedCount as Integer = 0
     if ParseIifArgSpans(nested(), nestedCount, TRUE) = FALSE then return outV
     if TryConsumeClosingParenOrSetError() = FALSE then return outV
-    if gSession.parseError then return outV
+    if NestParseStopped() then return outV
     if gSession.iifDeferCallArity = 0 andalso nestedCount <> 3 then
       SetExactArgCountError(GetFunctionName(FUNC_IIF), 3, nestedCount)
     end if
@@ -11791,7 +11867,7 @@ private function ParseIifCall() as EvalValue
   gSession.pStream = spanStart(0)
   dim cond as EvalValue = NestEval()
   gSession.pStream = endPtr
-  if gSession.parseError then return cond
+  if NestParseStopped() then return cond
 
   dim takeTrue as Boolean = EvalValueIsTruthy(cond)
   dim otherIdx as Integer = 2
@@ -11806,10 +11882,11 @@ private function ParseIifCall() as EvalValue
   NestEval()
   gSession.syntaxCheckDepth -= 1
   gSession.pStream = endPtr
-  if gSession.parseError then return outV
+  if NestParseStopped() then return outV
 
   gSession.pStream = spanStart(selectedIdx)
   dim branch as EvalValue = NestEval()
+  if NestParseStopped() then return branch
   gSession.pStream = endPtr
   return branch
 end function
@@ -11855,7 +11932,7 @@ private function ParseIsInstanceCall() as EvalValue
   end if
 
   dim valueV as EvalValue = NestEval()
-  if gSession.parseError then return outV
+  if NestParseStopped() then return outV
   SkipSpaces()
   dim hasComma as Boolean
   if TryConsumeCommaArgSeparator(hasComma) = FALSE then return outV
@@ -11886,7 +11963,7 @@ private function ParseIsInstanceCall() as EvalValue
     if TryConsumeCommaArgSeparator(hasComma) = FALSE then return outV
     if hasComma = FALSE then exit do
     NestEval()
-    if gSession.parseError then return outV
+    if NestParseStopped() then return outV
     argc += 1
   loop
   if TryConsumeClosingParenOrSetError() = FALSE then return outV
@@ -11941,7 +12018,7 @@ private function ParseFunctionCall(byref fnName as String) as EvalValue
   end if
 
   if TryConsumeClosingParenOrSetError() = FALSE then return outV
-  if gSession.parseError then return outV
+  if NestParseStopped() then return outV
 
   if argsCount = 0 then
     erase args
@@ -12205,7 +12282,7 @@ end function
 
 private function FinishFactor(byref n as EvalValue, byval skipTightImagSuffix as Boolean, byval allowIndex as Boolean) as EvalValue
   dim indexed as EvalValue
-  if gSession.parseError = FALSE andalso allowIndex then
+  if NestParseStopped() = FALSE andalso allowIndex then
     while TRUE
       dim saved as ZString ptr = gSession.pStream
       SkipSpaces()
@@ -12217,7 +12294,7 @@ private function FinishFactor(byref n as EvalValue, byval skipTightImagSuffix as
       n = indexed
     wend
   end if
-  if gSession.parseError = FALSE andalso skipTightImagSuffix = FALSE then TryApplyTightImagSuffixToEvalValue(n)
+  if NestParseStopped() = FALSE andalso skipTightImagSuffix = FALSE then TryApplyTightImagSuffixToEvalValue(n)
   return n
 end function
 
@@ -12237,7 +12314,7 @@ private function ParseFactor() as EvalValue
         skipTightImagSuffix = TRUE
       case NLK_COMPACT_TIME
         if TryParseCompactSuffixTimeLiteral(n) = FALSE then
-          if gSession.parseError then return n
+          if NestParseStopped() then return n
           if not ParseScalarNumericValue(n) then return n
         else
           skipTightImagSuffix = TRUE
@@ -12254,12 +12331,21 @@ private function ParseFactor() as EvalValue
     dim nam as String = ConsumeIdentTokenFromStream()
     SkipSpaces()
     if gSession.pStream[0] = CHAR_LPAREN then
+      dim waitSpBefore as Integer = gSession.nestPendingCallOffsetSp
+      dim pushedWait as Boolean = FALSE
       if gSession.nestDriveKind <> NEST_DRIVE_IDLE andalso gSession.exprStart <> 0 then
-        gSession.nestPendingCallOffset = CInt(identStart - gSession.exprStart)
-        gSession.nestPendingCallOffsetValid = TRUE
+        if NestPushCallWaitOffset(CInt(identStart - gSession.exprStart)) then
+          pushedWait = TRUE
+        else
+          return n
+        end if
       end if
       n = ParseFunctionCall(nam)
-      if gSession.parseError then return n
+      '' UDF/HO Take() the push; builtins leave it — drop unused so nested f(g()) stays correct.
+      if pushedWait andalso gSession.nestYield = FALSE andalso gSession.nestPendingCallOffsetSp > waitSpBefore then
+        NestDropCallWaitOffset()
+      end if
+      if NestParseStopped() then return n
     else
       dim canIndex as Boolean = TRUE
       if TryGetConstant(nam, n) = FALSE then
@@ -12282,7 +12368,7 @@ private function ParseFactor() as EvalValue
       return FinishFactor(n, FALSE, TRUE)
     end if
     dim firstVal as EvalValue = NestEval()
-    if gSession.parseError then return n
+    if NestParseStopped() then return n
     SkipSpaces()
     if gSession.pStream[0] = CHAR_COMMA then
       dim elems() as EvalValue
@@ -12295,7 +12381,7 @@ private function ParseFactor() as EvalValue
         if TryConsumeCommaArgSeparator(hasComma) = FALSE then return n
         if hasComma = FALSE then exit do
         dim nextVal as EvalValue = NestEval()
-        if gSession.parseError then return n
+        if NestParseStopped() then return n
         if elemCount >= elemCap then
           elemCap *= 2
           redim preserve elems(0 to elemCap - 1)
@@ -12399,7 +12485,7 @@ private sub ApplyMultiplicativeOpInPlace(byref leftV as EvalValue, byref rightV 
 end sub
 
 private function ApplyOneUnaryPrefixOp(byval op as UByte, byref v as EvalValue) as EvalValue
-  if gSession.parseError then return v
+  if NestParseStopped() then return v
   select case op
   case CHAR_PLUS
     return v
@@ -12572,7 +12658,7 @@ private function DepthFailValue() as EvalValue
 end function
 
 private function WrapLogicalNot(byref v as EvalValue) as EvalValue
-  if gSession.parseError then return v
+  if NestParseStopped() then return v
   ValueSetBoolResult(not EvalValueIsTruthy(v), v)
   return v
 end function
@@ -12584,7 +12670,7 @@ private function ParsePrecedence(byval minPrec as Integer, byval operandMode as 
 
   if operandMode = MODE_POSTFIX then
     result = ParsePrecedence(0, MODE_UNARY)
-    if gSession.parseError then return result
+    if NestParseStopped() then return result
     TryConsumePostfixPercent(result)
     return result
   end if
@@ -12622,20 +12708,20 @@ private function ParsePrecedence(byval minPrec as Integer, byval operandMode as 
         if extraNot > maxDepth then return DepthFailValue()
       loop
       result = ParsePrecedence(PREC_CMP, MODE_EXPR)
-      if gSession.parseError then return result
+      if NestParseStopped() then return result
       dim ni as Integer
       for ni = 1 to extraNot
         result = WrapLogicalNot(result)
-        if gSession.parseError then return result
+        if NestParseStopped() then return result
       next ni
       result = WrapLogicalNot(result)
     else
       result = ParseFactor()
-      if gSession.parseError then return result
+      if NestParseStopped() then return result
       SkipSpaces()
       if PercentBeforePower() then
         if TryConsumePostfixPercent(result) = FALSE then return result
-        if gSession.parseError then return result
+        if NestParseStopped() then return result
         gSession.wasPercentage = FALSE
         SkipSpaces()
       end if
@@ -12645,16 +12731,16 @@ private function ParsePrecedence(byval minPrec as Integer, byval operandMode as 
         gSession.nativeExprDepth += 1
         dim rhsPow as EvalValue = ParsePrecedence(0, MODE_UNARY)
         gSession.nativeExprDepth -= 1
-        if gSession.parseError then return result
+        if NestParseStopped() then return result
         ApplyBinaryParserOpInPlace(result, rhsPow, CHAR_CARET)
         gSession.wasPercentage = FALSE
       end if
     end if
-    if gSession.parseError then return result
+    if NestParseStopped() then return result
     dim pi as Integer
     for pi = nOps - 1 to 0 step -1
       result = ApplyOneUnaryPrefixOp(ops(pi), result)
-      if gSession.parseError then return result
+      if NestParseStopped() then return result
     next pi
     return result
   end if
@@ -12670,19 +12756,19 @@ private function ParsePrecedence(byval minPrec as Integer, byval operandMode as 
   end if
   if notCount > 0 then
     result = ParsePrecedence(PREC_CMP, MODE_EXPR)
-    if gSession.parseError then return result
+    if NestParseStopped() then return result
     dim nti as Integer
     for nti = 1 to notCount
       result = WrapLogicalNot(result)
-      if gSession.parseError then return result
+      if NestParseStopped() then return result
     next nti
   else
     result = ParsePrecedence(0, MODE_POSTFIX)
-    if gSession.parseError then return result
+    if NestParseStopped() then return result
   end if
 
   do
-    if gSession.parseError then return result
+    if NestParseStopped() then return result
     SkipSpaces()
     dim prec as Integer = 0
     dim kind as Integer = 0
@@ -12701,7 +12787,7 @@ private function ParsePrecedence(byval minPrec as Integer, byval operandMode as 
       gSession.pStream += advance
     end if
     dim rhs as EvalValue = ParsePrecedence(prec + 1, MODE_EXPR)
-    if gSession.parseError then return result
+    if NestParseStopped() then return result
     select case kind
     case INFIX_ADD
       ApplyPercentageRhsByContext(result, rhs)
@@ -12735,7 +12821,7 @@ private function ParsePrecedence(byval minPrec as Integer, byval operandMode as 
     case INFIX_OR
       ValueSetBoolResult(EvalValueIsTruthy(result) orelse EvalValueIsTruthy(rhs), result)
     end select
-    if gSession.parseError then return result
+    if NestParseStopped() then return result
   loop
   return result
 end function
@@ -12755,15 +12841,16 @@ private sub ResetTopLevelEvaluationState(byref exprInput as String)
   gSession.unknownVarsText = ""
   gSession.unknownFuncsText = ""
   gSession.udfCallStackSp = 0
-  gSession.boundEvalDepth = smBoundEvalDepthSeed
-  smBoundEvalDepthSeed = 0
   gSession.nativeExprDepth = 0
+  '' Clear leftover frames before applying the seed so dispose cannot undercut it.
   NestClearStack()
   gSession.nestDriveKind = NEST_DRIVE_IDLE
   gSession.nestYield = FALSE
   gSession.nestAllowYield = FALSE
-  gSession.nestPendingCallOffsetValid = FALSE
+  NestClearCallWaitOffsets()
   gSession.nestEvalSlotCount = 0
+  gSession.boundEvalDepth = smBoundEvalDepthSeed
+  smBoundEvalDepthSeed = 0
   gSession.syntaxCheckDeferNestedLambdas = FALSE
   SyntaxCheckClearDeferredLambdas()
   gSession.unaryLambdaEvalBodyErrorCol = 0
@@ -13258,7 +13345,7 @@ private function TryParseAssignBracket(byref baseValue as EvalValue, byref index
     return FALSE
   end if
   ApplyUnknownNameErrors()
-  if gSession.parseError then return FALSE
+  if NestParseStopped() then return FALSE
   SetParseErrorById(PARSE_ERR_CANNOT_ASSIGN_TO_AN_ARRAY_SLICE)
   return FALSE
 end function
@@ -13362,7 +13449,7 @@ private function TryEvaluateElementAssignStatement(byref result as SmFloat, byre
   dim indexValue as EvalValue
   if TryParseAssignBracket(baseV, indexValue) = FALSE then return FALSE
   ApplyUnknownNameErrors()
-  if gSession.parseError then return FALSE
+  if NestParseStopped() then return FALSE
   dim idxInt as SmInt
   if TryGetArrayIndexIntFromEvalValue(indexValue, idxInt) = FALSE then return FALSE
   dim arrLen as Integer = ValueArrayLen(baseV)
@@ -13375,9 +13462,9 @@ private function TryEvaluateElementAssignStatement(byref result as SmFloat, byre
   end if
   gSession.pStream += 1
   dim rhs as EvalValue
-  if NestRunFromStreamToEnd(rhs) orelse gSession.parseError then return FALSE
+  if NestRunFromStreamToEnd(rhs) orelse NestParseStopped() then return FALSE
   ApplyUnknownNameErrors()
-  if gSession.parseError then return FALSE
+  if NestParseStopped() then return FALSE
   if ElementAssignRejectsTimeMix(baseV, rhs) then return FALSE
   dim newV as EvalValue
   dim vIdx as Integer = FindVariableIndex(varName)
@@ -13479,7 +13566,7 @@ private function TryEvaluateStatementCore(byref exprInput as String, byref resul
         end if
         gSession.pStream = afterEq
         dim exprV as EvalValue
-        if NestRunFromStreamToEnd(exprV) orelse gSession.parseError then
+        if NestRunFromStreamToEnd(exprV) orelse NestParseStopped() then
           gSession.suppressBareFunctionTailHint = savedSuppressTailHint
           return FALSE
         end if
@@ -13542,7 +13629,7 @@ private function TryEvaluateStatementCore(byref exprInput as String, byref resul
   dim bodyOff as Integer = CInt(gSession.pStream - StrPtr(exprInput))
   dim bodyText as String = Mid(exprInput, bodyOff + 1)
   dim nestErr as Boolean = NestRun(bodyText, outV)
-  if nestErr orelse gSession.parseError then
+  if nestErr orelse NestParseStopped() then
     gSession.suppressBareFunctionTailHint = savedSuppressTailHint
     return FALSE
   end if
