@@ -1406,13 +1406,16 @@ bool MathParser::tryApplyComplexBinaryScalars(
   return true;
 }
 
-bool MathParser::applyUnaryComplexMathOverlay(
+namespace smartmath_internal {
+
+bool applyUnaryComplexMathOverlay(
+    bool supportComplex,
     BuiltinFunctionId id,
     const EvalValue::ScalarValue& sv,
     bool& trigOutOfRange,
     bool& realUnaryOk,
-    EvalValue& outV) const {
-  if (!getSupportComplexNumbers()) {
+    EvalValue& outV) {
+  if (!supportComplex) {
     return false;
   }
   const SmFloat nanv = std::numeric_limits<SmFloat>::quiet_NaN();
@@ -1433,7 +1436,7 @@ bool MathParser::applyUnaryComplexMathOverlay(
         outV = makeScalarComplexFromFloats(arCx * arCx - aiCx * aiCx, 2.0 * arCx * aiCx);
         return true;
       }
-      outV = applyUnarySqrtEval(sv);
+      outV = applyUnarySqrtEval(supportComplex, sv);
       return true;
     }
     if (id == BuiltinFunctionId::Exp) {
@@ -1520,165 +1523,6 @@ bool MathParser::applyUnaryComplexMathOverlay(
   return false;
 }
 
-bool MathParser::tryUnaryComplexBuiltinSupport(
-    BuiltinFunctionId id,
-    const EvalValue::ScalarValue& sv,
-    EvalValue& out) const {
-  const bool isCxComponentUnary =
-      id == BuiltinFunctionId::Real || id == BuiltinFunctionId::Imag || id == BuiltinFunctionId::Phase ||
-      id == BuiltinFunctionId::Polar || id == BuiltinFunctionId::Cart || id == BuiltinFunctionId::Conj;
-  if (!getSupportComplexNumbers() && !isCxComponentUnary) {
-    return false;
-  }
-  SmFloat ar = 0.0;
-  SmFloat ai = 0.0;
-  scalarLoadCartesian(sv, ar, ai);
-  if (!getSupportComplexNumbers() && scalarHasNonzeroImaginaryPart(sv)) {
-    return false;
-  }
-  switch (id) {
-    case BuiltinFunctionId::Real: {
-      ExactCartesianComponent cRe{};
-      if (tryExtractExactRealComponent(sv, cRe)) {
-        setScalarFromExactCartesianComponent(out, cRe);
-      } else {
-        out = makeScalarMaybeExact(ar);
-        scalarClearImaginary(out.scalarValue);
-      }
-      return true;
-    }
-    case BuiltinFunctionId::Imag: {
-      if (getSupportComplexNumbers()) {
-        ExactCartesianComponent cIm{};
-        if (tryExtractExactImagComponent(sv, cIm)) {
-          setScalarFromExactCartesianComponent(out, cIm);
-        } else {
-          out = makeScalar(ai);
-          scalarClearImaginary(out.scalarValue);
-        }
-        return true;
-      }
-      out = makeScalar(ai);
-      scalarClearImaginary(out.scalarValue);
-      return true;
-    }
-    case BuiltinFunctionId::Phase:
-      out = makeScalarMaybeExact(calcAtan2Basic(ai, ar));
-      return true;
-    case BuiltinFunctionId::Polar: {
-      std::vector<EvalValue> elems;
-      elems.emplace_back(makeScalarMaybeExact(calcHypotBasic(ar, ai)));
-      elems.emplace_back(makeScalarMaybeExact(calcAtan2Basic(ai, ar)));
-      out = makeArrayFromScalars(elems);
-      return true;
-    }
-    case BuiltinFunctionId::Cart: {
-      if (getSupportComplexNumbers()) {
-        ExactCartesianComponent cReCart{};
-        ExactCartesianComponent cImCart{};
-        if (tryExtractExactRealComponent(sv, cReCart) && tryExtractExactImagComponent(sv, cImCart)) {
-          setScalarComplexFromExactCartesian(out, cReCart, cImCart);
-        } else {
-          out = makeScalarComplexFromFloats(ar, ai);
-        }
-        return true;
-      }
-      out = makeScalarMaybeExact(ar);
-      scalarClearImaginary(out.scalarValue);
-      return true;
-    }
-    case BuiltinFunctionId::Conj: {
-      if (getSupportComplexNumbers()) {
-        ExactCartesianComponent cRe{};
-        ExactCartesianComponent cIm{};
-        ExactCartesianComponent cImConj{};
-        if (tryExtractExactRealComponent(sv, cRe) && tryExtractExactImagComponent(sv, cIm)) {
-          if (scalarHasNonzeroImaginaryPart(sv) && !tryNegateExactCartesianComponent(cIm, cImConj)) {
-            out = makeScalarComplexFromFloats(ar, -ai);
-          } else if (scalarHasNonzeroImaginaryPart(sv)) {
-            setScalarComplexFromExactCartesian(out, cRe, cImConj);
-          } else {
-            setScalarComplexFromExactCartesian(out, cRe, cIm);
-          }
-        } else {
-          out = makeScalarComplexFromFloats(ar, -ai);
-        }
-        return true;
-      }
-      out = makeScalarMaybeExact(ar);
-      scalarClearImaginary(out.scalarValue);
-      return true;
-    }
-    case BuiltinFunctionId::Int:
-    case BuiltinFunctionId::Trunc:
-    case BuiltinFunctionId::Floor:
-    case BuiltinFunctionId::Ceil:
-    case BuiltinFunctionId::Round:
-      out = calcRoundingFnCartesian(id, sv, ar, ai);
-      return true;
-    case BuiltinFunctionId::Frac: {
-      EvalValue::ScalarValue svFracRe;
-      EvalValue::ScalarValue svFracIm;
-      scalarSplitCartesianParts(sv, ar, ai, svFracRe, svFracIm);
-      const EvalValue fracIntRe = calcRoundingFn(BuiltinFunctionId::Int, svFracRe);
-      const EvalValue fracIntIm = calcRoundingFn(BuiltinFunctionId::Int, svFracIm);
-      EvalValue fRe = makeScalar(ar - fracIntRe.scalarValue.scalar);
-      EvalValue fIm = makeScalar(ai - fracIntIm.scalarValue.scalar);
-      out = setScalarComplexFromEvalRealImagParts(fRe, fIm);
-      return true;
-    }
-    case BuiltinFunctionId::Abs:
-      if (!scalarHasNonzeroImaginaryPart(sv)) {
-        out = applyAbsScalarValue(sv);
-        return true;
-      }
-      if (!std::isfinite(ar) || !std::isfinite(ai)) {
-        out = makeScalar(std::numeric_limits<SmFloat>::quiet_NaN());
-      } else {
-        out = makeScalarMaybeExact(calcHypotBasic(ar, ai));
-      }
-      return true;
-    case BuiltinFunctionId::Sign: {
-      // A real operand keeps the real sign (exact int; sign(nan) is nan, sign(+-inf) is +-1).
-      if (!scalarHasNonzeroImaginaryPart(sv)) {
-        return false;
-      }
-      const SmFloat mag = calcHypotBasic(ar, ai);
-      if (mag == 0.0 || !std::isfinite(mag) || !std::isfinite(ar) || !std::isfinite(ai)) {
-        out = makeScalarComplexFromFloats(0.0, 0.0);
-      } else {
-        out = makeScalarComplexFromFloats(ar / mag, ai / mag);
-      }
-      return true;
-    }
-    case BuiltinFunctionId::Fact: {
-      if (ai == 0.0 && !scalarHasNonzeroImaginaryPart(sv)) {
-        SmInt n = 0;
-        const bool exactNeg = sv.hasExactSmInt() && sv.exactInt < 0;
-        if (exactNeg || (nearlyInt(sv.scalar, n) && n < 0)) {
-          return false;
-        }
-        if (sv.hasExactSmInt()) {
-          n = sv.exactInt;
-        }
-        if ((sv.hasExactSmInt() || nearlyInt(sv.scalar, n)) && n >= 0) {
-          if (n <= kMaxFactorialArg) {
-            out = makeScalarInt(factorialInt(static_cast<int>(n)));
-            return true;
-          }
-          out = makeScalar(factorialScalarFloatFromInt(n));
-          return true;
-        }
-      }
-      SmFloat gr = 0.0;
-      SmFloat gi = 0.0;
-      complexGamma(ar + 1.0, ai, gr, gi);
-      out = makeScalarComplexFromFloats(gr, gi);
-      return true;
-    }
-    default:
-      return false;
-  }
-}
+}  // namespace smartmath_internal
 
 #endif // SMARTMATH_COMPLEX_NUMBERS

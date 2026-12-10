@@ -24,6 +24,7 @@ using smartmath_internal::tryExtractExactSmIntFromFloatStrict;
 using smartmath_internal::tryPowSmUIntChecked;
 using smartmath_internal::EvalValue;
 using smartmath_internal::ValueKind;
+using smartmath_internal::rejectBuiltinArgsWithComplexImaginary;
 
 namespace smartmath_internal {
 void setFactorintTermValue(
@@ -774,7 +775,7 @@ MathParser::EvalValue MathParser::builtinFactorint(
     const std::string& fnName,
     const std::vector<EvalValue>& args) const {
 #if SMARTMATH_COMPLEX_NUMBERS
-  if (getSupportComplexNumbers() && rejectBuiltinArgsWithComplexImaginary(ctx, args)) {
+  if (rejectBuiltinArgsWithComplexImaginary(ctx, getSupportComplexNumbers(), args)) {
     return makeScalar(0);
   }
 #endif

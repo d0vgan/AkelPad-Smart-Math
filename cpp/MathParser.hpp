@@ -240,13 +240,6 @@ private:
       int savedBodyCol,
       int savedFuncCol,
       EvalValue* slot);
-  EvalValue evalInlineLambdaCall(
-      EvalContext& ctx,
-      const std::vector<std::string>& paramNames,
-      const std::string& bodyExpr,
-      std::vector<EvalValue>&& args,
-      const std::unordered_map<std::string, EvalValue>* parentScopedVars,
-      LambdaProgramCache* cache = nullptr);
 #endif
   std::unique_ptr<Expr> parseUnaryFunctionArg(
       EvalContext& ctx,
@@ -262,8 +255,6 @@ private:
       const EvalValue::ScalarValue& rv,
       EvalValue& outS) const;
 #endif
-  EvalValue applyUnarySqrtEval(const EvalValue::ScalarValue& s) const;
-
   bool validateCallArity(
       EvalContext& ctx,
       const std::string& fnName,
@@ -373,19 +364,6 @@ private:
       EvalContext& ctx,
       std::vector<AstStatement>& out,
       bool& handled);
-#if SMARTMATH_TIME_VALUES
-  bool rejectBinaryBuiltinTimeOperands(EvalContext& ctx, const EvalValue& left, const EvalValue& right) const;
-  bool rejectNumericBinaryPowWithTime(
-      EvalContext& ctx,
-      const EvalValue& left,
-      const EvalValue& right,
-      char op) const;
-#endif
-  bool rejectSmIntBinaryOperands(
-      EvalContext& ctx,
-      const EvalValue& left,
-      const EvalValue& right,
-      bool isModulo) const;
   EvalValue builtinMapBinaryTwoArg(
       EvalContext& ctx,
       const std::string& fnName,
@@ -518,13 +496,6 @@ private:
       const std::vector<EvalValue>& args,
       const std::unordered_map<std::string, EvalValue>* scopedVars);
   EvalValue builtinRatio(EvalContext& ctx, const std::string& fnName, const std::vector<EvalValue>& args) const;
-  EvalValue invokeUnaryFunctionOnElement(
-      EvalContext& ctx,
-      const std::string& funcName,
-      const EvalValue::ScalarValue& elem,
-      const std::unordered_map<std::string, EvalValue>* scopedVars,
-      const char* expectsUnaryFunction,
-      LambdaProgramCache* cache = nullptr);
   bool isEligibleUnaryFunctionName(
       const std::string& funcName,
       std::string& outErr,
@@ -534,27 +505,6 @@ private:
       const std::string& fnName,
       const std::vector<EvalValue>& args,
       const std::unordered_map<std::string, EvalValue>* scopedVars);
-  enum class CmpScalarIncompatiblePolicy { SetError, SortUniqueReturnOne, SortLess, SortGreater };
-  bool lexCompareEvalValuesWalk(
-      EvalContext& ctx,
-      const EvalValue& a,
-      const EvalValue& b,
-      int& cmpOut,
-      CmpScalarIncompatiblePolicy policy,
-      bool treatUnorderedNan,
-      bool& unorderedNanHit) const;
-  bool tryLexicographicCompareEvalValues(
-      EvalContext& ctx,
-      const EvalValue& a,
-      const EvalValue& b,
-      int& cmpOut,
-      CmpScalarIncompatiblePolicy policy = CmpScalarIncompatiblePolicy::SetError) const;
-  bool tryEvalComparisonOp(
-      EvalContext& ctx,
-      Expr::BinaryOp op,
-      const EvalValue& a,
-      const EvalValue& b,
-      EvalValue& out) const;
   bool sortbyStableSortIndicesFromKeys(
       EvalContext& ctx,
       const std::vector<EvalValue>& sortKeys,
@@ -600,19 +550,6 @@ private:
       const std::string& fnName,
       BuiltinFunctionId id,
       const std::vector<EvalValue>& args) const;
-#if SMARTMATH_COMPLEX_NUMBERS
-  bool applyUnaryComplexMathOverlay(
-      BuiltinFunctionId id,
-      const EvalValue::ScalarValue& sv,
-      bool& trigOutOfRange,
-      bool& realUnaryOk,
-      EvalValue& outV) const;
-#endif
-  EvalValue applyUnaryBuiltin(
-      BuiltinFunctionId id,
-      const EvalValue::ScalarValue& sv,
-      bool& trigOutOfRange,
-      bool& realUnaryOk) const;
   EvalValue builtinUnaryMath(
       EvalContext& ctx,
       const std::string& fnName,
@@ -624,6 +561,19 @@ private:
       const std::string& fnName,
       const std::vector<EvalValue>& args,
       const std::unordered_map<std::string, EvalValue>* scopedVars);
+  /// Find named UDF, check arity / recursion / call-stack soft cap. Does not compile or push the stack.
+  bool tryResolveUserFunctionForCall(
+      EvalContext& ctx,
+      const std::string& fnName,
+      std::size_t argc,
+      std::vector<std::string>* callStack,
+      UserFunction*& outUf);
+  /// Compile uf.expr into uf.compiledProgram when not already ready (call-stack timing is the caller's).
+  bool ensureUserFunctionCompiled(
+      EvalContext& ctx,
+      UserFunction& uf,
+      const std::string& fnName,
+      std::vector<std::string>* callStack);
   void resetCompileState();
   void resetEvaluateState();
   bool prepareEvaluate(EvalContext& ctx);
@@ -644,41 +594,8 @@ private:
 #if SMARTMATH_COMPLEX_NUMBERS
   bool tryApplyComplexBinaryScalars(const EvalValue::ScalarValue& lv, const EvalValue::ScalarValue& rv, char op, EvalValue& outS) const;
 #endif
-#if SMARTMATH_TIME_VALUES
-  bool scalarValueIsTime(const EvalValue::ScalarValue& s) const;
-  bool evalValueInvolvesTime(const EvalValue& v) const;
-#endif
-  bool cmpScalarValuesForCompare(
-      EvalContext* ctx,
-      const EvalValue::ScalarValue& sa,
-      const EvalValue::ScalarValue& sb,
-      int& cmpOut,
-      CmpScalarIncompatiblePolicy policy) const;
-#if SMARTMATH_COMPLEX_NUMBERS
-  bool rejectBuiltinArgsWithComplexImaginary(EvalContext& ctx, const std::vector<EvalValue>& args) const;
-#endif
-#if SMARTMATH_TIME_VALUES
-  /// 0 = outMs set (fits SmInt, or +/-inf saturated). 1 = finite above every time.
-  /// -1 = finite below every time. 2 = NaN (outMs unchanged).
-  int scalarMsForCompare(const EvalValue::ScalarValue& sv, smartmath::SmInt& outMs) const;
-  EvalValue mapTimeUnitOverArray(
-      EvalContext& ctx,
-      const std::string& fnName,
-      BuiltinFunctionId id,
-      const EvalValue& inV) const;
-  EvalValue evalValueFromTimeMs(BuiltinFunctionId id, smartmath::SmInt ms) const;
-#endif
-  bool tryUnaryComplexBuiltinSupport(BuiltinFunctionId id, const EvalValue::ScalarValue& sv, EvalValue& out) const;
   /** Unary minus with exact int/uint preservation; the most negative SmInt -> SmFloat. */
 
-#if SMARTMATH_TIME_VALUES
-  bool tryApplyTimeBinaryScalars(
-      EvalContext& ctx,
-      const EvalValue::ScalarValue& lv,
-      const EvalValue::ScalarValue& rv,
-      char op,
-      EvalValue& outS) const;
-#endif
   bool tryCombineBinaryScalars(
       EvalContext& ctx,
       char op,

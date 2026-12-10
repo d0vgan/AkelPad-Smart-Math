@@ -24,6 +24,7 @@ set PATH=%MSSDK%\bin;%PATH%
 
 cl /O2 /EHsc %* calc.cpp MathParser.cpp MathParserComplex.cpp MathParserFactorInt.cpp MathParserRawResult.cpp /Fe:calc.exe
 if errorlevel 1 exit /b 1
+del /q calc.obj MathParser.obj MathParserComplex.obj MathParserFactorInt.obj MathParserRawResult.obj >nul 2>&1
 goto End
 
 :ErrorNoVcVarsAll

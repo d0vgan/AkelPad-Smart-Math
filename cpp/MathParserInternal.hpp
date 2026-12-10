@@ -646,6 +646,29 @@ namespace smartmath_internal {
     const EvalValue::ScalarValue& rightS,
     EvalValue& outV);
   EvalValue calcRoundingFn(BuiltinFunctionId id, const EvalValue::ScalarValue& s);
+  /// Unary sqrt with optional complex principal branch (flag replaces MathParser session).
+  EvalValue applyUnarySqrtEval(bool supportComplex, const EvalValue::ScalarValue& s);
+  /// Defined in MathParser.cpp (always linked); complex-only branches use MathParserComplex.cpp helpers.
+  bool tryUnaryComplexBuiltinSupport(
+      bool supportComplex,
+      BuiltinFunctionId id,
+      const EvalValue::ScalarValue& sv,
+      EvalValue& out);
+#if SMARTMATH_COMPLEX_NUMBERS
+  bool applyUnaryComplexMathOverlay(
+      bool supportComplex,
+      BuiltinFunctionId id,
+      const EvalValue::ScalarValue& sv,
+      bool& trigOutOfRange,
+      bool& realUnaryOk,
+      EvalValue& outV);
+#endif
+  EvalValue applyUnaryBuiltin(
+      bool supportComplex,
+      BuiltinFunctionId id,
+      const EvalValue::ScalarValue& sv,
+      bool& trigOutOfRange,
+      bool& realUnaryOk);
 
 #if SMARTMATH_COMPLEX_NUMBERS
   bool tryRefinePowPrincipalToExactScalarResult(
@@ -721,6 +744,21 @@ namespace smartmath_internal {
 #endif
 
   enum class AggregateFoldMode : std::uint8_t { Real, Complex, Time };
+
+  enum class CmpScalarIncompatiblePolicy {
+    SetError,
+    SortUniqueReturnOne,
+    SortLess,
+    SortGreater
+  };
+
+  bool scalarValueIsTime(const EvalValue::ScalarValue& s, bool supportTime);
+  bool evalValueInvolvesTime(const EvalValue& v, bool supportTime);
+#if SMARTMATH_TIME_VALUES
+  /// 0 = outMs set (fits SmInt, or +/-inf saturated). 1 = finite above every time.
+  /// -1 = finite below every time. 2 = NaN (outMs unchanged).
+  int scalarMsForCompare(const EvalValue::ScalarValue& sv, SmInt& outMs, bool supportTime);
+#endif
 
   enum class BuiltinCategory : std::uint8_t {
     Rand,
@@ -1051,6 +1089,76 @@ namespace smartmath_internal {
 
     int currentParseErrorColumn() const;
   };
+
+  bool rejectBuiltinArgsWithComplexImaginary(
+      EvalContext& ctx,
+      bool supportComplex,
+      const std::vector<EvalValue>& args);
+
+  bool cmpScalarValuesForCompare(
+      EvalContext* ctx,
+      const EvalValue::ScalarValue& sa,
+      const EvalValue::ScalarValue& sb,
+      int& cmpOut,
+      CmpScalarIncompatiblePolicy policy,
+      bool supportComplex,
+      bool supportTime);
+
+  bool lexCompareEvalValuesWalk(
+      EvalContext& ctx,
+      const EvalValue& a,
+      const EvalValue& b,
+      int& cmpOut,
+      CmpScalarIncompatiblePolicy policy,
+      bool treatUnorderedNan,
+      bool& unorderedNanHit,
+      bool supportComplex,
+      bool supportTime);
+  bool tryLexicographicCompareEvalValues(
+      EvalContext& ctx,
+      const EvalValue& a,
+      const EvalValue& b,
+      int& cmpOut,
+      CmpScalarIncompatiblePolicy policy,
+      bool supportComplex,
+      bool supportTime);
+  bool tryEvalComparisonOp(
+      EvalContext& ctx,
+      Expr::BinaryOp op,
+      const EvalValue& a,
+      const EvalValue& b,
+      EvalValue& out,
+      bool supportComplex,
+      bool supportTime);
+
+#if SMARTMATH_TIME_VALUES
+  bool rejectBinaryBuiltinTimeOperands(
+      EvalContext& ctx,
+      const EvalValue& left,
+      const EvalValue& right,
+      bool supportTime);
+  bool rejectNumericBinaryPowWithTime(
+      EvalContext& ctx,
+      const EvalValue& left,
+      const EvalValue& right,
+      char op,
+      bool supportTime);
+  EvalValue evalValueFromTimeMs(BuiltinFunctionId id, SmInt ms);
+  EvalValue mapTimeUnitOverArray(
+      EvalContext& ctx,
+      const std::string& fnName,
+      BuiltinFunctionId id,
+      const EvalValue& inV,
+      bool supportTime);
+  bool tryApplyTimeBinaryScalars(
+      EvalContext& ctx,
+      const EvalValue::ScalarValue& lv,
+      const EvalValue::ScalarValue& rv,
+      char op,
+      EvalValue& outS,
+      bool supportTime,
+      bool supportComplex);
+#endif
 
   std::string stripErrorLocationSuffix(const std::string& errFull);
   std::string buildErrorSnippet(const std::string& exprText, int col);

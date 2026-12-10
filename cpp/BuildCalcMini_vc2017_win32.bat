@@ -25,6 +25,7 @@ set PATH=%MSSDK%\bin;%PATH%
 set "CL=/DSMARTMATH_COMPLEX_NUMBERS=0 /DSMARTMATH_TIME_VALUES=0 /DSMARTMATH_LAMBDA_FUNCTIONS=0 /DSMARTMATH_FACTORINT=0"
 cl /O2 /EHsc %* calc.cpp MathParser.cpp MathParserRawResult.cpp /Fe:calc_mini.exe
 if errorlevel 1 exit /b 1
+del /q calc.obj MathParser.obj MathParserRawResult.obj >nul 2>&1
 goto End
 
 :ErrorNoVcVarsAll
