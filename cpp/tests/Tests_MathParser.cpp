@@ -7882,12 +7882,21 @@ std::vector<TestCase> buildComplexNumberSupportOptionCases() {
                    const char* errSubstr;
                  } kErr[] = {
                      {"polar(3+4i, 2)", "expects"},
-                     {"polar((3+4i, 2))", "incompatible operands"},
+                     {"polar((3+4i, 2))", "expects scalar values"},
                      {"cart((2,pi/3,1))", "incompatible operands"},
                      {"cart(2,pi/3,1)", "expects"},
                      {"cart((2,pi/3),(1))", "incompatible operands"},
                      {"polar(3+4i, 2i)", "expects"},
                      {"polar(3+4i, 1+2i)", "expects"},
+                     {"polar((1,3))", "expects scalar values"},
+                     {"polar((1+2i,3+4i))", "expects scalar values"},
+                     {"polar(())", "expects scalar values"},
+                     {"polar((1,2,3))", "expects scalar values"},
+                     {"cart((1+2i,3+4i))", "incompatible operands"},
+                     {"cart((1+2i,3))", "incompatible operands"},
+                     {"cart((1,3+4i))", "incompatible operands"},
+                     {"cart(1+2i,3+4i)", "incompatible operands"},
+                     {"cart((1,3,4))", "incompatible operands"},
                  };
                  for (const auto& row : kErr) {
                    p.parseAndEvaluate(row.expr);

@@ -14191,11 +14191,22 @@ MathParser::EvalValue MathParser::builtinPolarCart(
     return makeScalarMaybeExact(rMag);
 #endif
   };
+  // Shared by cart((r,angle)) and cart(r,angle): both parts must be real scalars.
+  const auto cartFromRealPolarPair = [&](const EvalValue::ScalarValue& rMagSv,
+                                         const EvalValue::ScalarValue& rAngSv) -> EvalValue {
+#if SMARTMATH_COMPLEX_NUMBERS
+    if (scalarHasNonzeroImaginaryPart(rMagSv) || scalarHasNonzeroImaginaryPart(rAngSv)) {
+      ctx.fail(ParseErrorId::IncompatibleOperands);
+      return makeScalar(0);
+    }
+#endif
+    return cartFromPolarScalars(rMagSv.scalar, rAngSv.scalar);
+  };
 
   if (id == BuiltinFunctionId::Polar) {
     EvalValue polarIn = makeScalar(0);
     if (!tryNormalizeUnaryScalarInput(args[0], polarIn)) {
-      ctx.fail(ParseErrorId::IncompatibleOperands);
+      ctx.failCall(CallErrorId::ScalarValues, fnName);
       return makeScalar(0);
     }
     EvalValue outS = makeScalar(0);
@@ -14224,7 +14235,7 @@ MathParser::EvalValue MathParser::builtinPolarCart(
         return cartFromPolarScalars(cartIn.arr[0].scalar, 0.0);
       }
       if (nCart == 2U) {
-        return cartFromPolarScalars(cartIn.arr[0].scalar, cartIn.arr[1].scalar);
+        return cartFromRealPolarPair(cartIn.arr[0], cartIn.arr[1]);
       }
     }
     ctx.fail(ParseErrorId::IncompatibleOperands);
@@ -14235,14 +14246,7 @@ MathParser::EvalValue MathParser::builtinPolarCart(
       ctx.fail(ParseErrorId::IncompatibleOperands);
       return makeScalar(0);
     }
-#if SMARTMATH_COMPLEX_NUMBERS
-    if (scalarHasNonzeroImaginaryPart(args[0].scalarValue) ||
-        scalarHasNonzeroImaginaryPart(args[1].scalarValue)) {
-      ctx.fail(ParseErrorId::IncompatibleOperands);
-      return makeScalar(0);
-    }
-#endif
-    return cartFromPolarScalars(args[0].scalarValue.scalar, args[1].scalarValue.scalar);
+    return cartFromRealPolarPair(args[0].scalarValue, args[1].scalarValue);
   }
   ctx.fail(ParseErrorId::IncompatibleOperands);
   return makeScalar(0);

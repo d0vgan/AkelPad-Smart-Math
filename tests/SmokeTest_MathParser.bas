@@ -1677,26 +1677,36 @@ private sub RunComplexNumberSupportOptionTests()
     end if
   next pci
 
-  dim cxPolCartErr(1 to 7) as String
-  cxPolCartErr(1) = "polar(3+4i, 2)"
-  cxPolCartErr(2) = "polar((3+4i, 2))"
-  cxPolCartErr(3) = "cart((2,pi/3,1))"
-  cxPolCartErr(4) = "cart(2,pi/3,1)"
-  cxPolCartErr(5) = "cart((2,pi/3),(1))"
-  cxPolCartErr(6) = "polar(3+4i, 2i)"
-  cxPolCartErr(7) = "polar(3+4i, 1+2i)"
+  dim cxPolCartErr(1 to 16) as String
+  dim cxPolCartErrSub(1 to 16) as String
+  cxPolCartErr(1) = "polar(3+4i, 2)": cxPolCartErrSub(1) = "expects"
+  cxPolCartErr(2) = "polar((3+4i, 2))": cxPolCartErrSub(2) = "expects scalar values"
+  cxPolCartErr(3) = "cart((2,pi/3,1))": cxPolCartErrSub(3) = "incompatible operands"
+  cxPolCartErr(4) = "cart(2,pi/3,1)": cxPolCartErrSub(4) = "expects"
+  cxPolCartErr(5) = "cart((2,pi/3),(1))": cxPolCartErrSub(5) = "incompatible operands"
+  cxPolCartErr(6) = "polar(3+4i, 2i)": cxPolCartErrSub(6) = "expects"
+  cxPolCartErr(7) = "polar(3+4i, 1+2i)": cxPolCartErrSub(7) = "expects"
+  cxPolCartErr(8) = "polar((1,3))": cxPolCartErrSub(8) = "expects scalar values"
+  cxPolCartErr(9) = "polar((1+2i,3+4i))": cxPolCartErrSub(9) = "expects scalar values"
+  cxPolCartErr(10) = "polar(())": cxPolCartErrSub(10) = "expects scalar values"
+  cxPolCartErr(11) = "polar((1,2,3))": cxPolCartErrSub(11) = "expects scalar values"
+  cxPolCartErr(12) = "cart((1+2i,3+4i))": cxPolCartErrSub(12) = "incompatible operands"
+  cxPolCartErr(13) = "cart((1+2i,3))": cxPolCartErrSub(13) = "incompatible operands"
+  cxPolCartErr(14) = "cart((1,3+4i))": cxPolCartErrSub(14) = "incompatible operands"
+  cxPolCartErr(15) = "cart(1+2i,3+4i)": cxPolCartErrSub(15) = "incompatible operands"
+  cxPolCartErr(16) = "cart((1,3,4))": cxPolCartErrSub(16) = "incompatible operands"
   dim pcei as Integer
-  for pcei = 1 to 7
+  for pcei = 1 to 16
     if Parser_TryEvaluateEx(cxPolCartErr(pcei), r, rt, ia) then
       print "[complex-opt] FAIL: expected error for """ & cxPolCartErr(pcei) & """ but got """ & rt & """"
       subFail += 1
     else
       dim errPolCart as String = lcase(Parser_GetLastError())
-      if instr(errPolCart, "expects") > 0 orelse instr(errPolCart, "incompatible operands") > 0 then
+      if instr(errPolCart, lcase(cxPolCartErrSub(pcei))) > 0 then
         print "[complex-opt] PASS: """ & cxPolCartErr(pcei) & """ -> " & Parser_GetLastError()
         subPass += 1
       else
-        print "[complex-opt] FAIL: """ & cxPolCartErr(pcei) & """ expected arity/incompatible error, got """ & Parser_GetLastError() & """"
+        print "[complex-opt] FAIL: """ & cxPolCartErr(pcei) & """ expected """ & cxPolCartErrSub(pcei) & """, got """ & Parser_GetLastError() & """"
         subFail += 1
       end if
     end if

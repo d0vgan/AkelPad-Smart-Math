@@ -6906,6 +6906,7 @@ declare sub ValueFromTimeMs(byval ms as SmInt, byval fnId as Integer, byref outV
 declare function MapTimeUnitOverArray(byref fnName as String, byref arrV as EvalValue, byval fnId as Integer, byref outV as EvalValue) as Boolean
 declare function TryNormalizeUnaryScalarInput(byref inV as EvalValue, byref outScalarV as EvalValue) as Boolean
 declare function TryCartFromPolarScalars(byval rMag as SmFloat, byval rAng as SmFloat, byref outV as EvalValue) as Boolean
+declare function TryCartFromRealPolarPair(byref rMagSv as ScalarValue, byref rAngSv as ScalarValue, byref fnName as String, byref outV as EvalValue) as Boolean
 declare function TryBuiltinPolarCart(byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
 declare function ApplyUnaryFunction(byref fn as String, byref v as EvalValue, byref outV as EvalValue) as Boolean
 declare function TryQuotExactSmInt(byval num as SmInt, byval den as SmInt, byref quo as SmInt) as Boolean
@@ -7098,7 +7099,6 @@ private function TryNormalizeUnaryScalarInput(byref inV as EvalValue, byref outS
       return TRUE
     end if
   end if
-  SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
   return FALSE
 end function
 
@@ -7115,10 +7115,23 @@ private function TryCartFromPolarScalars(byval rMag as SmFloat, byval rAng as Sm
   return TRUE
 end function
 
+'' Shared by cart((r,angle)) and cart(r,angle): both parts must be real scalars.
+private function TryCartFromRealPolarPair(byref rMagSv as ScalarValue, byref rAngSv as ScalarValue, byref fnName as String, byref outV as EvalValue) as Boolean
+  if ScalarHasNonzeroImaginaryPart(rMagSv) orelse ScalarHasNonzeroImaginaryPart(rAngSv) then
+    SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
+    return TRUE
+  end if
+  if TryCartFromPolarScalars(rMagSv.scalar, rAngSv.scalar, outV) = FALSE andalso NestParseStopped() = FALSE then SetNumericErrorInFunction(fnName)
+  return TRUE
+end function
+
 private function TryBuiltinPolarCart(byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
   if fnId = FUNC_POLAR then
     dim polarIn as EvalValue
-    if TryNormalizeUnaryScalarInput(args(0), polarIn) = FALSE then return TRUE
+    if TryNormalizeUnaryScalarInput(args(0), polarIn) = FALSE then
+      SetScalarValuesError(fnName)
+      return TRUE
+    end if
     if MapUnaryEvalValueById(FUNC_POLAR, polarIn, outV) = FALSE then SetNumericErrorInFunction(fnName)
     return TRUE
   end if
@@ -7137,10 +7150,7 @@ private function TryBuiltinPolarCart(byval fnId as Integer, byref fnName as Stri
         if TryCartFromPolarScalars(rOnly, 0.0, outV) = FALSE andalso NestParseStopped() = FALSE then SetNumericErrorInFunction(fnName)
         return TRUE
       elseif nCart = 2 then
-        dim rMagA as SmFloat = cartIn.arr(lbound(cartIn.arr)).scalar
-        dim rAngA as SmFloat = cartIn.arr(lbound(cartIn.arr) + 1).scalar
-        if TryCartFromPolarScalars(rMagA, rAngA, outV) = FALSE andalso NestParseStopped() = FALSE then SetNumericErrorInFunction(fnName)
-        return TRUE
+        return TryCartFromRealPolarPair(cartIn.arr(lbound(cartIn.arr)), cartIn.arr(lbound(cartIn.arr) + 1), fnName, outV)
       end if
     end if
     SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
@@ -7150,12 +7160,7 @@ private function TryBuiltinPolarCart(byval fnId as Integer, byref fnName as Stri
       SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
       return TRUE
     end if
-    if ScalarHasNonzeroImaginaryPart(args(0).scalarValue) orelse ScalarHasNonzeroImaginaryPart(args(1).scalarValue) then
-      SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
-      return TRUE
-    end if
-    if TryCartFromPolarScalars(args(0).scalar, args(1).scalar, outV) = FALSE andalso NestParseStopped() = FALSE then SetNumericErrorInFunction(fnName)
-    return TRUE
+    return TryCartFromRealPolarPair(args(0).scalarValue, args(1).scalarValue, fnName, outV)
   end if
   return FALSE
 end function
