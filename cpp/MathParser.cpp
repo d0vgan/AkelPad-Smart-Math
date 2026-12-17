@@ -14419,8 +14419,10 @@ MathParser::EvalValue MathParser::builtinPolarCart(
   }
 
   if (args.size() == 1U) {
-    const EvalValue& cartIn = args[0];
-    if (cartIn.kind == ValueKind::Scalar) {
+    // Scalar or 1-element array: same unwrap as polar, then cart identity (keep imag).
+    // Do not treat a lone array element as polar magnitude with angle 0 (drops imag).
+    EvalValue cartIn = makeScalar(0);
+    if (tryNormalizeUnaryScalarInput(args[0], cartIn)) {
       EvalValue outS = makeScalar(0);
       if (!smartmath_internal::tryUnaryComplexBuiltinSupport(
               getSupportComplexNumbers(), BuiltinFunctionId::Cart, cartIn.scalarValue, outS)) {
@@ -14429,14 +14431,8 @@ MathParser::EvalValue MathParser::builtinPolarCart(
       }
       return outS;
     }
-    if (cartIn.kind == ValueKind::Array) {
-      const std::size_t nCart = cartIn.arr.size();
-      if (nCart == 1U) {
-        return cartFromPolarScalars(cartIn.arr[0].scalar, 0.0);
-      }
-      if (nCart == 2U) {
-        return cartFromRealPolarPair(cartIn.arr[0], cartIn.arr[1]);
-      }
+    if (args[0].kind == ValueKind::Array && args[0].arr.size() == 2U) {
+      return cartFromRealPolarPair(args[0].arr[0], args[0].arr[1]);
     }
     ctx.fail(ParseErrorId::IncompatibleOperands);
     return makeScalar(0);

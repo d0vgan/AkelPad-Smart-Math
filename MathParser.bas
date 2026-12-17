@@ -7163,20 +7163,15 @@ private function TryBuiltinPolarCart(byval fnId as Integer, byref fnName as Stri
   if fnId <> FUNC_CART then return FALSE
 
   if ubound(args) = 0 then
-    dim cartIn as EvalValue = args(0)
-    if cartIn.kind = VK_SCALAR then
+    '' Scalar or 1-element array: same unwrap as polar, then cart identity (keep imag).
+    '' Do not treat a lone array element as polar magnitude with angle 0 (drops imag).
+    dim cartIn as EvalValue
+    if TryNormalizeUnaryScalarInput(args(0), cartIn) then
       if ApplyUnaryBuiltin(FUNC_CART, cartIn.scalarValue, outV) = FALSE then SetNumericErrorInFunction(fnName)
       return TRUE
     end if
-    if cartIn.kind = VK_ARRAY then
-      dim nCart as Integer = ValueArrayLen(cartIn)
-      if nCart = 1 then
-        dim rOnly as SmFloat = cartIn.arr(lbound(cartIn.arr)).scalar
-        if TryCartFromPolarScalars(rOnly, 0.0, outV) = FALSE andalso NestParseStopped() = FALSE then SetNumericErrorInFunction(fnName)
-        return TRUE
-      elseif nCart = 2 then
-        return TryCartFromRealPolarPair(cartIn.arr(lbound(cartIn.arr)), cartIn.arr(lbound(cartIn.arr) + 1), fnName, outV)
-      end if
+    if args(0).kind = VK_ARRAY andalso ValueArrayLen(args(0)) = 2 then
+      return TryCartFromRealPolarPair(args(0).arr(lbound(args(0).arr)), args(0).arr(lbound(args(0).arr) + 1), fnName, outV)
     end if
     SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
     return TRUE

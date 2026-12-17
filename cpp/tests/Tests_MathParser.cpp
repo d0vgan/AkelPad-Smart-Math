@@ -7881,6 +7881,16 @@ std::vector<TestCase> buildComplexNumberSupportOptionCases() {
                      {"cart((2))", "2"},
                      {"cart((2,pi/3))", "1+1.732050807568877i"},
                      {"cart(2,pi/3)", "1+1.732050807568877i"},
+                     // 1-element array from flat: unwrap like polar, keep imag.
+                     {"polar(flat(3+4i))", "(5,0.9272952180016122)"},
+                     {"cart(flat(3+4i))", "3+4i"},
+                     {"f=flat(3+4i); polar(f)", "(5,0.9272952180016122)"},
+                     {"f=flat(3+4i); cart(f)", "3+4i"},
+                     {"cart(flat(4i))", "4i"},
+                     {"cart(flat(-3-4i))", "-3-4i"},
+                     {"cart(flat(3))", "3"},
+                     {"cart(flat(3+0i))", "3"},
+                     {"cart(flat(polar(3+4i)))", "3+4i"},
                  };
                  for (const auto& row : kOk) {
                    p.parseAndEvaluate(row.expr);

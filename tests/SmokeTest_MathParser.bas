@@ -1655,8 +1655,8 @@ private sub RunComplexNumberSupportOptionTests()
     end if
   next ui
 
-  dim cxPolCartOk(1 to 9) as String
-  dim cxPolCartExpect(1 to 9) as String
+  dim cxPolCartOk(1 to 18) as String
+  dim cxPolCartExpect(1 to 18) as String
   cxPolCartOk(1) = "polar(3)": cxPolCartExpect(1) = "(3, 0)"
   cxPolCartOk(2) = "polar(4i)": cxPolCartExpect(2) = "(4, 1.570796326794897)"
   cxPolCartOk(3) = "polar(3+4i)": cxPolCartExpect(3) = "(5, 0.9272952180016122)"
@@ -1666,8 +1666,18 @@ private sub RunComplexNumberSupportOptionTests()
   cxPolCartOk(7) = "cart((2))": cxPolCartExpect(7) = "2"
   cxPolCartOk(8) = "cart((2,pi/3))": cxPolCartExpect(8) = "1+1.7320508075688772i"
   cxPolCartOk(9) = "cart(2,pi/3)": cxPolCartExpect(9) = "1+1.7320508075688772i"
+  '' 1-element array from flat: unwrap like polar, keep imag (not polar mag with angle 0).
+  cxPolCartOk(10) = "polar(flat(3+4i))": cxPolCartExpect(10) = "(5, 0.9272952180016122)"
+  cxPolCartOk(11) = "cart(flat(3+4i))": cxPolCartExpect(11) = "3+4i"
+  cxPolCartOk(12) = "f=flat(3+4i); polar(f)": cxPolCartExpect(12) = "(5, 0.9272952180016122)"
+  cxPolCartOk(13) = "f=flat(3+4i); cart(f)": cxPolCartExpect(13) = "3+4i"
+  cxPolCartOk(14) = "cart(flat(4i))": cxPolCartExpect(14) = "4i"
+  cxPolCartOk(15) = "cart(flat(-3-4i))": cxPolCartExpect(15) = "-3-4i"
+  cxPolCartOk(16) = "cart(flat(3))": cxPolCartExpect(16) = "3"
+  cxPolCartOk(17) = "cart(flat(3+0i))": cxPolCartExpect(17) = "3"
+  cxPolCartOk(18) = "cart(flat(polar(3+4i)))": cxPolCartExpect(18) = "3+4i"
   dim pci as Integer
-  for pci = 1 to 9
+  for pci = 1 to 18
     if Parser_TryEvaluateEx(cxPolCartOk(pci), r, rt, ia) = FALSE orelse ResultCloseEnough(rt, cxPolCartExpect(pci)) = FALSE then
       print "[complex-opt] FAIL: """ & cxPolCartOk(pci) & """ -> """ & rt & """ err=" & Parser_GetLastError()
       print "[complex-opt]      want: """ & cxPolCartExpect(pci) & """"
