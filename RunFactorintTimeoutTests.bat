@@ -14,7 +14,7 @@ if exist "%FB_HOME%\bin\win64" (
 )
 
 set "TIMEOUT_SEC=10"
-set "CASE_COUNT=29"
+set "CASE_COUNT=32"
 set "EXE=SmokeTest_Factorint.exe"
 
 echo ==========================================

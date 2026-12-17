@@ -48,3 +48,13 @@ Collect before editing: token spelling, precedence and associativity relative to
 ## Function arguments
 
 `sortby` and `filter` take a named user function or an anonymous lambda. Those are one callable (user-functions-and-lambdas flow). A change to what they accept, or to how the per-element call behaves, is implemented and tested as both.
+
+## Unary scalar-only argument
+
+A builtin that takes **exactly one** argument and accepts **only a scalar** (not elementwise / not array-shaped input) must normalize that argument with `TryNormalizeUnaryScalarInput` (Basic) / `tryNormalizeUnaryScalarInput` (C++, `smartmath_internal`):
+
+- A scalar passes through.
+- A length-1 array unwraps to that element (same as `polar(flat(10))` and `factorint(flat(40))`).
+- `()`, multi-element arrays, and other non-scalars stay `expects scalar values` (or the call's existing scalar-only error).
+
+Do not hand-roll a length-1 check beside this helper. Multi-argument scalar-only builtins (for example `random(min, max)`) stay strict scalars on each bound and do not unwrap length-1 arrays unless a later decision says otherwise. Empty-array and `()` results still follow empty-array-policy.

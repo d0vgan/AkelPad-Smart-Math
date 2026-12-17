@@ -193,6 +193,7 @@ using smartmath_internal::trySubSmIntChecked;
 using smartmath_internal::tryMulSmIntChecked;
 using smartmath_internal::tryPowSmIntChecked;
 using smartmath_internal::scalarFromScalarValue;
+using smartmath_internal::tryNormalizeUnaryScalarInput;
 using smartmath_internal::scalarRepairExactMetadata;
 using smartmath_internal::tryPowVerifyRootExactValue;
 #if SMARTMATH_COMPLEX_NUMBERS
@@ -1729,6 +1730,32 @@ bool bodyIsEffectivelyEmpty(const smartmath_internal::LambdaBodyRef& body) {
     return true;
   }
   return bodyRangeIsEffectivelyEmpty(data, size);
+}
+
+// Empty-body reject shared by named UDF definition, inline lambda, and HO lambda compile.
+const char* emptyCallableBodyErrorTextIfEmpty(const char* data, std::size_t size) {
+  return bodyRangeIsEffectivelyEmpty(data, size) ? STR_FUNCTION_BODY_IS_EMPTY : nullptr;
+}
+
+const char* emptyCallableBodyErrorTextIfEmpty(const std::string& bodyExpr) {
+  return emptyCallableBodyErrorTextIfEmpty(bodyExpr.data(), bodyExpr.size());
+}
+
+bool failIfBodyEffectivelyEmpty(
+    smartmath_internal::EvalContext& ctx,
+    const char* data,
+    std::size_t size) {
+  if (const char* err = emptyCallableBodyErrorTextIfEmpty(data, size)) {
+    ctx.fail(err);
+    return true;
+  }
+  return false;
+}
+
+bool failIfBodyEffectivelyEmpty(
+    smartmath_internal::EvalContext& ctx,
+    const std::string& bodyExpr) {
+  return failIfBodyEffectivelyEmpty(ctx, bodyExpr.data(), bodyExpr.size());
 }
 
 // Shared callable call-entry checks (UDF vs lambda keep their own check order).
@@ -4674,6 +4701,18 @@ EvalValue scalarFromScalarValue(const EvalValue::ScalarValue& sv) {
   return out;
 }
 
+bool tryNormalizeUnaryScalarInput(const EvalValue& inV, EvalValue& outScalarV) {
+  if (inV.kind == ValueKind::Scalar) {
+    outScalarV = inV;
+    return true;
+  }
+  if (inV.kind == ValueKind::Array && inV.arr.size() == 1U) {
+    outScalarV = scalarFromScalarValue(inV.arr[0]);
+    return true;
+  }
+  return false;
+}
+
 void scalarRepairExactMetadata(EvalValue::ScalarValue& sv) {
   switch (sv.scalarKind) {
     case ScalarKind::SmInt:
@@ -7231,8 +7270,8 @@ std::string MathParser::getUserFunctionDefinitionErrorText(
   if (!udfNameErr.empty()) {
     return udfNameErr;
   }
-  if (bodyIsEffectivelyEmpty(fnExpr)) {
-    return STR_FUNCTION_BODY_IS_EMPTY;
+  if (const char* emptyBodyErr = emptyCallableBodyErrorTextIfEmpty(fnExpr)) {
+    return emptyBodyErr;
   }
   if (udfBodyCallsDefinedFunction(fnExpr, fnName)) {
     return STR_RECURSIVE_USER_FUNCTION_CALL_COLON + fnName;
@@ -7621,6 +7660,22 @@ bool rejectNumericBinaryPowWithTime(
 }  // namespace smartmath_internal
 #endif
 
+// File-local builtin helpers demoted from MathParser (cpp-class-design cluster 5).
+using smartmath_internal::BuiltinFunctionId;
+using smartmath_internal::CallErrorId;
+using smartmath_internal::EvalContext;
+using smartmath_internal::EvalValue;
+using smartmath_internal::ParseErrorId;
+using smartmath_internal::ValueKind;
+
+EvalValue builtinUnaryMath(
+    EvalContext& ctx,
+    const std::string& fnName,
+    BuiltinFunctionId id,
+    const std::vector<EvalValue>& args,
+    bool supportComplex,
+    bool supportTime);
+
 MathParser::EvalValue MathParser::builtinMapBinaryTwoArg(
     EvalContext& ctx,
     const std::string& fnName,
@@ -7651,7 +7706,7 @@ MathParser::EvalValue MathParser::builtinMapBinaryTwoArg(
   return out;
 }
 
-bool MathParser::acceptProducedItemCount(EvalContext& ctx, const std::string& fnName, SmUInt count) const {
+bool acceptProducedItemCount(EvalContext& ctx, const std::string& fnName, SmUInt count) {
   if (count > static_cast<SmUInt>(BUILTIN_MAX_PRODUCED_ITEMS)) {
     ctx.failCall(CallErrorId::TooManyValues, fnName);
     return false;
@@ -8265,13 +8320,14 @@ inline bool tryApplyExactNonNegSmUIntAddOrMul(
   return tryApplySmUIntAddOrMul(op, lu, ru, outS);
 }
 
-bool MathParser::tryCombineBinaryScalars(
+#if SMARTMATH_TIME_VALUES
+MathParser::BinaryScalarStep MathParser::binaryScalarTryTime(
     EvalContext& ctx,
     char op,
     const EvalValue::ScalarValue& lv,
     const EvalValue::ScalarValue& rv,
-    EvalValue& outS) const {
-#if SMARTMATH_TIME_VALUES
+    EvalValue& outS
+) const {
   if (getSupportTimeValues()) {
     EvalValue outTime;
     if (tryApplyTimeBinaryScalars(
@@ -8283,42 +8339,78 @@ bool MathParser::tryCombineBinaryScalars(
             getSupportTimeValues(),
             getSupportComplexNumbers())) {
       if (ctx.parseError) {
-        return false;
+        return BinaryScalarStep::DoneFail;
       }
       outS = std::move(outTime);
-      return true;
+      return BinaryScalarStep::DoneOk;
     }
   }
+  return BinaryScalarStep::Continue;
+}
 #endif
+
+MathParser::BinaryScalarStep MathParser::binaryScalarTryPowSpecial(
+    char op,
+    const EvalValue::ScalarValue& lv,
+    const EvalValue::ScalarValue& rv,
+    EvalValue& outS
+) const {
     if (op == '^') {
       EvalValue powSpecial;
       if (tryApplyScalarPowSpecialPaths(lv, rv, powSpecial)) {
         outS = std::move(powSpecial);
-        return true;
+        return BinaryScalarStep::DoneOk;
       }
     }
+  return BinaryScalarStep::Continue;
+}
+
 #if SMARTMATH_COMPLEX_NUMBERS
+MathParser::BinaryScalarStep MathParser::binaryScalarTryComplex(
+    char op,
+    const EvalValue::ScalarValue& lv,
+    const EvalValue::ScalarValue& rv,
+    EvalValue& outS
+) const {
   {
     EvalValue outComplex;
     if (tryApplyComplexBinaryScalars(lv, rv, op, outComplex)) {
       outS = std::move(outComplex);
-      return true;
+      return BinaryScalarStep::DoneOk;
     }
   }
+  return BinaryScalarStep::Continue;
+}
 #endif
+
+MathParser::BinaryScalarStep MathParser::binaryScalarTryPureFloat(
+    char op,
+    const EvalValue::ScalarValue& lv,
+    const EvalValue::ScalarValue& rv,
+    EvalValue& outS
+) const {
     if (isPureSmFloatingScalarPair(lv, rv)) {
       SmFloat outD = 0.0;
       if (!applyBinary(lv.scalar, rv.scalar, op, outD)) {
-        return false;
+        return BinaryScalarStep::DoneFail;
       }
       outS = makeScalarMaybeExact(outD);
-      return true;
+      return BinaryScalarStep::DoneOk;
     }
 
+  return BinaryScalarStep::Continue;
+}
+
+MathParser::BinaryScalarStep MathParser::binaryScalarTryExactPaths(
+    char op,
+    const EvalValue::ScalarValue& lv,
+    const EvalValue::ScalarValue& rv,
+    EvalValue& outS
+) const {
     if (lv.hasExactSmUInt() && rv.hasExactSmUInt()
         && (!lv.hasExactSmInt() || !rv.hasExactSmInt())) {
       if (tryApplyExactSmUIntBinaryScalarOp(op, lv.exactUInt, rv.exactUInt, outS)) {
-        return true;
+        return BinaryScalarStep::DoneOk;
       }
     }
 
@@ -8332,7 +8424,7 @@ bool MathParser::tryCombineBinaryScalars(
       SmUInt outU = 0;
       if (tryPowSmUIntChecked(lu, ru, outU)) {
         outS = makeScalarSmUInt(outU);
-        return true;
+        return BinaryScalarStep::DoneOk;
       }
     }
     if (op == '^' && leftExactInt && li < 0 && tryGetExactNonNegativeSmUIntFromScalar(rv, ru)) {
@@ -8343,85 +8435,130 @@ bool MathParser::tryCombineBinaryScalars(
       if (tryPowSmUIntChecked(baseMag, ru, powMag)) {
         if ((ru & 1u) == 0u) {
           outS = makeScalarSmUInt(powMag);
-          return true;
+          return BinaryScalarStep::DoneOk;
         }
         if (powMag <= kIntMinMag) {
           outS = (powMag == kIntMinMag)
             ? makeScalarInt(kIntMin)
             : makeScalarInt(-static_cast<SmInt>(powMag));
-          return true;
+          return BinaryScalarStep::DoneOk;
         }
       }
     }
     if (leftExactInt && rightExactInt) {
       if (op == '-' && li == kIntMin && ri == 1) {
         outS = makeScalar(-kFloatSmIntBound); outS.scalarValue.setDecScientificSmIntBoundHigh(true);
-        return true;
+        return BinaryScalarStep::DoneOk;
       }
       if (tryApplyCheckedAddSubMulOrSignedSmUIntPromote(op, li, ri, outS)) {
-        return true;
+        return BinaryScalarStep::DoneOk;
       }
       SmInt outI = 0;
       if (op == '^' && tryPowSmIntChecked(li, ri, outI)) {
         outS = makeScalarInt(outI);
-        return true;
+        return BinaryScalarStep::DoneOk;
       }
       if (op == '/' && tryQuotExactSmInt(li, ri, outI)) {
         outS = makeScalarInt(outI);
-        return true;
+        return BinaryScalarStep::DoneOk;
       }
       if (op == '/' && ri == -1 && li == kIntMin) {
         outS = makeScalarSmUInt(kIntMinMag);
-        return true;
+        return BinaryScalarStep::DoneOk;
       }
     }
 
     if (tryApplyExactNonNegSmUIntAddOrMul(op, lv, rv, outS)) {
-      return true;
+      return BinaryScalarStep::DoneOk;
     }
     if (op == '/') {
       lu = 0;
       ru = 0;
       if (tryGetBothExactNonNegativeSmUIntFromScalars(lv, rv, lu, ru) &&
           tryApplyExactSmUIntBinaryScalarOp(op, lu, ru, outS)) {
-        return true;
+        return BinaryScalarStep::DoneOk;
       }
     }
     if (op == '+' && lv.hasExactSmInt() && lv.exactInt == kIntMax && !rv.hasExactSmInt() &&
         !rv.hasExactSmUInt() && std::fabs(rv.scalar - 0.5) < kTolLost3) {
       outS = makeScalar(kFloatSmIntBound); outS.scalarValue.setDecScientificSmIntBoundHigh(true);
-      return true;
+      return BinaryScalarStep::DoneOk;
     }
     if (op == '+' && rv.hasExactSmInt() && rv.exactInt == kIntMax && !lv.hasExactSmInt() &&
         !lv.hasExactSmUInt() && std::fabs(lv.scalar - 0.5) < kTolLost3) {
       outS = makeScalar(kFloatSmIntBound); outS.scalarValue.setDecScientificSmIntBoundHigh(true);
-      return true;
+      return BinaryScalarStep::DoneOk;
     }
+  return BinaryScalarStep::Continue;
+}
+
+MathParser::BinaryScalarStep MathParser::binaryScalarTryFloatFallback(
+    char op,
+    const EvalValue::ScalarValue& lv,
+    const EvalValue::ScalarValue& rv,
+    EvalValue& outS
+) const {
 #if SMARTMATH_COMPLEX_NUMBERS
     if (getSupportComplexNumbers() && (scalarHasNonzeroImaginaryPart(lv) || scalarHasNonzeroImaginaryPart(rv))) {
-      return false;
+      return BinaryScalarStep::DoneFail;
     }
 #endif
     SmFloat outD = 0;
     if (!applyBinary(lv.scalar, rv.scalar, op, outD)) {
-      return false;
+      return BinaryScalarStep::DoneFail;
     }
     if (op == '*') {
       EvalValue exactMul{};
       if (tryApplyExactIntegerMultiplicationFromProduct(lv, rv, outD, exactMul)) {
         outS = std::move(exactMul);
-        return true;
+        return BinaryScalarStep::DoneOk;
       }
     }
     if (op == '/') {
       EvalValue exactDiv{};
       if (tryApplyExactIntegerDivisionFromQuotient(lv, rv, outD, exactDiv)) {
         outS = std::move(exactDiv);
-        return true;
+        return BinaryScalarStep::DoneOk;
       }
     }
     outS = makeScalarMaybeExact(outD);
-    return true;
+    return BinaryScalarStep::DoneOk;
+}
+
+bool MathParser::tryCombineBinaryScalars(
+    EvalContext& ctx,
+    char op,
+    const EvalValue::ScalarValue& lv,
+    const EvalValue::ScalarValue& rv,
+    EvalValue& outS) const {
+  // Ordered strategy chain: first DoneOk/DoneFail wins; Continue falls through.
+  BinaryScalarStep step = BinaryScalarStep::Continue;
+#if SMARTMATH_TIME_VALUES
+  step = binaryScalarTryTime(ctx, op, lv, rv, outS);
+  if (step != BinaryScalarStep::Continue) {
+    return step == BinaryScalarStep::DoneOk;
+  }
+#endif
+  step = binaryScalarTryPowSpecial(op, lv, rv, outS);
+  if (step != BinaryScalarStep::Continue) {
+    return step == BinaryScalarStep::DoneOk;
+  }
+#if SMARTMATH_COMPLEX_NUMBERS
+  step = binaryScalarTryComplex(op, lv, rv, outS);
+  if (step != BinaryScalarStep::Continue) {
+    return step == BinaryScalarStep::DoneOk;
+  }
+#endif
+  step = binaryScalarTryPureFloat(op, lv, rv, outS);
+  if (step != BinaryScalarStep::Continue) {
+    return step == BinaryScalarStep::DoneOk;
+  }
+  step = binaryScalarTryExactPaths(op, lv, rv, outS);
+  if (step != BinaryScalarStep::Continue) {
+    return step == BinaryScalarStep::DoneOk;
+  }
+  step = binaryScalarTryFloatFallback(op, lv, rv, outS);
+  return step == BinaryScalarStep::DoneOk;
 }
 
 MathParser::EvalValue MathParser::mapBinary(EvalContext& ctx, const EvalValue& a, const EvalValue& b, char op, bool& ok) const {
@@ -8820,8 +8957,7 @@ std::unique_ptr<MathParser::Expr> MathParser::makeUnaryInlineLambdaExpr(
     ctx.fail(STR_FAILED_TO_PARSE_USER_FUNCTION_BODY);
     return nullptr;
   }
-  if (bodyRangeIsEffectivelyEmpty(bodyData, bodySize)) {
-    ctx.fail(STR_FUNCTION_BODY_IS_EMPTY);
+  if (failIfBodyEffectivelyEmpty(ctx, bodyData, bodySize)) {
     return nullptr;
   }
   auto lit = std::make_unique<Expr>();
@@ -11618,7 +11754,18 @@ MathParser::EvalValue MathParser::evalExpr(
       }
       return sliced;
     }
-    case Expr::Tag::Binary: {
+    case Expr::Tag::Binary:
+      return evalExprBinary(e, ctx, scopedVars);
+    default:
+      break;
+  }
+  ctx.fail(ParseErrorId::InternalEvalError);
+  return makeScalar(0);
+}
+MathParser::EvalValue MathParser::evalExprBinary(
+    const Expr& e,
+    EvalContext& ctx,
+    const std::unordered_map<std::string, EvalValue>* scopedVars) {
       enum class BinaryEvalStatus {
         Ok,
         LeftError,
@@ -11725,12 +11872,7 @@ MathParser::EvalValue MathParser::evalExpr(
       ctx.fail(ParseErrorId::InternalBinaryOp);
       return makeScalar(0);
     }
-    default:
-      break;
-  }
-  ctx.fail(ParseErrorId::InternalEvalError);
-  return makeScalar(0);
-}
+
 
 bool MathParser::tryEvalSliceBounds(
     EvalContext& ctx,
@@ -12107,7 +12249,7 @@ bool MathParser::validateBuiltinArgs(
   return true;
 }
 
-MathParser::EvalValue MathParser::builtinUnpack(EvalContext& ctx, const std::vector<EvalValue>& args) const {
+EvalValue builtinUnpack(EvalContext& ctx, const std::vector<EvalValue>& args) {
   const auto markExpanded = [](EvalValue v) {
     v.setExpandArgs(true);
     return v;
@@ -12126,9 +12268,9 @@ MathParser::EvalValue MathParser::builtinUnpack(EvalContext& ctx, const std::vec
   return markExpanded(makeArrayFromScalars(elems));
 }
 
-MathParser::EvalValue MathParser::builtinLen(
+EvalValue builtinLen(
     EvalContext& /*ctx*/,
-    const std::vector<EvalValue>& args) const {
+    const std::vector<EvalValue>& args) {
   return makeScalarInt(static_cast<SmInt>(countFlattenedScalars(args)));
 }
 
@@ -12365,23 +12507,13 @@ bool tryExactIntegerMidpoint(
   return true;
 }
 
-MathParser::EvalValue MathParser::aggregateFoldByMode(
+#if SMARTMATH_COMPLEX_NUMBERS
+MathParser::EvalValue MathParser::foldAggregateComplex(
     EvalContext& ctx,
     const std::string& fnName,
     BuiltinFunctionId id,
     const std::vector<EvalValue>& args,
-    AggregateFoldMode mode) const {
-  if (args.empty()) {
-    ctx.failCall(CallErrorId::AtLeastN, fnName, 1);
-    return makeScalar(0);
-  }
-  const std::size_t itemCount = countFlattenedScalars(args);
-  if (itemCount == 0) {
-    return makeArrayFromScalars({});
-  }
-  switch (mode) {
-#if SMARTMATH_COMPLEX_NUMBERS
-  case AggregateFoldMode::Complex: {
+    std::size_t itemCount) const {
   const auto forEachArgScalarValue = [&](const auto& fn) -> std::size_t {
     return forEachCallArgScalarValues(args, fn);
   };
@@ -12428,10 +12560,16 @@ MathParser::EvalValue MathParser::aggregateFoldByMode(
     ai /= static_cast<SmFloat>(itemCount);
   }
   return makeScalarComplexFromFloats(ar, ai);
-  }
+}
 #endif
+
 #if SMARTMATH_TIME_VALUES
-  case AggregateFoldMode::Time: {
+MathParser::EvalValue MathParser::foldAggregateTime(
+    EvalContext& ctx,
+    const std::string& fnName,
+    BuiltinFunctionId id,
+    const std::vector<EvalValue>& args,
+    std::size_t itemCount) const {
   const auto forEachArgScalarValue = [&](const auto& fn) -> std::size_t {
     return forEachCallArgScalarValues(args, fn);
   };
@@ -12496,10 +12634,220 @@ MathParser::EvalValue MathParser::aggregateFoldByMode(
     return makeScalarTimeMs(roundHalfUpFloatToSmInt(avgD));
   }
   return makeScalarTimeMs(accMs);
-  }
+}
 #endif
-  case AggregateFoldMode::Real:
-  default: {
+
+
+// ---- foldAggregateReal helpers (behavior-preserving extract) ----
+
+bool tryFinishAvgFromExactIntegerSum(const EvalValue& foldedSum, std::size_t nn, EvalValue& out) {
+  EvalValue avgExact;
+  SmFloat avgFloat = 0.0;
+  const int avgKind = tryExactAvgFromIntegerSum(foldedSum.scalarValue, nn, avgExact, avgFloat);
+  if (avgKind == 1) {
+    out = std::move(avgExact);
+    return true;
+  }
+  if (avgKind == 2) {
+    out = makeScalarMaybeExact(avgFloat);
+    return true;
+  }
+  return false;
+}
+
+template <typename ForEachScalarValueFn>
+bool tryFoldAggregateExactIntegerFamily(
+    BuiltinFunctionId id,
+    const std::vector<EvalValue>& args,
+    const ForEachScalarValueFn& forEachArgScalarValue,
+    EvalValue& out) {
+  const bool isAvg = (id == BuiltinFunctionId::Avg || id == BuiltinFunctionId::Mean);
+  const BuiltinFunctionId foldId = isAvg ? BuiltinFunctionId::Sum : id;
+  bool allNnU = true;
+  bool allSwI = true;
+  bool anyNonInteger = false;
+  const auto classify = [&](const EvalValue::ScalarValue& s) {
+    SmUInt u = 0;
+    SmInt i = 0;
+    const bool nnU = tryGetExactNonNegativeSmUIntFromScalar(s, u);
+    const bool swI = tryGetExactSignedIntNoSmUIntWrapFromScalar(s, i);
+    if (!nnU && !swI) {
+      anyNonInteger = true;
+      return;
+    }
+    if (!nnU) {
+      allNnU = false;
+    }
+    if (!swI) {
+      allSwI = false;
+    }
+  };
+  const std::size_t nn = forEachArgScalarValue(classify);
+  if (!anyNonInteger && id == BuiltinFunctionId::Product) {
+    bool ok = true;
+    SmUInt productMag = 1;
+    bool isNegativeProduct = false;
+    forEachArgScalarValue([&](const EvalValue::ScalarValue& s) {
+      if (!ok) {
+        return;
+      }
+      SmUInt termMag = 0;
+      if (!tryGetExactNonNegativeSmUIntFromScalar(s, termMag)) {
+        SmInt termI = 0;
+        if (!tryGetExactSignedIntNoSmUIntWrapFromScalar(s, termI)) {
+          ok = false;
+          return;
+        }
+        if (termI < 0) {
+          isNegativeProduct = !isNegativeProduct;
+          termMag = (termI == kIntMin)
+            ? kIntMinMag
+            : static_cast<SmUInt>(-termI);
+        } else {
+          termMag = static_cast<SmUInt>(termI);
+        }
+      }
+      SmUInt next = 0;
+      if (!tryMulSmUIntChecked(productMag, termMag, next)) {
+        ok = false;
+        return;
+      }
+      productMag = next;
+    });
+    if (ok) {
+      if (isNegativeProduct) {
+        if (productMag <= kIntMinMag) {
+          out = (productMag == kIntMinMag)
+            ? makeScalarInt(kIntMin)
+            : makeScalarInt(-static_cast<SmInt>(productMag));
+          return true;
+        }
+      } else {
+        out = makeScalarSmUInt(productMag);
+        return true;
+      }
+    }
+  } else if (!anyNonInteger && allNnU) {
+    EvalValue folded;
+    if (tryFoldExactSumMinMax<SmUInt>(
+            foldId, args,
+            [](const EvalValue::ScalarValue& s, SmUInt& u) {
+              return tryGetExactNonNegativeSmUIntFromScalar(s, u);
+            },
+            [](SmUInt a, SmUInt b, SmUInt& o) {
+              return tryAddSmUIntChecked(a, b, o);
+            },
+            [](SmUInt u) { return makeScalarSmUInt(u); },
+            folded)) {
+      if (!isAvg) {
+        out = std::move(folded);
+        return true;
+      }
+      return tryFinishAvgFromExactIntegerSum(folded, nn, out);
+    }
+  } else if (!anyNonInteger && allSwI) {
+    EvalValue folded;
+    if (tryFoldExactSumMinMax<SmInt>(
+            foldId, args,
+            [](const EvalValue::ScalarValue& s, SmInt& i) {
+              return tryGetExactSignedIntNoSmUIntWrapFromScalar(s, i);
+            },
+            [](SmInt a, SmInt b, SmInt& o) {
+              return tryAddSmIntChecked(a, b, o);
+            },
+            [](SmInt i) { return makeScalarInt(i); },
+            folded)) {
+      if (!isAvg) {
+        out = std::move(folded);
+        return true;
+      }
+      return tryFinishAvgFromExactIntegerSum(folded, nn, out);
+    }
+  }
+  return false;
+}
+
+template <typename ForEachScalarValueFn>
+EvalValue foldAggregateRealMinMax(
+    BuiltinFunctionId id,
+    const ForEachScalarValueFn& forEachArgScalarValue) {
+  const bool wantMin = (id == BuiltinFunctionId::Min);
+  const auto hasExactIntegerMetadata = [](const EvalValue::ScalarValue& sv) {
+    if (sv.hasRenderRational()) {
+      return false;
+    }
+    return sv.hasExactSmInt() || sv.hasExactSmUInt();
+  };
+  const auto shouldPreferOnTie = [&](const EvalValue::ScalarValue& winnerSv,
+                                     const EvalValue::ScalarValue& candidateSv) {
+    if (!hasExactIntegerMetadata(candidateSv)) {
+      return false;
+    }
+    if (hasExactIntegerMetadata(winnerSv)) {
+      return false;
+    }
+    return true;
+  };
+  EvalValue::ScalarValue winnerSv{};
+  bool hasWinner = false;
+  bool hasNonNanWinner = false;
+  forEachArgScalarValue([&](const EvalValue::ScalarValue& s) {
+    const SmFloat v = scalarNumericReal(s);
+    if (std::isnan(v)) {
+      if (!hasNonNanWinner && !hasWinner) {
+        winnerSv = s;
+        hasWinner = true;
+      }
+      return;
+    }
+    if (!hasWinner || std::isnan(scalarNumericReal(winnerSv))) {
+      winnerSv = s;
+      hasWinner = true;
+      hasNonNanWinner = true;
+      return;
+    }
+    const int cmp = cmpRealScalars(s, winnerSv);
+    if ((wantMin && cmp < 0) || (!wantMin && cmp > 0)) {
+      winnerSv = s;
+      hasNonNanWinner = true;
+    } else if (cmp == 0) {
+      if (shouldPreferOnTie(winnerSv, s)) {
+        winnerSv = s;
+      }
+    }
+  });
+  return scalarFromScalarValue(winnerSv);
+}
+
+template <typename ForEachScalarFn>
+EvalValue foldAggregateRealFloatSumProductAvg(
+    BuiltinFunctionId id,
+    std::size_t itemCount,
+    const ForEachScalarFn& forEachArgScalar) {
+  SmFloat acc = 0.0;
+  if (id == BuiltinFunctionId::Product) {
+    acc = 1.0;
+    // A later 0 or sign change still applies after Inf (Inf*0 is NaN).
+    forEachArgScalar([&](SmFloat v) { acc *= v; });
+  } else {
+    acc = 0.0;
+    SmFloat comp = 0.0;
+    forEachArgScalar([&](SmFloat v) { neumaierAccumulate(acc, comp, v); });
+    acc = neumaierResult(acc, comp);
+  }
+
+  if (id == BuiltinFunctionId::Avg || id == BuiltinFunctionId::Mean) {
+    acc /= static_cast<SmFloat>(itemCount);
+  }
+  return makeScalarMaybeExact(acc);
+}
+
+MathParser::EvalValue MathParser::foldAggregateReal(
+    EvalContext& ctx,
+    const std::string& fnName,
+    BuiltinFunctionId id,
+    const std::vector<EvalValue>& args,
+    std::size_t itemCount) const {
   const auto forEachArgScalar = [&](const auto& fn) -> std::size_t {
     return forEachCallArgScalarValues(args, [&](const EvalValue::ScalarValue& sv) { fn(sv.scalar); });
   };
@@ -12511,187 +12859,16 @@ MathParser::EvalValue MathParser::aggregateFoldByMode(
     if (args.size() == 1 && args[0].kind == ValueKind::Scalar) {
       return args[0];
     }
-    const bool isAvg = (id == BuiltinFunctionId::Avg || id == BuiltinFunctionId::Mean);
-    const BuiltinFunctionId foldId = isAvg ? BuiltinFunctionId::Sum : id;
     {
-      bool allNnU = true;
-      bool allSwI = true;
-      bool anyNonInteger = false;
-      const auto classify = [&](const EvalValue::ScalarValue& s) {
-        SmUInt u = 0;
-        SmInt i = 0;
-        const bool nnU = tryGetExactNonNegativeSmUIntFromScalar(s, u);
-        const bool swI = tryGetExactSignedIntNoSmUIntWrapFromScalar(s, i);
-        if (!nnU && !swI) {
-          anyNonInteger = true;
-          return;
-        }
-        if (!nnU) {
-          allNnU = false;
-        }
-        if (!swI) {
-          allSwI = false;
-        }
-      };
-      const std::size_t nn = forEachArgScalarValue(classify);
-      if (!anyNonInteger && id == BuiltinFunctionId::Product) {
-        bool ok = true;
-        SmUInt productMag = 1;
-        bool isNegativeProduct = false;
-        forEachArgScalarValue([&](const EvalValue::ScalarValue& s) {
-          if (!ok) {
-            return;
-          }
-          SmUInt termMag = 0;
-          if (!tryGetExactNonNegativeSmUIntFromScalar(s, termMag)) {
-            SmInt termI = 0;
-            if (!tryGetExactSignedIntNoSmUIntWrapFromScalar(s, termI)) {
-              ok = false;
-              return;
-            }
-            if (termI < 0) {
-              isNegativeProduct = !isNegativeProduct;
-              termMag = (termI == kIntMin)
-                ? kIntMinMag
-                : static_cast<SmUInt>(-termI);
-            } else {
-              termMag = static_cast<SmUInt>(termI);
-            }
-          }
-          SmUInt next = 0;
-          if (!tryMulSmUIntChecked(productMag, termMag, next)) {
-            ok = false;
-            return;
-          }
-          productMag = next;
-        });
-        if (ok) {
-          if (isNegativeProduct) {
-            if (productMag <= kIntMinMag) {
-              return (productMag == kIntMinMag)
-                ? makeScalarInt(kIntMin)
-                : makeScalarInt(-static_cast<SmInt>(productMag));
-            }
-          } else {
-            return makeScalarSmUInt(productMag);
-          }
-        }
-      } else if (!anyNonInteger && allNnU) {
-        EvalValue folded;
-        if (tryFoldExactSumMinMax<SmUInt>(
-                foldId, args,
-                [](const EvalValue::ScalarValue& s, SmUInt& u) {
-                  return tryGetExactNonNegativeSmUIntFromScalar(s, u);
-                },
-                [](SmUInt a, SmUInt b, SmUInt& o) {
-                  return tryAddSmUIntChecked(a, b, o);
-                },
-                [](SmUInt u) { return makeScalarSmUInt(u); },
-                folded)) {
-          if (!isAvg) {
-            return folded;
-          }
-          EvalValue avgExact;
-          SmFloat avgFloat = 0.0;
-          const int avgKind = tryExactAvgFromIntegerSum(folded.scalarValue, nn, avgExact, avgFloat);
-          if (avgKind == 1) {
-            return avgExact;
-          }
-          if (avgKind == 2) {
-            return makeScalarMaybeExact(avgFloat);
-          }
-        }
-      } else if (!anyNonInteger && allSwI) {
-        EvalValue folded;
-        if (tryFoldExactSumMinMax<SmInt>(
-                foldId, args,
-                [](const EvalValue::ScalarValue& s, SmInt& i) {
-                  return tryGetExactSignedIntNoSmUIntWrapFromScalar(s, i);
-                },
-                [](SmInt a, SmInt b, SmInt& o) {
-                  return tryAddSmIntChecked(a, b, o);
-                },
-                [](SmInt i) { return makeScalarInt(i); },
-                folded)) {
-          if (!isAvg) {
-            return folded;
-          }
-          EvalValue avgExact;
-          SmFloat avgFloat = 0.0;
-          const int avgKind = tryExactAvgFromIntegerSum(folded.scalarValue, nn, avgExact, avgFloat);
-          if (avgKind == 1) {
-            return avgExact;
-          }
-          if (avgKind == 2) {
-            return makeScalarMaybeExact(avgFloat);
-          }
-        }
+      EvalValue exactOut;
+      if (tryFoldAggregateExactIntegerFamily(id, args, forEachArgScalarValue, exactOut)) {
+        return exactOut;
       }
     }
     if (id == BuiltinFunctionId::Min || id == BuiltinFunctionId::Max) {
-      const bool wantMin = (id == BuiltinFunctionId::Min);
-      const auto hasExactIntegerMetadata = [](const EvalValue::ScalarValue& sv) {
-        if (sv.hasRenderRational()) {
-          return false;
-        }
-        return sv.hasExactSmInt() || sv.hasExactSmUInt();
-      };
-      const auto shouldPreferOnTie = [&](const EvalValue::ScalarValue& winnerSv,
-                                       const EvalValue::ScalarValue& candidateSv) {
-        if (!hasExactIntegerMetadata(candidateSv)) {
-          return false;
-        }
-        if (hasExactIntegerMetadata(winnerSv)) {
-          return false;
-        }
-        return true;
-      };
-      EvalValue::ScalarValue winnerSv{};
-      bool hasWinner = false;
-      bool hasNonNanWinner = false;
-      forEachArgScalarValue([&](const EvalValue::ScalarValue& s) {
-        const SmFloat v = scalarNumericReal(s);
-        if (std::isnan(v)) {
-          if (!hasNonNanWinner && !hasWinner) {
-            winnerSv = s;
-            hasWinner = true;
-          }
-          return;
-        }
-        if (!hasWinner || std::isnan(scalarNumericReal(winnerSv))) {
-          winnerSv = s;
-          hasWinner = true;
-          hasNonNanWinner = true;
-          return;
-        }
-        const int cmp = cmpRealScalars(s, winnerSv);
-        if ((wantMin && cmp < 0) || (!wantMin && cmp > 0)) {
-          winnerSv = s;
-          hasNonNanWinner = true;
-        } else if (cmp == 0) {
-          if (shouldPreferOnTie(winnerSv, s)) {
-            winnerSv = s;
-          }
-        }
-      });
-      return scalarFromScalarValue(winnerSv);
+      return foldAggregateRealMinMax(id, forEachArgScalarValue);
     }
-    SmFloat acc = 0.0;
-    if (id == BuiltinFunctionId::Product) {
-      acc = 1.0;
-      // A later 0 or sign change still applies after Inf (Inf*0 is NaN).
-      forEachArgScalar([&](SmFloat v) { acc *= v; });
-    } else {
-      acc = 0.0;
-      SmFloat comp = 0.0;
-      forEachArgScalar([&](SmFloat v) { neumaierAccumulate(acc, comp, v); });
-      acc = neumaierResult(acc, comp);
-    }
-
-    if (id == BuiltinFunctionId::Avg || id == BuiltinFunctionId::Mean) {
-      acc /= static_cast<SmFloat>(itemCount);
-    }
-    return makeScalarMaybeExact(acc);
+    return foldAggregateRealFloatSumProductAvg(id, itemCount, forEachArgScalar);
   }
 
   switch (id) {
@@ -12785,7 +12962,34 @@ MathParser::EvalValue MathParser::aggregateFoldByMode(
   }
   ctx.fail(ParseErrorId::InternalAggregateBuiltin);
   return makeScalar(0);
+}
+
+MathParser::EvalValue MathParser::aggregateFoldByMode(
+    EvalContext& ctx,
+    const std::string& fnName,
+    BuiltinFunctionId id,
+    const std::vector<EvalValue>& args,
+    AggregateFoldMode mode) const {
+  if (args.empty()) {
+    ctx.failCall(CallErrorId::AtLeastN, fnName, 1);
+    return makeScalar(0);
   }
+  const std::size_t itemCount = countFlattenedScalars(args);
+  if (itemCount == 0) {
+    return makeArrayFromScalars({});
+  }
+  switch (mode) {
+#if SMARTMATH_COMPLEX_NUMBERS
+  case AggregateFoldMode::Complex:
+    return foldAggregateComplex(ctx, fnName, id, args, itemCount);
+#endif
+#if SMARTMATH_TIME_VALUES
+  case AggregateFoldMode::Time:
+    return foldAggregateTime(ctx, fnName, id, args, itemCount);
+#endif
+  case AggregateFoldMode::Real:
+  default:
+    return foldAggregateReal(ctx, fnName, id, args, itemCount);
   }
 }
 
@@ -13304,8 +13508,7 @@ bool MathParser::ensureHoLambdaProgram(
     ctx.fail(STR_FAILED_TO_PARSE_USER_FUNCTION_BODY);
     return false;
   }
-  if (bodyRangeIsEffectivelyEmpty(bodyData, bodySize)) {
-    ctx.fail(STR_FUNCTION_BODY_IS_EMPTY);
+  if (failIfBodyEffectivelyEmpty(ctx, bodyData, bodySize)) {
     return false;
   }
   const std::string trimmedBody = trim(std::string(bodyData, bodySize));
@@ -14028,16 +14231,18 @@ MathParser::EvalValue MathParser::builtinScalarBinaryFamily(
   return makeScalar(0);
 }
 
-MathParser::EvalValue MathParser::builtinRand(EvalContext& /*ctx*/, const std::vector<EvalValue>& /*args*/) const {
+EvalValue builtinRand(EvalContext& /*ctx*/, const std::vector<EvalValue>& /*args*/) {
   return makeScalar(randomUnitScalar());
 }
 
-MathParser::EvalValue MathParser::builtinModCall(EvalContext& ctx, const std::vector<EvalValue>& args) const {
+EvalValue builtinModCall(EvalContext& ctx, const std::vector<EvalValue>& args, bool supportComplex) {
   const std::string fnName = getFunctionName(BuiltinFunctionId::Mod);
 #if SMARTMATH_COMPLEX_NUMBERS
-  if (rejectBuiltinArgsWithComplexImaginary(ctx, getSupportComplexNumbers(), args)) {
+  if (rejectBuiltinArgsWithComplexImaginary(ctx, supportComplex, args)) {
     return makeScalar(0);
   }
+#else
+  (void)supportComplex;
 #endif
   bool ok = true;
   const auto applyPair = [&](const EvalValue::ScalarValue& aS, const EvalValue::ScalarValue& bS,
@@ -14067,12 +14272,16 @@ bool tryApplyFactorialRealNonNegative(const EvalValue::ScalarValue& sv, EvalValu
   return true;
 }
 
-MathParser::EvalValue MathParser::builtinFactorial(
+EvalValue builtinFactorial(
     EvalContext& ctx,
     const std::string& fnName,
-    const std::vector<EvalValue>& args) const {
+    const std::vector<EvalValue>& args,
+    bool supportComplex,
+    bool supportTime) {
+  (void)supportComplex;
+  (void)supportTime;
 #if SMARTMATH_COMPLEX_NUMBERS
-  if (getSupportComplexNumbers()) {
+  if (supportComplex) {
     const auto isNegativeIntegerFact = [](const EvalValue::ScalarValue& s) {
       if (scalarHasNonzeroImaginaryPart(s)) {
         return false;
@@ -14098,7 +14307,7 @@ MathParser::EvalValue MathParser::builtinFactorial(
       ctx.failCall(CallErrorId::NonNegativeInteger, fnName);
       return makeScalar(0);
     }
-    return builtinUnaryMath(ctx, fnName, BuiltinFunctionId::Fact, args);
+    return builtinUnaryMath(ctx, fnName, BuiltinFunctionId::Fact, args, supportComplex, supportTime);
   }
 #endif
   if (args[0].kind == ValueKind::Array) {
@@ -14125,13 +14334,15 @@ MathParser::EvalValue MathParser::builtinFactorial(
   return out;
 }
 
-MathParser::EvalValue MathParser::builtinDegRad(
+EvalValue builtinDegRad(
     EvalContext& ctx,
     const std::string& fnName,
     BuiltinFunctionId id,
-    const std::vector<EvalValue>& args) const {
+    const std::vector<EvalValue>& args,
+    bool supportComplex) {
+  (void)supportComplex;
 #if SMARTMATH_COMPLEX_NUMBERS
-  if (getSupportComplexNumbers()) {
+  if (supportComplex) {
     for (const auto& a : args) {
       if (evalValueHasNonzeroImaginary(a)) {
         ctx.fail(ParseErrorId::IncompatibleOperands);
@@ -14165,17 +14376,6 @@ MathParser::EvalValue MathParser::builtinPolarCart(
     const std::string& fnName,
     BuiltinFunctionId id,
     const std::vector<EvalValue>& args) const {
-  const auto tryNormalizeUnaryScalarInput = [&](const EvalValue& inV, EvalValue& outScalarV) -> bool {
-    if (inV.kind == ValueKind::Scalar) {
-      outScalarV = inV;
-      return true;
-    }
-    if (inV.kind == ValueKind::Array && inV.arr.size() == 1U) {
-      outScalarV = scalarFromScalarValue(inV.arr[0]);
-      return true;
-    }
-    return false;
-  };
   const auto cartFromPolarScalars = [&](SmFloat rMag, SmFloat rAng) -> EvalValue {
 #if SMARTMATH_COMPLEX_NUMBERS
     if (!getSupportComplexNumbers() && std::fabs(rAng) > kTolLost1) {
@@ -14546,20 +14746,23 @@ EvalValue applyUnaryBuiltin(
 }
 }  // namespace smartmath_internal
 
-MathParser::EvalValue MathParser::builtinUnaryMath(
+EvalValue builtinUnaryMath(
     EvalContext& ctx,
     const std::string& fnName,
     BuiltinFunctionId id,
-    const std::vector<EvalValue>& args) const {
+    const std::vector<EvalValue>& args,
+    bool supportComplex,
+    bool supportTime) {
 #if SMARTMATH_TIME_VALUES
-  if (evalValueInvolvesTime(args[0], getSupportTimeValues())) {
+  if (evalValueInvolvesTime(args[0], supportTime)) {
     ctx.fail(ParseErrorId::IncompatibleOperands);
     return makeScalar(0);
   }
+#else
+  (void)supportTime;
 #endif
   bool realUnaryOk = true;
   bool trigOutOfRange = false;
-  const bool supportComplex = getSupportComplexNumbers();
   const EvalValue result = mapUnaryEvalValue(args[0], [&](const EvalValue::ScalarValue& s) -> EvalValue {
     return smartmath_internal::applyUnaryBuiltin(supportComplex, id, s, trigOutOfRange, realUnaryOk);
   });
@@ -14787,19 +14990,19 @@ MathParser::EvalValue MathParser::evalFunctionCall(
     case BuiltinCategory::Rand:
       return builtinRand(ctx, args);
     case BuiltinCategory::Mod:
-      return builtinModCall(ctx, args);
+      return builtinModCall(ctx, args, getSupportComplexNumbers());
     case BuiltinCategory::Factorial:
-      return builtinFactorial(ctx, fnName, args);
+      return builtinFactorial(ctx, fnName, args, getSupportComplexNumbers(), getSupportTimeValues());
 #if SMARTMATH_FACTORINT
     case BuiltinCategory::Factorint:
       return builtinFactorint(ctx, fnName, args);
 #endif
     case BuiltinCategory::DegRad:
-      return builtinDegRad(ctx, fnName, id, args);
+      return builtinDegRad(ctx, fnName, id, args, getSupportComplexNumbers());
     case BuiltinCategory::Log:
       return builtinLog(ctx, args);
     case BuiltinCategory::UnaryMath:
-      return builtinUnaryMath(ctx, fnName, id, args);
+      return builtinUnaryMath(ctx, fnName, id, args, getSupportComplexNumbers(), getSupportTimeValues());
     case BuiltinCategory::PolarCart:
       return builtinPolarCart(ctx, fnName, id, args);
     case BuiltinCategory::Iif:

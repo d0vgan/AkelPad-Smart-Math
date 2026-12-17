@@ -6,7 +6,7 @@
 #include once "crt.bi"
 #include once "..\Inc\MathParser.bi"
 
-const FACTORINT_TEST_COUNT as Integer = 29
+const FACTORINT_TEST_COUNT as Integer = 32
 
 '' Milliseconds before the dot; five fractional digits (us-scale).
 private function FormatMillis5(byval ms as SmFloat) as String
@@ -54,6 +54,9 @@ private sub InitFactorintCases()
   g_cases(27).expr = "factorint(76568758722112367)": g_cases(27).expected = "(113, 677599634708959)"
   g_cases(28).expr = "factorint(-3333*9)": g_cases(28).expected = "(-3**3, 11, 101)"
   g_cases(29).expr = "factorint(-9999)": g_cases(29).expected = "(-3**2, 11, 101)"
+  g_cases(30).expr = "factorint(flat(40))": g_cases(30).expected = "(2**3, 5)"
+  g_cases(31).expr = "factorint((12))": g_cases(31).expected = "(2**2, 3)"
+  g_cases(32).expr = "factorint(())": g_cases(32).expectedErrContains = "expects scalar values"
 end sub
 
 private function CasePassed(byref c as FactorintCase, byval ok as Boolean, byref actual as String, byref errText as String) as Boolean

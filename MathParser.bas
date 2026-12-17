@@ -3943,6 +3943,12 @@ private function BodyIsEffectivelyEmpty(byref body as string) as Boolean
   return (len(trim(body)) = 0) orelse UdfBodyIsEmptyTupleLiteral(body)
 end function
 
+'' Empty-body reject text for named UDF definition (errText path).
+private function EmptyCallableBodyErrorTextIfEmpty(byref body as string) as string
+  if BodyIsEffectivelyEmpty(body) then return FB_STR_FUNCTION_BODY_IS_EMPTY
+  return ""
+end function
+
 private function CountedStringArrayLen(arr() as string) as Integer
   if ubound(arr) < lbound(arr) then return 0
   return ubound(arr) - lbound(arr) + 1
@@ -3969,8 +3975,9 @@ private function TryValidateUserFunctionDefinition(byref fnName as String, fnPar
   if TryValidateUserFunctionDefinitionNames(fnName, fnParams(), errText) = FALSE then
     return FALSE
   end if
-  if BodyIsEffectivelyEmpty(body) then
-    errText = FB_STR_FUNCTION_BODY_IS_EMPTY
+  dim emptyBodyErr as string = EmptyCallableBodyErrorTextIfEmpty(body)
+  if len(emptyBodyErr) <> 0 then
+    errText = emptyBodyErr
     return FALSE
   end if
   if UdfBodyCallsDefinedFunction(body, fnName) then
@@ -4916,6 +4923,13 @@ private sub SetFunctionBodyIsEmptyError()
   SetParseError(FB_STR_FUNCTION_BODY_IS_EMPTY)
 end sub
 
+'' Empty-body reject for inline/HO lambda paths that use SetParseError.
+private function FailIfBodyEffectivelyEmpty(byref body as string) as Boolean
+  if BodyIsEffectivelyEmpty(body) = FALSE then return FALSE
+  SetFunctionBodyIsEmptyError()
+  return TRUE
+end function
+
 private sub SetValidationError(byref errText as String)
   SetParseError(errText)
 end sub
@@ -5507,6 +5521,7 @@ end function
 private function NestNewUdf(byref bodyText as String, byval parentWaitOffset as Integer) as NestUdfFrame ptr
   dim fr as NestUdfFrame ptr = new NestUdfFrame
   NestInitBase(@fr->hdr, NEST_KIND_UDF, parentWaitOffset, 0)
+  '' Own a copy: EXPR may NUL-punch child spans into this buffer; must not share userFunctions storage.
   fr->bodyText = left(bodyText, len(bodyText))
   fr->pushedUdfName = FALSE
   fr->params.pCount = 0
@@ -5518,6 +5533,7 @@ end function
 private function NestNewLambda(byref bodyText as String, byval parentWaitOffset as Integer) as NestLambdaFrame ptr
   dim fr as NestLambdaFrame ptr = new NestLambdaFrame
   NestInitBase(@fr->hdr, NEST_KIND_LAMBDA, parentWaitOffset, 0)
+  '' Own a copy: same NUL-punch isolation rule as NestNewUdf / NestNewRoot.
   fr->bodyText = left(bodyText, len(bodyText))
   fr->suppressTailHint = FALSE
   fr->captureLambdaCol = FALSE
@@ -5682,6 +5698,14 @@ private sub NestFillParamsState(byval params as NestParamsState ptr, paramNames(
   next i
 end sub
 
+'' Shared tail for UDF/lambda nest push: depth++, stack push, yield.
+private function NestPushBoundCommon(byval hdr as NestFrameBase ptr) as Boolean
+  gSession.boundEvalDepth += 1
+  NestPushCounted(hdr)
+  NestSignalYield()
+  return TRUE
+end function
+
 '' Push NEST_KIND_UDF (caller validated arity/recursion). Increments gSession.boundEvalDepth and yields.
 private function NestPushUdfFrame(byref lowNm as String, byref bodyText as String, paramNames() as string, byval paramBase as Integer, args() as EvalValue, byval argBase as Integer, byval pCount as Integer, byval waitOff as Integer, byref detail as String) as Boolean
   if NestCheckEvalDepth(detail) = FALSE then return FALSE
@@ -5695,10 +5719,7 @@ private function NestPushUdfFrame(byref lowNm as String, byref bodyText as Strin
   gSession.udfCallStack(gSession.udfCallStackSp) = lowNm
   gSession.udfCallStackSp += 1
   fr->pushedUdfName = TRUE
-  gSession.boundEvalDepth += 1
-  NestPushCounted(@fr->hdr)
-  NestSignalYield()
-  return TRUE
+  return NestPushBoundCommon(@fr->hdr)
 end function
 
 '' Push NEST_KIND_LAMBDA with suppress/capture flags. Increments gSession.boundEvalDepth and yields.
@@ -5709,10 +5730,7 @@ private function NestPushLambdaFrame(byref bodyText as String, paramNames() as s
   fr->suppressTailHint = suppressTailHint
   fr->captureLambdaCol = captureLambdaCol
   NestFillParamsState(@fr->params, paramNames(), paramBase, args(), argBase, pCount)
-  gSession.boundEvalDepth += 1
-  NestPushCounted(@fr->hdr)
-  NestSignalYield()
-  return TRUE
+  return NestPushBoundCommon(@fr->hdr)
 end function
 
 '' Push NEST_KIND_EXPR as a flyweight span into an ancestor owned buffer (no string copy).
@@ -5804,6 +5822,12 @@ private function NestEval() as EvalValue
   if gSession.nestEvalSlotCount > 0 then gSession.nestEvalSlotCount -= 1
   return outV
 end function
+
+'' Restore an EXPR flyweight temp-NUL punch into an ancestor buffer.
+'' NestClearStack must never run while a punch is live (it does not restore bytes).
+private sub NestRestoreExprTermPunch(byval exprTermPtr as ZString ptr, byval exprSavedTerm as UByte)
+  if exprTermPtr <> 0 then exprTermPtr[0] = exprSavedTerm
+end sub
 
 private function NestRunTrampoline(byref outV as EvalValue) as Boolean
   dim savedStream as ZString ptr = gSession.pStream
@@ -5906,7 +5930,7 @@ private function NestRunTrampoline(byref outV as EvalValue) as Boolean
 
     if gSession.nestYield then
       '' Restore ancestor byte before switching to the child frame.
-      if exprTermPtr <> 0 then exprTermPtr[0] = exprSavedTerm
+      NestRestoreExprTermPunch(exprTermPtr, exprSavedTerm)
       '' Keep this frame's param bindings visible to EXPR children; a child UDF/lambda
       '' shadows via NestBindFrameParams and restores on its own unbind.
       continue do
@@ -5930,7 +5954,8 @@ private function NestRunTrampoline(byref outV as EvalValue) as Boolean
         SetParseErrorById(PARSE_ERR_UNEXPECTED_INPUT)
       end if
     end if
-    if exprTermPtr <> 0 then exprTermPtr[0] = exprSavedTerm
+    '' Restore before pop/clear so ancestor text stays intact for siblings / re-calls.
+    NestRestoreExprTermPunch(exprTermPtr, exprSavedTerm)
     dim bodyErr as Boolean = gSession.parseError
     if captureLamCol then
       if bodyErr then
@@ -7648,6 +7673,7 @@ private function TryApplyCheckedAddSubMulOrSignedSmUIntPromote(byval op as UByte
 end function
 
 private function ValueApplyBinaryScalars(byref leftS as ScalarValue, byref rightS as ScalarValue, byval op as UByte, byref outV as EvalValue) as Boolean
+  '' Ordered strategy (parity with C++): pow-special -> complex -> exact -> float fallback.
   if op = CHAR_CARET then
     if TryApplyScalarPowSpecialPaths(leftS, rightS, outV) then return TRUE
   end if
@@ -9764,10 +9790,7 @@ private function TryFinalizeUnaryInlineLambda(fnParams() as string, byref body a
     return FALSE
   end if
   if gSession.inlineLambdaSyntaxCheck then
-    if BodyIsEffectivelyEmpty(body) then
-      SetFunctionBodyIsEmptyError()
-      return FALSE
-    end if
+    if FailIfBodyEffectivelyEmpty(body) then return FALSE
   end if
   '' An unclosed call ends at NUL. Leave that missing-closer error to the caller.
   if checkSyntax andalso gSession.inlineLambdaSyntaxCheck then
@@ -10438,10 +10461,7 @@ end function
 
 private function NestHoPushLambda(byval fr as NestHoContFrame ptr, byref elem as ScalarValue) as Boolean
   with fr->hoFnArg
-    if BodyIsEffectivelyEmpty(.lambdaBody) then
-      SetFunctionBodyIsEmptyError()
-      return FALSE
-    end if
+    if FailIfBodyEffectivelyEmpty(.lambdaBody) then return FALSE
     dim pCount as Integer = CountedStringArrayLen(.lambdaParams())
     dim la(0 to 0) as EvalValue
     la(0).kind = VK_SCALAR
@@ -11069,10 +11089,7 @@ private function TryMedianExactLargeIntegers(args() as EvalValue, byref outV as 
   return TRUE
 end function
 
-private function TryAggregateFoldByMode(byval mode as AggregateFoldMode, byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
-  if TryFinishEmptyAggregate(args(), fnName, outV) then return TRUE
-  select case mode
-  case AFM_COMPLEX
+private function TryFoldAggregateComplex(byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
   '' Empty args already handled by TryFinishEmptyAggregate above.
   if ubound(args) = 0 andalso args(0).kind = VK_SCALAR then
     outV = args(0)
@@ -11131,7 +11148,9 @@ private function TryAggregateFoldByMode(byval mode as AggregateFoldMode, byval f
   end if
   ValueSetScalarComplexFromFloats(outV, arCx, aiCx)
   return TRUE
-  case AFM_TIME
+end function
+
+private function TryFoldAggregateTime(byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
   if fnId = FUNC_MEDIAN then
     dim flatMed() as SmFloat
     dim cM as Integer = CollectRequiredArgsAsFlatTimeMs(args(), flatMed(), fnName)
@@ -11182,7 +11201,9 @@ private function TryAggregateFoldByMode(byval mode as AggregateFoldMode, byval f
   end if
   ValueSetTimeMs(outV, accMs)
   return TRUE
-  case AFM_REAL
+end function
+
+private function TryFoldAggregateReal(byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
   dim c as Integer
   dim flat() as SmFloat
   dim isAggSimple as Boolean = (fnId = FUNC_SUM) orelse (fnId = FUNC_PRODUCT) orelse (fnId = FUNC_MIN) orelse (fnId = FUNC_MAX) orelse (fnId = FUNC_AVG) orelse (fnId = FUNC_MEAN)
@@ -11278,6 +11299,17 @@ private function TryAggregateFoldByMode(byval mode as AggregateFoldMode, byval f
   end if
 
   return FALSE
+end function
+
+private function TryAggregateFoldByMode(byval mode as AggregateFoldMode, byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
+  if TryFinishEmptyAggregate(args(), fnName, outV) then return TRUE
+  select case mode
+  case AFM_COMPLEX
+    return TryFoldAggregateComplex(fnId, fnName, args(), outV)
+  case AFM_TIME
+    return TryFoldAggregateTime(fnId, fnName, args(), outV)
+  case AFM_REAL
+    return TryFoldAggregateReal(fnId, fnName, args(), outV)
   end select
 end function
 
@@ -11608,17 +11640,18 @@ private function TryHandleBuiltinSpecialScalars(byval fnId as Integer, byref fn 
       end if
       return TRUE
     case FUNC_FACTORINT
-      if Parser_SupportComplexNumbers andalso EvalValueHasNonzeroImaginary(args(0)) then
-        SetIntegerValuesError(fnName)
+      dim factorIn as EvalValue
+      if TryNormalizeUnaryScalarInput(args(0), factorIn) = FALSE then
+        SetScalarValuesError(fnName)
         return TRUE
       end if
-      if args(0).kind = VK_ARRAY then
-        SetScalarValuesError(fnName)
+      if Parser_SupportComplexNumbers andalso EvalValueHasNonzeroImaginary(factorIn) then
+        SetIntegerValuesError(fnName)
         return TRUE
       end if
       dim factorintTooWide as Boolean
       dim factorintUnfactorable as Boolean
-      if TryApplyFactorint(args(0), outV, factorintTooWide, factorintUnfactorable) = FALSE then
+      if TryApplyFactorint(factorIn, outV, factorintTooWide, factorintUnfactorable) = FALSE then
         if factorintTooWide then
           SetParseError(fnName & FB_STR_INPUT_LIMITED_TO_64_BITS)
         elseif factorintUnfactorable then

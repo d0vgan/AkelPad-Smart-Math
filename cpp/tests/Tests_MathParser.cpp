@@ -3458,6 +3458,9 @@ std::vector<TestCase> buildRegressionCases() {
                 if (!expectEval(p, "prod(factorint(2**52))", "4503599627370496", why)) return false;
                 if (!expectEvalErrorContains(p, "factorint(33.5)", "factorint() expects integer values", why))
                   return false;
+                if (!expectEval(p, "factorint(flat(40))", "(2**3, 5)", why)) return false;
+                if (!expectEval(p, "factorint((12))", "(2**2, 3)", why)) return false;
+                if (!expectEvalErrorContains(p, "factorint(())", "expects scalar values", why)) return false;
                 if (!expectEvalErrorContains(p, "factorint", "function: factorint(n)", why)) return false;
                 return true;
               }});
@@ -3903,6 +3906,14 @@ std::vector<TestCase> buildRegressionCases() {
                 MathParser p;
                 if (!expectEval(p, "f(x)=abs(abs(x)); f(1)", "1", why)) return false;
                 return expectEval(p, "f(3)", "3", why);
+              }});
+  t.push_back({"regression/sibling EXPR punch restore abs(abs(1))+abs(2)", [](std::string& why) {
+                MathParser p;
+                return expectEval(p, "abs(abs(1))+abs(2)", "3", why);
+              }});
+  t.push_back({"regression/multi-stmt EXPR punch restore", [](std::string& why) {
+                MathParser p;
+                return expectEval(p, "((1+2)); abs(abs(4))", "4", why);
               }});
   t.push_back({"regression/unselected iif UDF shape-only", [](std::string& why) {
                 MathParser p;
@@ -5230,6 +5241,9 @@ static const ParityBasicCase kParityBasicFromSmokeCases[] = {
     {ParityBasicCase::Kind::Expected, "factorint(900719925474)", "(2, 3, 12907, 11630897)"} ,
     {ParityBasicCase::Kind::Expected, "prod(factorint(12))", "12"} ,
     {ParityBasicCase::Kind::ErrorContains, "factorint((33,12))", "expects scalar values"} ,
+    {ParityBasicCase::Kind::Expected, "factorint(flat(40))", "(2**3, 5)"} ,
+    {ParityBasicCase::Kind::Expected, "factorint((12))", "(2**2, 3)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "factorint(())", "expects scalar values"} ,
     {ParityBasicCase::Kind::ErrorContains, "factorint(2**64)", "expects integer values"} ,
 #endif
     {ParityBasicCase::Kind::ErrorContains, "rand", "function: rand()"} ,
@@ -6247,6 +6261,7 @@ static const ParityBasicCase kParityTimeFromSmokeCases[] = {
     {ParityBasicCase::Kind::Expected, "imag(-3.5)", "0"} ,
     {ParityBasicCase::Kind::Expected, "phase(42)", "0"} ,
     {ParityBasicCase::Kind::Expected, "polar(10)", "(10,0)"} ,
+    {ParityBasicCase::Kind::Expected, "polar(flat(10))", "(10,0)"} ,
     {ParityBasicCase::Kind::Expected, "conj(-7)", "-7"} ,
     {ParityBasicCase::Kind::Expected, "cart(3.5)", "3.5"} ,
     {ParityBasicCase::Kind::Expected, "cart(polar(2))", "2"} ,
@@ -7861,6 +7876,7 @@ std::vector<TestCase> buildComplexNumberSupportOptionCases() {
                      {"polar(4i)", "(4,1.570796326794897)"},
                      {"polar(3+4i)", "(5,0.9272952180016122)"},
                      {"polar((3+4i))", "(5,0.9272952180016122)"},
+                     {"polar(flat(10))", "(10,0)"},
                      {"cart(2)", "2"},
                      {"cart((2))", "2"},
                      {"cart((2,pi/3))", "1+1.732050807568877i"},

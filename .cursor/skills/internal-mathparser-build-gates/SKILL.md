@@ -78,7 +78,7 @@ The batch files pause at the end; run them non-interactively:
 | C++ analyze | `cpp/` | `cmd /c "BuildTestsAnalyze_vc2022_x64.bat < nul"` (`/std:c++17 /W4 /analyze`; builds only, then delete the ignored `Tests_MathParser_analyze.exe`; the `*.nativecodeanalysis.xml` files it writes are generated noise, never add them) |
 | C++ analyze stress | `cpp/` | `cmd /c "BuildStressTestsAnalyze_vc2022_x64.bat < nul"` then `StressTests_MathParser_analyze.exe` (exit 0), then delete that exe. Same `/analyze` build as the test analyze gate; run it with the C++ stress gate so a fat frame cannot hide behind the release stress binary |
 | Feature matrix | `cpp/` | `cmd /c "RunFeatureMatrixTests_vc2022_x64.bat < nul"` (builds and runs all 8 flag combinations; replaces C++ build + run) |
-| Factorint | repo root | `cmd /c "RunFactorintTimeoutTests.bat < nul"` (29 cases, 20 s limit each) |
+| Factorint | repo root | `cmd /c "RunFactorintTimeoutTests.bat < nul"` (32 cases, 10 s limit each) |
 | Docs index | repo root | `cmd /c "cpp\CheckDocsFunctionIndex.bat < nul"` |
 
 Output is long: redirect to a file and search it for `FAIL`, `warning` and the final totals, rather than reading it whole. The C++ build is MSVC with the default language standard (C++14); do not use C++17 library features.

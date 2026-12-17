@@ -371,7 +371,6 @@ private:
       const std::vector<EvalValue>& args,
       bool rejectComplexOperands,
       bool numericErrorOnMapFailure) const;
-  bool acceptProducedItemCount(EvalContext& ctx, const std::string& fnName, smartmath::SmUInt count) const;
 
   bool tryCompileSingleExpressionProgram(EvalContext& ctx, std::vector<AstStatement>& out);
   bool parseProgram(EvalContext& ctx, std::vector<AstStatement>& out);
@@ -389,6 +388,10 @@ private:
 #endif
 
   EvalValue evalExpr(const Expr& e, EvalContext& ctx, const std::unordered_map<std::string, EvalValue>* scopedVars);
+  EvalValue evalExprBinary(
+      const Expr& e,
+      EvalContext& ctx,
+      const std::unordered_map<std::string, EvalValue>* scopedVars);
   /// Iterative eval of unary / single-arg call / iif / index spines (no OS stack growth).
   EvalValue evalNestSpine(
       const Expr& e,
@@ -446,8 +449,6 @@ private:
       const std::unordered_map<std::string, EvalValue>* scopedVars);
   bool checkUnevaluatedCallShapes(EvalContext& ctx, const Expr& e) const;
 
-  EvalValue builtinUnpack(EvalContext& ctx, const std::vector<EvalValue>& args) const;
-  EvalValue builtinLen(EvalContext& ctx, const std::vector<EvalValue>& args) const;
   EvalValue builtinRepeat(EvalContext& ctx, const std::string& fnName, const std::vector<EvalValue>& args) const;
   EvalValue builtinRange(EvalContext& ctx, const std::string& fnName, const std::vector<EvalValue>& args) const;
   EvalValue builtinAggregateFamily(
@@ -461,6 +462,28 @@ private:
       BuiltinFunctionId id,
       const std::vector<EvalValue>& args,
       AggregateFoldMode mode) const;
+#if SMARTMATH_COMPLEX_NUMBERS
+  EvalValue foldAggregateComplex(
+      EvalContext& ctx,
+      const std::string& fnName,
+      BuiltinFunctionId id,
+      const std::vector<EvalValue>& args,
+      std::size_t itemCount) const;
+#endif
+#if SMARTMATH_TIME_VALUES
+  EvalValue foldAggregateTime(
+      EvalContext& ctx,
+      const std::string& fnName,
+      BuiltinFunctionId id,
+      const std::vector<EvalValue>& args,
+      std::size_t itemCount) const;
+#endif
+  EvalValue foldAggregateReal(
+      EvalContext& ctx,
+      const std::string& fnName,
+      BuiltinFunctionId id,
+      const std::vector<EvalValue>& args,
+      std::size_t itemCount) const;
   EvalValue builtinSortFamily(
       EvalContext& ctx,
       const std::string& fnName,
@@ -527,12 +550,6 @@ private:
       const std::string& fnName,
       BuiltinFunctionId id,
       const std::vector<EvalValue>& args) const;
-  EvalValue builtinRand(EvalContext& ctx, const std::vector<EvalValue>& args) const;
-  EvalValue builtinModCall(EvalContext& ctx, const std::vector<EvalValue>& args) const;
-  EvalValue builtinFactorial(
-      EvalContext& ctx,
-      const std::string& fnName,
-      const std::vector<EvalValue>& args) const;
 #if SMARTMATH_FACTORINT
   EvalValue builtinFactorint(
       EvalContext& ctx,
@@ -540,17 +557,7 @@ private:
       const std::vector<EvalValue>& args) const;
   bool tryGetFactorintInput(const EvalValue& v, bool& isNegative, smartmath::SmUInt& absU) const;
 #endif
-  EvalValue builtinDegRad(
-      EvalContext& ctx,
-      const std::string& fnName,
-      BuiltinFunctionId id,
-      const std::vector<EvalValue>& args) const;
   EvalValue builtinPolarCart(
-      EvalContext& ctx,
-      const std::string& fnName,
-      BuiltinFunctionId id,
-      const std::vector<EvalValue>& args) const;
-  EvalValue builtinUnaryMath(
       EvalContext& ctx,
       const std::string& fnName,
       BuiltinFunctionId id,
@@ -596,6 +603,43 @@ private:
 #endif
   /** Unary minus with exact int/uint preservation; the most negative SmInt -> SmFloat. */
 
+  // Ordered binary-scalar strategy steps (Continue / DoneOk / DoneFail).
+  enum class BinaryScalarStep : unsigned char { Continue, DoneOk, DoneFail };
+#if SMARTMATH_TIME_VALUES
+  BinaryScalarStep binaryScalarTryTime(
+      EvalContext& ctx,
+      char op,
+      const EvalValue::ScalarValue& lv,
+      const EvalValue::ScalarValue& rv,
+      EvalValue& outS) const;
+#endif
+  BinaryScalarStep binaryScalarTryPowSpecial(
+      char op,
+      const EvalValue::ScalarValue& lv,
+      const EvalValue::ScalarValue& rv,
+      EvalValue& outS) const;
+#if SMARTMATH_COMPLEX_NUMBERS
+  BinaryScalarStep binaryScalarTryComplex(
+      char op,
+      const EvalValue::ScalarValue& lv,
+      const EvalValue::ScalarValue& rv,
+      EvalValue& outS) const;
+#endif
+  BinaryScalarStep binaryScalarTryPureFloat(
+      char op,
+      const EvalValue::ScalarValue& lv,
+      const EvalValue::ScalarValue& rv,
+      EvalValue& outS) const;
+  BinaryScalarStep binaryScalarTryExactPaths(
+      char op,
+      const EvalValue::ScalarValue& lv,
+      const EvalValue::ScalarValue& rv,
+      EvalValue& outS) const;
+  BinaryScalarStep binaryScalarTryFloatFallback(
+      char op,
+      const EvalValue::ScalarValue& lv,
+      const EvalValue::ScalarValue& rv,
+      EvalValue& outS) const;
   bool tryCombineBinaryScalars(
       EvalContext& ctx,
       char op,

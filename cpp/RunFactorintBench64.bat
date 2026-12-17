@@ -2,7 +2,7 @@
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
 
-set "TIMEOUT_SEC=20"
+set "TIMEOUT_SEC=10"
 set "EXE=FactorintBench64.exe"
 
 set VC_ROOT=%ProgramFiles%\Microsoft Visual Studio\2022

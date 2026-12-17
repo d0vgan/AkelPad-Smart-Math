@@ -1655,18 +1655,19 @@ private sub RunComplexNumberSupportOptionTests()
     end if
   next ui
 
-  dim cxPolCartOk(1 to 8) as String
-  dim cxPolCartExpect(1 to 8) as String
+  dim cxPolCartOk(1 to 9) as String
+  dim cxPolCartExpect(1 to 9) as String
   cxPolCartOk(1) = "polar(3)": cxPolCartExpect(1) = "(3, 0)"
   cxPolCartOk(2) = "polar(4i)": cxPolCartExpect(2) = "(4, 1.570796326794897)"
   cxPolCartOk(3) = "polar(3+4i)": cxPolCartExpect(3) = "(5, 0.9272952180016122)"
   cxPolCartOk(4) = "polar((3+4i))": cxPolCartExpect(4) = "(5, 0.9272952180016122)"
-  cxPolCartOk(5) = "cart(2)": cxPolCartExpect(5) = "2"
-  cxPolCartOk(6) = "cart((2))": cxPolCartExpect(6) = "2"
-  cxPolCartOk(7) = "cart((2,pi/3))": cxPolCartExpect(7) = "1+1.7320508075688772i"
-  cxPolCartOk(8) = "cart(2,pi/3)": cxPolCartExpect(8) = "1+1.7320508075688772i"
+  cxPolCartOk(5) = "polar(flat(10))": cxPolCartExpect(5) = "(10, 0)"
+  cxPolCartOk(6) = "cart(2)": cxPolCartExpect(6) = "2"
+  cxPolCartOk(7) = "cart((2))": cxPolCartExpect(7) = "2"
+  cxPolCartOk(8) = "cart((2,pi/3))": cxPolCartExpect(8) = "1+1.7320508075688772i"
+  cxPolCartOk(9) = "cart(2,pi/3)": cxPolCartExpect(9) = "1+1.7320508075688772i"
   dim pci as Integer
-  for pci = 1 to 8
+  for pci = 1 to 9
     if Parser_TryEvaluateEx(cxPolCartOk(pci), r, rt, ia) = FALSE orelse ResultCloseEnough(rt, cxPolCartExpect(pci)) = FALSE then
       print "[complex-opt] FAIL: """ & cxPolCartOk(pci) & """ -> """ & rt & """ err=" & Parser_GetLastError()
       print "[complex-opt]      want: """ & cxPolCartExpect(pci) & """"
@@ -4116,6 +4117,24 @@ private sub RunMaxEvaluationDepthTests()
   end if
   Parser_ClearVariables()
 
+  '' Sibling EXPR nests: first abs span must restore ancestor bytes before the second abs.
+  if Parser_TryEvaluateEx("abs(abs(1))+abs(2)", r, rt, ia) = FALSE orelse rt <> "3" then
+    print "[max-depth] FAIL: sibling EXPR punch restore expected 3, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: sibling EXPR punch restore abs(abs(1))+abs(2) -> 3"
+    subPass += 1
+  end if
+
+  '' Nested paren EXPR then a second independent call in the same input (ancestor restore).
+  if Parser_TryEvaluateEx("((1+2)); abs(abs(4))", r, rt, ia) = FALSE orelse rt <> "4" then
+    print "[max-depth] FAIL: multi-stmt EXPR punch restore expected 4, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: multi-stmt EXPR punch restore ((1+2)); abs(abs(4)) -> 4"
+    subPass += 1
+  end if
+
   if Parser_TryEvaluateEx("f(x)=x; g(x)=x; filter((3,1,2), x:f(g(x)))", r, rt, ia) = FALSE orelse rt <> "(3, 1, 2)" then
     print "[max-depth] FAIL: HO nested UDF args filter expected (3, 1, 2), got """ & rt & """ err=" & Parser_GetLastError()
     subFail += 1
@@ -4921,7 +4940,7 @@ end sub
 
 sub Main()
 #ifdef SM_BASELINE_WIDTHS
-  dim tests(1 to 2169) as SmokeCase
+  dim tests(1 to 2173) as SmokeCase
   ' Inline tag legend:
   ' [spec] = intended language behavior (primary contract)
   ' [regression-lock] = current behavior intentionally locked for compatibility
@@ -7173,6 +7192,10 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2167).expr = "a=+": tests(2167).expectedErrContains = "unexpected token" ' [syntax] incomplete assign RHS
   tests(2168).expr = "x=(1,2);x[0]=": tests(2168).expectedErrContains = "unexpected token" ' [syntax] empty element-assign RHS
   tests(2169).expr = "ratio(-9223372036854775808/9223372036854775808)": tests(2169).expected = "-1" ' [ratio] reduce -INT_MIN/2^63 without signed narrowing
+  tests(2170).expr = "factorint(flat(40))": tests(2170).expected = "(2**3, 5)" ' [factorint] length-1 array unwraps like polar
+  tests(2171).expr = "factorint((12))": tests(2171).expected = "(2**2, 3)" ' [factorint] length-1 array unwraps
+  tests(2172).expr = "factorint(())": tests(2172).expectedErrContains = "expects scalar values" ' [factorint] empty stays scalar-only error
+  tests(2173).expr = "polar(flat(10))": tests(2173).expected = "(10, 0)" ' [polar] length-1 array unwraps like factorint
 
   dim uniqueTotal as Integer
   dim duplicateTotal as Integer

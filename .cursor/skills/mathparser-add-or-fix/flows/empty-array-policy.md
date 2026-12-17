@@ -28,8 +28,8 @@ A reduction that still has a value ignores empty arrays and folds the rest: `sum
 - `()+(1,2)` and other length mismatches stay `incompatible operands`.
 - `range` with an empty integer span returns `()` (`range(5, 1)`, `range(1, 1)`, `range(1, 5, -1)`). Non-integers stay `expects integer values`. Whole-valued floats such as `1.0` stay integers. Step `0` stays `step must not be zero`. The 1000-item cap stays.
 - `range((), 5)` stays `expects integer values`.
-- `factorint` and `random` reject every array with `expects scalar values`.
-- `polar` rejects every non-scalar input (`()`, multi-element arrays) with `expects scalar values`. A one-element array still unwraps to that scalar.
+- `random` rejects every array with `expects scalar values` (both bounds must be scalars; two-arg scalar-only, so no one-element unwrap).
+- Unary scalar-only builtins (`factorint`, `polar`) reject every non-scalar input (`()`, multi-element arrays) with `expects scalar values`. A one-element array still unwraps to that scalar via `TryNormalizeUnaryScalarInput` / `tryNormalizeUnaryScalarInput` (implement-function "Unary scalar-only argument").
 - `cart` with the wrong shape (empty array, length other than 1 or 2, or a length-2 polar pair whose magnitude or angle has a nonzero imaginary part) stays `incompatible operands`. A length-1 array is magnitude with angle 0; a length-2 array of real scalars is `(r, angle)`.
 - Postfix `%` stays `percentage requires a scalar value` for every array.
 - `()[0]` stays `array index is out of range`. A slice that selects nothing stays `()`.

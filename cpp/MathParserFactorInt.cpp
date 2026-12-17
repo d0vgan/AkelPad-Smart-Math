@@ -25,6 +25,7 @@ using smartmath_internal::tryPowSmUIntChecked;
 using smartmath_internal::EvalValue;
 using smartmath_internal::ValueKind;
 using smartmath_internal::rejectBuiltinArgsWithComplexImaginary;
+using smartmath_internal::tryNormalizeUnaryScalarInput;
 
 namespace smartmath_internal {
 void setFactorintTermValue(
@@ -774,18 +775,19 @@ MathParser::EvalValue MathParser::builtinFactorint(
     EvalContext& ctx,
     const std::string& fnName,
     const std::vector<EvalValue>& args) const {
-#if SMARTMATH_COMPLEX_NUMBERS
-  if (rejectBuiltinArgsWithComplexImaginary(ctx, getSupportComplexNumbers(), args)) {
-    return makeScalar(0);
-  }
-#endif
-  if (args[0].kind == ValueKind::Array) {
+  EvalValue factorIn = makeScalar(0);
+  if (!tryNormalizeUnaryScalarInput(args[0], factorIn)) {
     ctx.failCall(CallErrorId::ScalarValues, fnName);
     return makeScalar(0);
   }
+#if SMARTMATH_COMPLEX_NUMBERS
+  if (rejectBuiltinArgsWithComplexImaginary(ctx, getSupportComplexNumbers(), {factorIn})) {
+    return makeScalar(0);
+  }
+#endif
   bool isNegative = false;
   SmUInt absU = 0;
-  if (!tryGetFactorintInput(args[0], isNegative, absU)) {
+  if (!tryGetFactorintInput(factorIn, isNegative, absU)) {
     ctx.failCall(CallErrorId::IntegerValues, fnName);
     return makeScalar(0);
   }

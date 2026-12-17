@@ -339,6 +339,8 @@ namespace smartmath_internal {
   bool tryMulSmIntChecked(SmInt a, SmInt b, SmInt& out);
   bool tryPowSmIntChecked(SmInt base, SmInt exp, SmInt& out);
   EvalValue scalarFromScalarValue(const EvalValue::ScalarValue& sv);
+  // Unary scalar-only builtins: pass through a scalar, or unwrap a length-1 array.
+  bool tryNormalizeUnaryScalarInput(const EvalValue& inV, EvalValue& outScalarV);
   void scalarRepairExactMetadata(EvalValue::ScalarValue& sv);
   bool tryPowVerifyRootExactValue(SmInt valueInt, SmInt rootCand, SmInt rootDeg);
 #if SMARTMATH_COMPLEX_NUMBERS
