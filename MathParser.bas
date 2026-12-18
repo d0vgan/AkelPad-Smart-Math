@@ -3625,7 +3625,8 @@ private function TryConsumeClosingParenOrSetError() as Boolean
     return TRUE
   end if
   if gSession.pStream[0] = CHAR_RBRACKET then
-    SetParseErrorById(PARSE_ERR_MISMATCHED_CLOSING_BRACKET)
+    '' Expecting ``)``; ``]`` cannot close the group (parity with C++ failMissingClosingParenLike).
+    SetParseErrorById(PARSE_ERR_MISSING_CLOSING_PARENTHESIS)
   elseif gSession.pStream[0] = CHAR_RBRACE then
     SetParseErrorById(PARSE_ERR_MISMATCHED_CLOSING_BRACE)
   elseif IsIdentStartChar(asc(gSession.pStream[0])) orelse IsNumericLiteralStartChar(asc(gSession.pStream[0])) then
@@ -5946,7 +5947,7 @@ private function NestRunTrampoline(byref outV as EvalValue) as Boolean
         if gSession.pStream[0] = CHAR_COMMA then
           SetParseErrorById(PARSE_ERR_UNEXPECTED_COMMA)
         elseif gSession.pStream[0] = CHAR_RPAREN then
-          SetParseErrorById(PARSE_ERR_MISMATCHED_CLOSING_PARENTHESIS)
+          SetParseErrorById(PARSE_ERR_UNEXPECTED_TOKEN_AFTER_EXPRESSION)
         else
           SetMismatchedBracketBraceOrUnexpectedToken(asc(gSession.pStream[0]))
         end if

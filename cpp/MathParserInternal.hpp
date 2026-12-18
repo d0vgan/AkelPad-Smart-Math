@@ -1088,6 +1088,8 @@ namespace smartmath_internal {
     void failMaxEvaluationDepthAtParsePosition();
     void failMissingClosingParenLike();
     void failMissingClosingBracketAfterIndex();
+    /** Leftover after a complete expression: ``]`` is a mismatched bracket, ``)`` is after-expression. */
+    void failLeftoverAfterExpression(ParseErrorId fallback);
 
     int currentParseErrorColumn() const;
   };

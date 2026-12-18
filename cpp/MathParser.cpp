@@ -407,6 +407,42 @@ bool peekIdentFollowedByChar(const char* p, char ch) {
   return *p == ch;
 }
 
+// A parenthesized primary still needs the heap tower when the group is
+// unmatched, or when its interior itself contains '(' or '['. The first
+// interior nest character decides immediately; parseNestTower still owns
+// the nest-limit error.
+bool parenGroupMayStartNestTower(const char* openParen) {
+  const char* p = openParen + 1;
+  while (*p != '\0') {
+    const char c = *p;
+    if (c == '(' || c == '[') {
+      return true;
+    }
+    if (c == ')') {
+      return false;
+    }
+    ++p;
+  }
+  return true;
+}
+
+// Cheap reject in front of parseNestTower. False means this primary cannot
+// be a single-child tower, so recursive descent can parse it unchanged.
+bool primaryMayStartNestTower(const char* p) {
+  if (p == nullptr) {
+    return false;
+  }
+  p = skipAsciiSpacesPtr(p);
+  if (*p == '(') {
+    return parenGroupMayStartNestTower(p);
+  }
+  if (!localIsIdentStart(*p)) {
+    return false;
+  }
+  p = skipAsciiSpacesPtr(endOfIdentTokenPtr(p));
+  return *p == '(' || *p == '[';
+}
+
 bool peekIdentFollowedByAssignEquals(const char* p) {
   p = skipAsciiSpacesPtr(endOfIdentTokenPtr(p));
   return *p == '=' && p[1] != '=';
@@ -6855,6 +6891,16 @@ void EvalContext::failMissingClosingBracketAfterIndex() {
   }
 }
 
+void EvalContext::failLeftoverAfterExpression(ParseErrorId fallback) {
+  if (*p == ']') {
+    fail(ParseErrorId::MismatchedClosingBracket);
+  } else if (*p == ')') {
+    fail(ParseErrorId::UnexpectedTokenAfterExpression);
+  } else {
+    fail(fallback);
+  }
+}
+
 }  // namespace smartmath_internal
 
 #if SMARTMATH_TIME_VALUES
@@ -7488,7 +7534,7 @@ bool MathParser::consumeProgramStatementSeparator(EvalContext& ctx) {
   if (*ctx.p == '\0') {
     return false;
   }
-  ctx.fail(ParseErrorId::UnexpectedTokenAfterExpression);
+  ctx.failLeftoverAfterExpression(ParseErrorId::UnexpectedTokenAfterExpression);
   return false;
 }
 
@@ -9091,6 +9137,11 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
   // Depth matches the simultaneous parseExpression peak: the caller's parseExpression already
   // counted this level; each further wrapper counts one; a bare literal leaf does not, so a
   // tower of exactly maxDepth wrappers succeeds (Basic nest cap) and maxDepth+1 fails.
+  // Unmatched towers that finish the leaf and then see a missing closer report that closer.
+  // The nest cap wins only when it fires while opening the next wrapper.
+  if (!primaryMayStartNestTower(ctx.p)) {
+    return NestTowerStatus::NotTower;
+  }
   const char* const savedP = ctx.p;
   const int savedDepth = ctx.parseDepth;
   const int savedBrackets = ctx.arrayIndexBracketDepth;
@@ -9348,6 +9399,13 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
         return NestTowerStatus::NotTower;
       }
       if (*ctx.p != ')') {
+        // First available error: the closer is already missing. Do not rewind into
+        // ordinary parse, which can hit the nest cap before reporting the closer.
+        if (*ctx.p == '\0' || *ctx.p == ']' || *ctx.p == '}') {
+          ctx.failMissingClosingParenLike();
+          restoreDepth();
+          return NestTowerStatus::Error;
+        }
         restoreCursor();
         return NestTowerStatus::NotTower;
       }
@@ -9355,7 +9413,12 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
       continue;
     }
     if (fr.kind == FrameKind::Call) {
-      if (*ctx.p == ',' || *ctx.p != ')') {
+      if (*ctx.p != ')') {
+        if (*ctx.p != ',' && (*ctx.p == '\0' || *ctx.p == ']' || *ctx.p == '}')) {
+          ctx.failMissingClosingParenLike();
+          restoreDepth();
+          return NestTowerStatus::Error;
+        }
         restoreCursor();
         return NestTowerStatus::NotTower;
       }
@@ -9370,6 +9433,11 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
     }
     if (fr.kind == FrameKind::Index) {
       if (*ctx.p != ']') {
+        if (*ctx.p == '\0' || *ctx.p == ')' || *ctx.p == '}') {
+          ctx.failMissingClosingBracketAfterIndex();
+          restoreDepth();
+          return NestTowerStatus::Error;
+        }
         restoreCursor();
         return NestTowerStatus::NotTower;
       }
@@ -9394,6 +9462,11 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
     }
     skipSpaces(ctx.p);
     if (*ctx.p != ')') {
+      if (*ctx.p == '\0' || *ctx.p == ']' || *ctx.p == '}') {
+        ctx.failMissingClosingParenLike();
+        restoreDepth();
+        return NestTowerStatus::Error;
+      }
       restoreCursor();
       return NestTowerStatus::NotTower;
     }
@@ -10533,8 +10606,8 @@ bool MathParser::tryCompileSingleExpressionProgram(EvalContext& ctx, std::vector
   }
   skipSpaces(ctx.p);
   if (!ctx.parseError && *ctx.p != '\0') {
-    // Match Basic statement leftover (PARSE_ERR_UNEXPECTED_TOKEN): "2 sin(1)", "2b", etc.
-    ctx.fail(ParseErrorId::UnexpectedToken);
+    // Match Basic statement leftover: ``)`` / ``]`` have their own texts; "2 sin(1)", "2b" stay unexpected token.
+    ctx.failLeftoverAfterExpression(ParseErrorId::UnexpectedToken);
     return false;
   }
   return !ctx.parseError && !out.empty();
@@ -15076,9 +15149,9 @@ bool MathParser::compile(const std::string& mathExpression) {
   }
   skipSpaces(ctx.p);
   if (!ctx.parseError && *ctx.p != '\0') {
-    // Match Basic statement leftover (PARSE_ERR_UNEXPECTED_TOKEN): "2 sin(1)", "2b", etc.
+    // Match Basic statement leftover: ``)`` / ``]`` have their own texts; "2 sin(1)", "2b" stay unexpected token.
     // UDF/lambda body leftovers still use UnexpectedInput via the body helpers.
-    ctx.fail(ParseErrorId::UnexpectedToken);
+    ctx.failLeftoverAfterExpression(ParseErrorId::UnexpectedToken);
   }
   if (ctx.parseError) {
     lastError_ = ctx.errorText;

@@ -3844,6 +3844,200 @@ std::vector<TestCase> buildRegressionCases() {
                 }
                 return expectEvalErrorContains(p, expr, "max evaluation depth reached (96)", why);
               }});
+  t.push_back({"regression/95 nested index within max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr = "0";
+                for (int i = 0; i < 95; ++i) {
+                  expr = "a[" + expr + "]";
+                }
+                return expectEval(p, "a=(0,1); " + expr, "0", why);
+              }});
+  t.push_back({"regression/97 nested index hits max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr = "0";
+                for (int i = 0; i < 97; ++i) {
+                  expr = "a[" + expr + "]";
+                }
+                return expectEvalErrorContains(
+                    p, "a=(0,1); " + expr, "max evaluation depth reached (96)", why);
+              }});
+  t.push_back({"regression/95 unmatched open parens report missing closer", [](std::string& why) {
+                MathParser p;
+                std::string expr(95, '(');
+                expr += "1";
+                return expectEvalErrorContains(p, expr, "missing closing parenthesis", why);
+              }});
+  t.push_back({"regression/96 unmatched open parens report missing closer", [](std::string& why) {
+                MathParser p;
+                std::string expr(96, '(');
+                expr += "1";
+                return expectEvalErrorContains(p, expr, "missing closing parenthesis", why);
+              }});
+  t.push_back({"regression/97 unmatched open parens hit max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr(97, '(');
+                expr += "1";
+                return expectEvalErrorContains(p, expr, "max evaluation depth reached (96)", why);
+              }});
+  t.push_back({"regression/96 unmatched abs and index report missing closer", [](std::string& why) {
+                MathParser p;
+                std::string absExpr;
+                for (int i = 0; i < 96; ++i) absExpr += "abs(";
+                absExpr += "1";
+                if (!expectEvalErrorContains(p, absExpr, "missing closing parenthesis", why))
+                  return false;
+                std::string idxExpr = "a=(0,1); ";
+                for (int i = 0; i < 96; ++i) idxExpr += "a[";
+                idxExpr += "0";
+                return expectEvalErrorContains(p, idxExpr, "missing closing bracket", why);
+              }});
+  t.push_back({"regression/shallow paren groups still evaluate", [](std::string& why) {
+                MathParser p;
+                if (!expectEval(p, "(7+0.5)", "7.5", why)) return false;
+                if (!expectEval(p, "(1)", "1", why)) return false;
+                if (!expectEval(p, "(2+3)", "5", why)) return false;
+                return expectEval(p, "((1 & 0xFFFF) + (2 | 7)) << (2+3)", "256", why);
+              }});
+  t.push_back({"regression/nested paren and call towers still evaluate", [](std::string& why) {
+                MathParser p;
+                if (!expectEval(p, "(((1)))", "1", why)) return false;
+                if (!expectEval(p, "(abs(1))", "1", why)) return false;
+                if (!expectEval(p, "(-(-1))", "1", why)) return false;
+                return expectEval(p, "abs(abs(1))", "1", why);
+              }});
+  t.push_back({"regression/wide index slice and call shapes still evaluate", [](std::string& why) {
+                MathParser p;
+                if (!expectEval(p, "a=(10,20,30,40,50,60,70); a[1]", "20", why)) return false;
+                if (!expectEval(p, "a=(10,20,30,40,50,60,70); a[1+1]", "30", why)) return false;
+                if (!expectEval(p, "a=(10,20,30,40,50,60,70); a[1+1*2]", "40", why)) return false;
+                if (!expectEval(p, "a=(10,20,30,40,50,60,70); a[(1+1)<<1]", "50", why)) return false;
+                if (!expectEval(p, "a=(10,20,30,40,50,60,70); a[1+5*abs(2)-2*abs(3)]", "60", why))
+                  return false;
+                if (!expectEval(p, "a=(0,1); a[a[1]]", "1", why)) return false;
+                if (!expectEval(p, "a=(10,20,30,40,50,60,70); (a[1])", "20", why)) return false;
+                if (!expectEval(p, "a=(10,20,30,40,50,60,70); (a[(1+1)<<1])", "50", why)) return false;
+                if (!expectEval(p, "a=(10,20,30,40,50,60,70); (a[1+5*abs(2)-2*abs(3)])", "60", why))
+                  return false;
+                if (!expectEval(p, "a=(10,20,30,40,50,60,70); a[1:3]", "(20, 30)", why)) return false;
+                if (!expectEval(p, "a=(10,20,30); a[:]", "(10, 20, 30)", why)) return false;
+                if (!expectEval(p, "a=(10,20,30,40,50,60,70); (a[1:3])", "(20, 30)", why)) return false;
+                if (!expectEval(p, "((1)+(2))", "3", why)) return false;
+                if (!expectEval(p, "(1+abs(2))", "3", why)) return false;
+                if (!expectEval(p, "pow(2,3)", "8", why)) return false;
+                if (!expectEval(p, "iif(1,2,3)", "2", why)) return false;
+                if (!expectEval(p, "sortby((1,2), abs)", "(1, 2)", why)) return false;
+                if (!expectEval(p, "  (((1)))", "1", why)) return false;
+                if (!expectEval(p, "( ( 1 ) )", "1", why)) return false;
+                p.parseAndEvaluate("rand()");
+                if (!p.getError().empty()) {
+                  why = "rand() unexpected error: " + p.getError();
+                  return false;
+                }
+                const std::string randText = p.getResult();
+                char* endPtr = nullptr;
+                const smartmath::SmFloat randValue =
+                    static_cast<smartmath::SmFloat>(std::strtod(randText.c_str(), &endPtr));
+                if (endPtr == randText.c_str() || randValue < 0.0 || randValue >= 1.0) {
+                  why = "rand() expected a value in [0,1), got \"" + randText + "\"";
+                  return false;
+                }
+                return expectEvalErrorContains(p, "(1)[0]", "indexing requires an array value", why);
+              }});
+  t.push_back({"regression/unary minus with parens calls and indexes", [](std::string& why) {
+                MathParser p;
+                if (!expectEval(p, "(-1)", "-1", why)) return false;
+                if (!expectEval(p, "-(-1)", "1", why)) return false;
+                if (!expectEval(p, "--1", "1", why)) return false;
+                if (!expectEval(p, "(-(-(-1)))", "-1", why)) return false;
+                if (!expectEval(p, "-(-(1))", "1", why)) return false;
+                if (!expectEval(p, "-( (1) )", "-1", why)) return false;
+                if (!expectEval(p, "(1+(-1))", "0", why)) return false;
+                if (!expectEval(p, "(-1-1)", "-2", why)) return false;
+                if (!expectEval(p, "(abs(-1))", "1", why)) return false;
+                if (!expectEval(p, "(-abs(1))", "-1", why)) return false;
+                if (!expectEval(p, "-(abs(-1))", "-1", why)) return false;
+                if (!expectEval(p, "(-(-abs(1)))", "1", why)) return false;
+                if (!expectEval(p, "(-(((1))))", "-1", why)) return false;
+                if (!expectEval(p, "(1+(-(-1)))", "2", why)) return false;
+                if (!expectEval(p, "(1+(-abs(2)))", "-1", why)) return false;
+                if (!expectEval(p, "iif(1,-(-1),0)", "1", why)) return false;
+                if (!expectEval(p, "( - ( - 1 ) )", "1", why)) return false;
+                if (!expectEval(p, "+(-1)", "-1", why)) return false;
+                if (!expectEval(p, "-(+1)", "-1", why)) return false;
+                if (!expectEval(p, "a=(10,20,30); (-a[1])", "-20", why)) return false;
+                if (!expectEval(p, "a=(10,20,30); -(a[1])", "-20", why)) return false;
+                if (!expectEval(p, "a=(10,20,30); a[-1]", "30", why)) return false;
+                if (!expectEval(p, "-(1,2)", "(-1, -2)", why)) return false;
+                std::string unary95(95, '-');
+                unary95 += "1";
+                if (!expectEval(p, "(" + unary95 + ")", "-1", why)) return false;
+                return expectEval(p, "-(" + std::string(94, '(') + "1" + std::string(94, ')') + ")",
+                                  "-1", why);
+              }});
+  t.push_back({"regression/incomplete paren index and unary forms stay errors", [](std::string& why) {
+                MathParser p;
+                if (!expectEvalErrorContains(p, "a=(10,20,30); a[", "unexpected token", why))
+                  return false;
+                if (!expectEvalErrorContains(p, "a=(10,20,30); a[1", "missing closing bracket", why))
+                  return false;
+                if (!expectEvalErrorContains(
+                        p, "a=(10,20,30); a[2)", "mismatched closing parenthesis", why))
+                  return false;
+                if (!expectEvalErrorContains(p, "a=(10,20,30); a[3*(", "unexpected token", why))
+                  return false;
+                if (!expectEvalErrorContains(p, "a=(10,20,30); a[3*(1+2)", "missing closing bracket", why))
+                  return false;
+                if (!expectEvalErrorContains(p, "2*(", "unexpected token", why)) return false;
+                if (!expectEvalErrorContains(p, "(", "unexpected token", why)) return false;
+                if (!expectEvalErrorContains(p, "(1", "missing closing parenthesis", why)) return false;
+                if (!expectEvalErrorContains(p, "(1+2", "missing closing parenthesis", why)) return false;
+                if (!expectEvalErrorContains(p, "((1)", "missing closing parenthesis", why)) return false;
+                if (!expectEvalErrorContains(p, "(1))", "unexpected token after expression", why))
+                  return false;
+                if (!expectEvalErrorContains(p, "1)", "unexpected token after expression", why))
+                  return false;
+                if (!expectEvalErrorContains(p, "1]", "mismatched closing bracket", why)) return false;
+                if (!expectEvalErrorContains(p, "(1]", "missing closing parenthesis", why)) return false;
+#if SMARTMATH_LAMBDA_FUNCTIONS
+                if (!expectEvalErrorContains(
+                        p, "sortby((1,2), x:(1)))", "unexpected token after expression", why))
+                  return false;
+                if (!expectEvalErrorContains(
+                        p, "filter((1,0,2), x:(1)))", "unexpected token after expression", why))
+                  return false;
+#endif
+                if (!expectEvalErrorContains(
+                        p, "f(x)=(1); f(1))", "unexpected token after expression", why))
+                  return false;
+                if (!expectEvalErrorContains(p, "f(1", "missing closing parenthesis", why)) return false;
+                if (!expectEvalErrorContains(p, "abs(1", "missing closing parenthesis", why)) return false;
+                if (!expectEvalErrorContains(p, ")", "unexpected token", why)) return false;
+                if (!expectEvalErrorContains(p, "]", "unexpected token", why)) return false;
+                if (!expectEvalErrorContains(p, "[1]", "unexpected token", why)) return false;
+                if (!expectEvalErrorContains(
+                        p, "a=(10,20,30); a]", "mismatched closing bracket", why))
+                  return false;
+                if (!expectEvalErrorContains(
+                        p, "a=(10,20,30); (a[1)", "mismatched closing parenthesis", why))
+                  return false;
+                if (!expectEvalErrorContains(
+                        p, "a=(10,20,30); (a[1)]", "mismatched closing parenthesis", why))
+                  return false;
+                if (!expectEvalErrorContains(
+                        p, "a=(10,20,30); a[3*(1+2]", "missing closing parenthesis", why))
+                  return false;
+                if (!expectEvalErrorContains(p, "(1+", "unexpected token", why)) return false;
+                if (!expectEvalErrorContains(p, "(*)", "unexpected token", why)) return false;
+                if (!expectEvalErrorContains(p, "(-", "unexpected token", why)) return false;
+                if (!expectEvalErrorContains(p, "-(", "unexpected token", why)) return false;
+                if (!expectEvalErrorContains(p, "(-(-1)", "missing closing parenthesis", why))
+                  return false;
+                if (!expectEvalErrorContains(p, "(1+(-2)", "missing closing parenthesis", why))
+                  return false;
+                if (!expectEvalErrorContains(p, "(-abs(1)", "missing closing parenthesis", why))
+                  return false;
+                return expectEvalErrorContains(p, "a=(10,20,30); a[-", "unexpected token", why);
+              }});
   t.push_back({"regression/95 nested iif within max evaluation depth", [](std::string& why) {
                 MathParser p;
                 std::string expr = "1";

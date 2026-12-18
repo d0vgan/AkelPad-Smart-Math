@@ -3678,6 +3678,7 @@ private sub RunMaxEvaluationDepthTests()
   dim r as SmFloat
   dim rt as String
   dim ia as Boolean
+  dim i as Integer
   const OK_DEPTH as Integer = 95
   const LIMIT_DEPTH as Integer = 96
   const OVER_DEPTH as Integer = 97
@@ -3867,6 +3868,146 @@ private sub RunMaxEvaluationDepthTests()
       print "[max-depth] FAIL: " & str(EXPR_OVER_DEPTH) & " nested parens expected max depth, got """ & Parser_GetLastError() & """"
       subFail += 1
     end if
+  end if
+
+  dim unmatched95 as String = string(95, asc("(")) & "1"
+  if Parser_TryEvaluateEx(unmatched95, r, rt, ia) then
+    print "[max-depth] FAIL: 95 unmatched open parens expected missing closing parenthesis, got """ & rt & """"
+    subFail += 1
+  else
+    dim errUnmatched95 as String = lcase(Parser_GetLastError())
+    if instr(errUnmatched95, "missing closing parenthesis") > 0 then
+      print "[max-depth] PASS: 95 unmatched open parens -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: 95 unmatched open parens expected missing closing parenthesis, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+
+  dim unmatched96 as String = string(96, asc("(")) & "1"
+  if Parser_TryEvaluateEx(unmatched96, r, rt, ia) then
+    print "[max-depth] FAIL: 96 unmatched open parens expected missing closing parenthesis, got """ & rt & """"
+    subFail += 1
+  else
+    dim errUnmatched96 as String = lcase(Parser_GetLastError())
+    if instr(errUnmatched96, "missing closing parenthesis") > 0 then
+      print "[max-depth] PASS: 96 unmatched open parens -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: 96 unmatched open parens expected missing closing parenthesis, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+
+  dim unmatchedAbs96 as String = ""
+  for i = 1 to 96
+    unmatchedAbs96 &= "abs("
+  next i
+  unmatchedAbs96 &= "1"
+  if Parser_TryEvaluateEx(unmatchedAbs96, r, rt, ia) then
+    print "[max-depth] FAIL: 96 unmatched abs expected missing closing parenthesis, got """ & rt & """"
+    subFail += 1
+  else
+    dim errUnmatchedAbs96 as String = lcase(Parser_GetLastError())
+    if instr(errUnmatchedAbs96, "missing closing parenthesis") > 0 then
+      print "[max-depth] PASS: 96 unmatched abs -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: 96 unmatched abs expected missing closing parenthesis, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+
+  dim unmatchedIdx96 as String = "a=(0,1); "
+  for i = 1 to 96
+    unmatchedIdx96 &= "a["
+  next i
+  unmatchedIdx96 &= "0"
+  if Parser_TryEvaluateEx(unmatchedIdx96, r, rt, ia) then
+    print "[max-depth] FAIL: 96 unmatched index expected missing closing bracket, got """ & rt & """"
+    subFail += 1
+  else
+    dim errUnmatchedIdx96 as String = lcase(Parser_GetLastError())
+    if instr(errUnmatchedIdx96, "missing closing bracket") > 0 then
+      print "[max-depth] PASS: 96 unmatched index -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: 96 unmatched index expected missing closing bracket, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+
+  dim unmatchedParen as String = string(EXPR_OVER_DEPTH, asc("(")) & "1"
+  if Parser_TryEvaluateEx(unmatchedParen, r, rt, ia) then
+    print "[max-depth] FAIL: " & str(EXPR_OVER_DEPTH) & " unmatched open parens expected max depth, got """ & rt & """"
+    subFail += 1
+  else
+    dim errUnmatchedParen as String = lcase(Parser_GetLastError())
+    if instr(errUnmatchedParen, "max evaluation depth reached (96)") > 0 then
+      print "[max-depth] PASS: " & str(EXPR_OVER_DEPTH) & " unmatched open parens -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: " & str(EXPR_OVER_DEPTH) & " unmatched open parens expected max depth, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("(7+0.5)", r, rt, ia) = FALSE orelse rt <> "7.5" then
+    print "[max-depth] FAIL: (7+0.5) expected 7.5, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: (7+0.5) -> 7.5"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("(1)", r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[max-depth] FAIL: (1) expected 1, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: (1) -> 1"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("(2+3)", r, rt, ia) = FALSE orelse rt <> "5" then
+    print "[max-depth] FAIL: (2+3) expected 5, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: (2+3) -> 5"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("((1 & 0xFFFF) + (2 | 7)) << (2+3)", r, rt, ia) = FALSE orelse rt <> "256" then
+    print "[max-depth] FAIL: mixed paren groups expected 256, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: mixed paren groups -> 256"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("(((1)))", r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[max-depth] FAIL: (((1))) expected 1, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: (((1))) -> 1"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("(abs(1))", r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[max-depth] FAIL: (abs(1)) expected 1, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: (abs(1)) -> 1"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("(-(-1))", r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[max-depth] FAIL: (-(-1)) expected 1, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: (-(-1)) -> 1"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("abs(abs(1))", r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[max-depth] FAIL: abs(abs(1)) expected 1, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: abs(abs(1)) -> 1"
+    subPass += 1
   end if
 
   dim okIif as String = BuildNestedIifExpr(OK_DEPTH)
@@ -4435,6 +4576,156 @@ private sub RunMaxEvaluationDepthTests()
   g_passed += subPass
   g_failed += subFail
   print "max-evaluation-depth sub-tests: passed " & str(subPass) & ", failed " & str(subFail)
+  print ""
+end sub
+
+private sub ExpectCheapRejectValue(byref expr as String, byref expected as String, byref subPass as Integer, byref subFail as Integer)
+  dim r as SmFloat
+  dim rt as String
+  dim ia as Boolean
+  if Parser_TryEvaluateEx(expr, r, rt, ia) = FALSE orelse ResultCloseEnough(rt, expected) = FALSE then
+    print "[cheap-reject] FAIL: " & expr & " expected " & expected & ", got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[cheap-reject] PASS: " & expr & " -> " & rt
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+end sub
+
+private sub ExpectCheapRejectError(byref expr as String, byref expectedErr as String, byref subPass as Integer, byref subFail as Integer)
+  dim r as SmFloat
+  dim rt as String
+  dim ia as Boolean
+  if Parser_TryEvaluateEx(expr, r, rt, ia) then
+    print "[cheap-reject] FAIL: " & expr & " expected error containing """ & expectedErr & """, got """ & rt & """"
+    subFail += 1
+  else
+    dim errText as String = lcase(Parser_GetLastError())
+    if instr(errText, lcase(expectedErr)) > 0 then
+      print "[cheap-reject] PASS: " & expr & " -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[cheap-reject] FAIL: " & expr & " expected error containing """ & expectedErr & """, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+  Parser_ClearVariables()
+end sub
+
+private sub RunNestCheapRejectTests()
+  print "=== Nest cheap-reject, wide index, and unary minus ==="
+  dim subPass as Integer = 0
+  dim subFail as Integer = 0
+  dim r as SmFloat
+  dim rt as String
+  dim ia as Boolean
+  dim unary95 as String
+  dim nested94 as String
+  dim i as Integer
+
+  ExpectCheapRejectValue("a=(10,20,30,40,50,60,70); a[1]", "20", subPass, subFail)
+  ExpectCheapRejectValue("a=(10,20,30,40,50,60,70); a[1+1]", "30", subPass, subFail)
+  ExpectCheapRejectValue("a=(10,20,30,40,50,60,70); a[1+1*2]", "40", subPass, subFail)
+  ExpectCheapRejectValue("a=(10,20,30,40,50,60,70); a[(1+1)<<1]", "50", subPass, subFail)
+  ExpectCheapRejectValue("a=(10,20,30,40,50,60,70); a[1+5*abs(2)-2*abs(3)]", "60", subPass, subFail)
+  ExpectCheapRejectValue("a=(0,1); a[a[1]]", "1", subPass, subFail)
+  ExpectCheapRejectValue("a=(10,20,30,40,50,60,70); (a[1])", "20", subPass, subFail)
+  ExpectCheapRejectValue("a=(10,20,30,40,50,60,70); (a[(1+1)<<1])", "50", subPass, subFail)
+  ExpectCheapRejectValue("a=(10,20,30,40,50,60,70); (a[1+5*abs(2)-2*abs(3)])", "60", subPass, subFail)
+  ExpectCheapRejectValue("a=(10,20,30,40,50,60,70); a[1:3]", "(20, 30)", subPass, subFail)
+  ExpectCheapRejectValue("a=(10,20,30); a[:]", "(10, 20, 30)", subPass, subFail)
+  ExpectCheapRejectValue("a=(10,20,30,40,50,60,70); (a[1:3])", "(20, 30)", subPass, subFail)
+  ExpectCheapRejectValue("((1)+(2))", "3", subPass, subFail)
+  ExpectCheapRejectValue("(1+abs(2))", "3", subPass, subFail)
+  ExpectCheapRejectValue("pow(2,3)", "8", subPass, subFail)
+  ExpectCheapRejectValue("iif(1,2,3)", "2", subPass, subFail)
+  ExpectCheapRejectValue("sortby((1,2), abs)", "(1, 2)", subPass, subFail)
+  ExpectCheapRejectValue("  (((1)))", "1", subPass, subFail)
+  ExpectCheapRejectValue("( ( 1 ) )", "1", subPass, subFail)
+  ExpectCheapRejectError("(1)[0]", "indexing requires an array value", subPass, subFail)
+
+  ExpectCheapRejectValue("(-1)", "-1", subPass, subFail)
+  ExpectCheapRejectValue("-(-1)", "1", subPass, subFail)
+  ExpectCheapRejectValue("--1", "1", subPass, subFail)
+  ExpectCheapRejectValue("(-(-(-1)))", "-1", subPass, subFail)
+  ExpectCheapRejectValue("-(-(1))", "1", subPass, subFail)
+  ExpectCheapRejectValue("-( (1) )", "-1", subPass, subFail)
+  ExpectCheapRejectValue("(1+(-1))", "0", subPass, subFail)
+  ExpectCheapRejectValue("(-1-1)", "-2", subPass, subFail)
+  ExpectCheapRejectValue("(abs(-1))", "1", subPass, subFail)
+  ExpectCheapRejectValue("(-abs(1))", "-1", subPass, subFail)
+  ExpectCheapRejectValue("-(abs(-1))", "-1", subPass, subFail)
+  ExpectCheapRejectValue("(-(-abs(1)))", "1", subPass, subFail)
+  ExpectCheapRejectValue("(-(((1))))", "-1", subPass, subFail)
+  ExpectCheapRejectValue("(1+(-(-1)))", "2", subPass, subFail)
+  ExpectCheapRejectValue("(1+(-abs(2)))", "-1", subPass, subFail)
+  ExpectCheapRejectValue("iif(1,-(-1),0)", "1", subPass, subFail)
+  ExpectCheapRejectValue("( - ( - 1 ) )", "1", subPass, subFail)
+  ExpectCheapRejectValue("+(-1)", "-1", subPass, subFail)
+  ExpectCheapRejectValue("-(+1)", "-1", subPass, subFail)
+  ExpectCheapRejectValue("a=(10,20,30); (-a[1])", "-20", subPass, subFail)
+  ExpectCheapRejectValue("a=(10,20,30); -(a[1])", "-20", subPass, subFail)
+  ExpectCheapRejectValue("a=(10,20,30); a[-1]", "30", subPass, subFail)
+  ExpectCheapRejectValue("-(1,2)", "(-1, -2)", subPass, subFail)
+
+  unary95 = string(95, asc("-")) & "1"
+  ExpectCheapRejectValue("(" & unary95 & ")", "-1", subPass, subFail)
+  nested94 = "1"
+  for i = 1 to 94
+    nested94 = "(" & nested94 & ")"
+  next i
+  ExpectCheapRejectValue("-(" & nested94 & ")", "-1", subPass, subFail)
+
+  if Parser_TryEvaluateEx("rand()", r, rt, ia) = FALSE orelse r < 0 orelse r >= 1 then
+    print "[cheap-reject] FAIL: rand() expected a value in [0,1), got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[cheap-reject] PASS: rand() -> " & rt
+    subPass += 1
+  end if
+
+  ExpectCheapRejectError("a=(10,20,30); a[", "unexpected token", subPass, subFail)
+  ExpectCheapRejectError("a=(10,20,30); a[1", "missing closing bracket", subPass, subFail)
+  ExpectCheapRejectError("a=(10,20,30); a[2)", "mismatched closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("a=(10,20,30); a[3*(", "unexpected token", subPass, subFail)
+  ExpectCheapRejectError("a=(10,20,30); a[3*(1+2)", "missing closing bracket", subPass, subFail)
+  ExpectCheapRejectError("2*(", "unexpected token", subPass, subFail)
+  ExpectCheapRejectError("(", "unexpected token", subPass, subFail)
+  ExpectCheapRejectError("(1", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("(1+2", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("((1)", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("(1))", "unexpected token after expression", subPass, subFail)
+  ExpectCheapRejectError("1)", "unexpected token after expression", subPass, subFail)
+  ExpectCheapRejectError("1]", "mismatched closing bracket", subPass, subFail)
+  ExpectCheapRejectError("(1]", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("sortby((1,2), x:(1)))", "unexpected token after expression", subPass, subFail)
+  ExpectCheapRejectError("filter((1,0,2), x:(1)))", "unexpected token after expression", subPass, subFail)
+  ExpectCheapRejectError("f(x)=(1); f(1))", "unexpected token after expression", subPass, subFail)
+  ExpectCheapRejectError("f(1", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("abs(", "function: abs(value)", subPass, subFail)
+  ExpectCheapRejectError("abs(1", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError(")", "unexpected token", subPass, subFail)
+  ExpectCheapRejectError("]", "unexpected token", subPass, subFail)
+  ExpectCheapRejectError("[1]", "unexpected token", subPass, subFail)
+  ExpectCheapRejectError("a=(10,20,30); a]", "mismatched closing bracket", subPass, subFail)
+  ExpectCheapRejectError("a=(10,20,30); (a[1)", "mismatched closing parenthesis", subPass, subFail)
+  '' After a[1 the next token is ), which the index closer maps to a mismatched parenthesis.
+  ExpectCheapRejectError("a=(10,20,30); (a[1)]", "mismatched closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("a=(10,20,30); a[3*(1+2]", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("(1+", "unexpected token", subPass, subFail)
+  ExpectCheapRejectError("(*)", "unexpected token", subPass, subFail)
+  '' (-  is unary minus with no operand; the missing closer is secondary.
+  ExpectCheapRejectError("(-", "unexpected token", subPass, subFail)
+  ExpectCheapRejectError("-(", "unexpected token", subPass, subFail)
+  ExpectCheapRejectError("(-(-1)", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("(1+(-2)", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("(-abs(1)", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("a=(10,20,30); a[-", "unexpected token", subPass, subFail)
+
+  g_passed += subPass
+  g_failed += subFail
+  print "cheap-reject sub-tests: passed " & str(subPass) & ", failed " & str(subFail)
   print ""
 end sub
 
@@ -7312,6 +7603,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   RunInexactFloatDisplayTests()
   RunFilterExactIntegerTests()
   RunMaxEvaluationDepthTests()
+  RunNestCheapRejectTests()
   RunNestTrampolineMixTests()
 #endif  '' SM_BASELINE_WIDTHS: the table and suites above expect 64-bit / binary64 text
   RunIifRandTests()
