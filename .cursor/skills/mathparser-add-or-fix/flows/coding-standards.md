@@ -95,6 +95,8 @@ The parser is retargetable: only `SmFloat`, `SmInt` and `SmUInt` name the numeri
 
 ## Integer metadata preservation (Required)
 
+Promote a computed result to an exact int only when the result is certain: Bound H applies clearly, or an extra verification such as reconstruct / double-check of the calculated result succeeded. Do not promote when the result is uncertain or cannot be verified. MaybeExact is the Bound H promote helper; do not copy an input's exact metadata onto an unverified float just because the value looks integer (`random(2**30, 2**30)` stays float because `|v| >= B`).
+
 Two tiers — do not conflate them:
 
 1. **Provenance preserve** — exact-int inputs + integer-nature ops (checked SmInt/SmUInt `+−*/`, verified int×float promote / **pow·√·hypot reconstruct**, exact median/avg when divisible, trig/exp/ln named snaps, rounding builtins, bitwise, counts, and **digit-exact numeric literals**) keep exact metadata at full `SmInt`/`SmUInt` range via `makeScalarInt` / `ValueSetSmInt` (and uint peers). Do **not** route these through MaybeExact.
@@ -121,7 +123,8 @@ Rules:
 - **Verified pow / √ / hypot reconstruct:** float is only a candidate guess; stamp only after checked `SmUInt`/`SmInt` power (or `n*n`) matches the **exact** base. Signed float-assisted ByKind is mag-gated to `|base| < MAX_MAGNITUDE` (`2^mantissa`) so the float shadow holds the base. **Unsigned** ByKind is **not** mag-gated: large exact nonnegative bases (`|v| ≥ MAX_MAGNITUDE`) still try SmUInt reconstruct (`pow(2**62,1/2)`). That is provenance, not Bound H — do not confuse the `2^53` signed gate with Bound H `B`. A wrong float guess fails verify (missed exact), it does not false-stamp.
 - **Aggregates:** float `sum` / `product` / `avg`/`mean` / `median` finishes use MaybeExact (Bound H), same as binary `+` — so `sum(1.5,1.5)` matches `1.5+1.5` when the float result is integer-valued under H. All-exact-int folds keep provenance. Non-divisible exact-sum avg / even median midpoints that are float also go through MaybeExact. `variance`/`stddev` stay plain float.
 - **Complex / ratio:** Cartesian `FromFloats` / float-restore and ratio near-int stamp via MaybeExact (not Strict→`makeScalarInt`).
-- Transcendental bodies call MaybeExact once on the float result; named snaps `0`/`±1` may use provenance `makeScalarInt` or MaybeExact (equivalent under H).
+- Transcendental bodies call MaybeExact once on the float result; named snaps `0`/`±1` may use provenance `makeScalarInt` or MaybeExact (equivalent under H). Inverse/hyperbolic, `atan2`, `phase`/`polar`, float `sqr`, unverified `sqrt`, and a negative odd-root float fallback use the same finish.
+- Time converters (`seconds`/`minutes`/`hours`/`days`), duration/duration divide, postfix `%` (`/100`), ratio near-zero `0`, equal-bound `random`, and C++ unary minus of a float also finish through MaybeExact. Equal-bound `random` does not copy the bound's exact metadata: `random(5,5)` promotes under H, `random(2**30,2**30)` stays float.
 - Rounding builtins (`floor`/`ceil`/`round`/`trunc`/`int`) keep provenance stamps — intentional round-to-int.
 - Applies when adding a builtin/operator or intentionally changing numeric behavior. A behavior-preserving cleanup keeps the metadata behavior it found.
 - Keep Basic/C++ boundaries and errors aligned; lock display kind (`RSK_SMINT` vs floating) with tests where affected.

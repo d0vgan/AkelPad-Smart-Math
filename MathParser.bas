@@ -2781,7 +2781,7 @@ private sub FinishExactUIntSqrtOf(byval radicandU as SmUInt, byref outV as EvalV
   if TryRoundFloatToSmUInt(r, n) andalso TryMulSmUIntChecked(n, n, sq) andalso sq = radicandU then
     ValueSetSmUIntPreferSmInt(outV, n)
   else
-    ValueSetScalar(outV, r)
+    ValueSetScalarMaybeExact(outV, r)
   end if
 end sub
 
@@ -2793,7 +2793,7 @@ private sub ApplySqrtScalarValue(byref sv as ScalarValue, byref outV as EvalValu
   ScalarLoadCartesian(sv, xIn, ai)
   dim r as SmFloat = sqr(xIn)
   if ScalarHasExactIntegerPayload(sv) = FALSE then
-    ValueSetScalar(outV, r)
+    ValueSetScalarMaybeExact(outV, r)
     exit sub
   end if
   if IsNonFiniteValue(r) then
@@ -2802,7 +2802,7 @@ private sub ApplySqrtScalarValue(byref sv as ScalarValue, byref outV as EvalValu
   end if
   dim inpU as SmUInt
   if TryGetExactNonNegativeSmUIntScalar(sv, inpU) = FALSE then
-    ValueSetScalar(outV, r)
+    ValueSetScalarMaybeExact(outV, r)
     exit sub
   end if
   FinishExactUIntSqrtOf(inpU, outV)
@@ -3025,14 +3025,14 @@ private function TryApplyRealScalarPowNegFractional(byref leftS as ScalarValue, 
     if valueInt <> SM_INT_MIN then
       dim realR as SmFloat
       if TryPowFloatGuess(valueInt, leftS.scalar, p, realR) then
-        ValueSetScalar(outV, realR)
+        ValueSetScalarMaybeExact(outV, realR)
         return TRUE
       end if
     end if
   end if
   dim rootMag as SmFloat = (-ar) ^ p
   if IsNonFiniteValue(rootMag) then return FALSE
-  ValueSetScalar(outV, -rootMag)
+  ValueSetScalarMaybeExact(outV, -rootMag)
   return TRUE
 end function
 
@@ -6963,7 +6963,7 @@ private sub ValueSetTrigSnapMaybeExact(byref outV as EvalValue, byval r as SmFlo
       exit sub
     end if
   end if
-  ValueSetScalar(outV, r)
+  ValueSetScalarMaybeExact(outV, r)
 end sub
 
 private function TryApplyUnaryRealByKind(byval fnId as Integer, byref scalarV as ScalarValue, byref outV as EvalValue) as Boolean
@@ -6984,31 +6984,31 @@ private function TryApplyUnaryRealByKind(byval fnId as Integer, byref scalarV as
       end if
     case USK_INVERSE_TRIG
       if fnId = FUNC_ASIN then
-        ValueSetScalar(outV, asin(x))
+        ValueSetScalarMaybeExact(outV, asin(x))
       elseif fnId = FUNC_ACOS then
-        ValueSetScalar(outV, acos(x))
+        ValueSetScalarMaybeExact(outV, acos(x))
       else
-        ValueSetScalar(outV, atn(x))
+        ValueSetScalarMaybeExact(outV, atn(x))
       end if
     case USK_HYPERBOLIC_TRIG
       if fnId = FUNC_SINH then
-        ValueSetScalar(outV, sinh(x))
+        ValueSetScalarMaybeExact(outV, sinh(x))
       elseif fnId = FUNC_COSH then
-        ValueSetScalar(outV, cosh(x))
+        ValueSetScalarMaybeExact(outV, cosh(x))
       else
-        ValueSetScalar(outV, tanh(x))
+        ValueSetScalarMaybeExact(outV, tanh(x))
       end if
     case USK_INVERSE_HYPERBOLIC_TRIG
       if fnId = FUNC_ACOSH then
-        ValueSetScalar(outV, acosh(x))
+        ValueSetScalarMaybeExact(outV, acosh(x))
       elseif fnId = FUNC_ASINH then
         if abs(x) > SM_LARGE_MAGNITUDE_MIN andalso IsNonFiniteValue(x) = FALSE then
-          ValueSetScalar(outV, Sgn(x) * (log(abs(x)) + log(2.0)))
+          ValueSetScalarMaybeExact(outV, Sgn(x) * (log(abs(x)) + log(2.0)))
         else
-          ValueSetScalar(outV, asinh(x))
+          ValueSetScalarMaybeExact(outV, asinh(x))
         end if
       else
-        ValueSetScalar(outV, atanh(x))
+        ValueSetScalarMaybeExact(outV, atanh(x))
       end if
     case USK_EXP
       ValueSetScalarMaybeExact(outV, exp(x))
@@ -7020,7 +7020,7 @@ private function TryApplyUnaryRealByKind(byval fnId as Integer, byref scalarV as
       ApplyUnarySqrtEval(scalarV, outV)
     case USK_SQR
       if TryApplySqrExactScalar(scalarV, outV) = FALSE then
-        ValueSetScalar(outV, x * x)
+        ValueSetScalarMaybeExact(outV, x * x)
       end if
     case USK_ROUNDING
       calcRoundingFn(fnId, scalarV, outV)
@@ -7085,13 +7085,13 @@ private sub ValueFromTimeMs(byval ms as SmInt, byval fnId as Integer, byref outV
     case FUNC_MILLISECONDS
       ValueSetSmInt(outV, ms)
     case FUNC_SECONDS
-      ValueSetScalar(outV, SmCFloat(ms) / 1000.0)
+      ValueSetScalarMaybeExact(outV, SmCFloat(ms) / 1000.0)
     case FUNC_MINUTES
-      ValueSetScalar(outV, SmCFloat(ms) / 60000.0)
+      ValueSetScalarMaybeExact(outV, SmCFloat(ms) / 60000.0)
     case FUNC_HOURS
-      ValueSetScalar(outV, SmCFloat(ms) / 3600000.0)
+      ValueSetScalarMaybeExact(outV, SmCFloat(ms) / 3600000.0)
     case else
-      ValueSetScalar(outV, SmCFloat(ms) / 86400000.0)
+      ValueSetScalarMaybeExact(outV, SmCFloat(ms) / 86400000.0)
   end select
 end sub
 
@@ -7978,7 +7978,7 @@ private function ApplyTimeBinaryScalars(byref leftS as ScalarValue, byref rightS
         if rms = 0 then return FALSE
         dim ratio as SmFloat = (SmCFloat(lms) / 1000.0) / (SmCFloat(rms) / 1000.0)
         if IsNonFiniteValue(ratio) then return FALSE
-        ValueSetScalar(outV, ratio)
+        ValueSetScalarMaybeExact(outV, ratio)
         return TRUE
       elseif lt andalso rt = FALSE then
         if rightS.scalar = 0.0 then return FALSE
@@ -8054,7 +8054,7 @@ private function ApplyScalarBinaryMathFunctionScalars(byref leftS as ScalarValue
       SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
       return TRUE
     end if
-    ValueSetScalar(outV, CalcAtan2(leftS.scalar, rightS.scalar))
+    ValueSetScalarMaybeExact(outV, CalcAtan2(leftS.scalar, rightS.scalar))
     return TRUE
   end if
   if fnId = FUNC_HYPOT then
@@ -10252,7 +10252,7 @@ private function TryBuiltinRatioScalar(byref sv as ScalarValue, byref outV as Ev
   dim arScale0 as SmFloat = abs(ar)
   if arScale0 < 1.0 then arScale0 = 1.0
   if abs(ar) < RATIO_APPROX_EPS * arScale0 then
-    ValueSetScalar(outV, 0.0)
+    ValueSetScalarMaybeExact(outV, 0.0)
     return TRUE
   end if
   dim nearExact as EvalValue
@@ -11664,7 +11664,7 @@ private function TryHandleBuiltinSpecialScalars(byval fnId as Integer, byref fn 
         SetScalarValuesError(fnName)
         return TRUE
       end if
-      ValueSetScalar(outV, args(0).scalar + (args(1).scalar - args(0).scalar) * rnd)
+      ValueSetScalarMaybeExact(outV, args(0).scalar + (args(1).scalar - args(0).scalar) * rnd)
       return TRUE
     case FUNC_CLAMP
       if args(1).kind <> VK_SCALAR orelse args(2).kind <> VK_SCALAR then

@@ -75,9 +75,11 @@ Smart-Math rules plain Python does not model:
     SmInt/SmUInt range (checked ``+-*/``, verified ``sqrt``/``hypot``/``pow``
     reconstruct, digit-exact literals, rounding builtins). Float-op results may
     promote only under Bound H (``|v| < 2**26``) via MaybeExact - e.g.
-    ``1.5+1.5``, ``sum(1.5,1.5)``, named snaps ``exp(0)``/``ln(1)``/``sin(0)``/
-    ``cos`` pi/2 multiples -> exact ``0``/``+-1``. Large verified roots stay exact
-    (``pow(2**62,1/2)``); Bound H does not demote them.
+    ``1.5+1.5``, ``sum(1.5,1.5)``, ``sqr(sqrt(27))``, ``asin(0)``, ``seconds(1:00)``,
+    named snaps ``exp(0)``/``ln(1)``/``sin(0)``/``cos`` pi/2 multiples -> exact
+    ``0``/``+-1``. Promote only when Bound H applies or a reconstruct/verify
+    stamp is sure. Large verified roots stay exact (``pow(2**62,1/2)``); Bound H
+    does not demote them. Equal-bound ``random(2**30,2**30)`` stays float.
   * Time vs NaN uses the same unordered NaN policy as reals (``0:00 == nan`` ->
     ``0``; ``!=`` -> ``1``). Exact complex imag above ``2**53`` stays digit-exact
     (``9007199254740993i`` <> ``9007199254740992i``).
@@ -209,7 +211,7 @@ class Duration:
         if isinstance(other, Duration):
             if other.ms == 0.0:
                 return math.nan
-            return self.ms / other.ms
+            return _maybe_exact_from_float(self.ms / other.ms)
         if isinstance(other, bool) or not isinstance(other, (int, float)):
             return NotImplemented
         if other == 0:
@@ -548,7 +550,7 @@ def milliseconds_sm(x: object) -> Any:
 
 def seconds_sm(x: object) -> Any:
     if isinstance(x, Duration):
-        return x.ms / _SECOND_MS
+        return _maybe_exact_from_float(x.ms / _SECOND_MS)
     if isinstance(x, tuple):
         return tuple(seconds_sm(t) for t in x)
     raise TypeError("seconds expects duration or tuple of durations")
@@ -556,7 +558,7 @@ def seconds_sm(x: object) -> Any:
 
 def minutes_sm(x: object) -> Any:
     if isinstance(x, Duration):
-        return x.ms / _MINUTE_MS
+        return _maybe_exact_from_float(x.ms / _MINUTE_MS)
     if isinstance(x, tuple):
         return tuple(minutes_sm(t) for t in x)
     raise TypeError("minutes expects duration or tuple of durations")
@@ -564,7 +566,7 @@ def minutes_sm(x: object) -> Any:
 
 def hours_sm(x: object) -> Any:
     if isinstance(x, Duration):
-        return x.ms / _HOUR_MS
+        return _maybe_exact_from_float(x.ms / _HOUR_MS)
     if isinstance(x, tuple):
         return tuple(hours_sm(t) for t in x)
     raise TypeError("hours expects duration or tuple of durations")
@@ -572,7 +574,7 @@ def hours_sm(x: object) -> Any:
 
 def days_sm(x: object) -> Any:
     if isinstance(x, Duration):
-        return x.ms / _DAY_MS
+        return _maybe_exact_from_float(x.ms / _DAY_MS)
     if isinstance(x, tuple):
         return tuple(days_sm(t) for t in x)
     raise TypeError("days expects duration or tuple of durations")
@@ -1498,7 +1500,10 @@ def dsl_neg(x: Any) -> Any:
     """Unary ``-``. An empty array stays ``()``; a non-empty array maps element-wise."""
     if isinstance(x, tuple):
         return tuple(dsl_neg(item) for item in _flatten_value(x))
-    return -x
+    result = -x
+    if isinstance(result, float):
+        return _maybe_exact_from_float(result)
+    return result
 
 
 def dsl_pos(x: Any) -> Any:
@@ -3717,7 +3722,10 @@ def atanh_sm(x: Any) -> Any:
         return math.inf
     if xf == -1.0:
         return -math.inf
-    return _domain_nan(math.atanh)(xf)
+    result = _domain_nan(math.atanh)(xf)
+    if isinstance(result, float):
+        return _maybe_exact_from_float(result)
+    return result
 
 
 def _domain_nan(fn):
@@ -3789,7 +3797,7 @@ def pow_sm(b, e):
         if bf < 0.0 and math.isfinite(bf) and math.isfinite(ef):
             n_root = fractional_power_is_odd_unit_root(ef)
             if n_root is not None:
-                return -(abs(bf) ** ef)
+                return _maybe_exact_from_float(-(abs(bf) ** ef))
         return _maybe_exact_from_float(float(bf**ef))
     except OverflowError:
         return _pow_overflow(bf, ef)
@@ -3809,11 +3817,28 @@ def _as_int_exact(x: Any) -> Optional[int]:
     return None
 
 
+def _maybe_exact_value(v: Any) -> Any:
+    if isinstance(v, tuple):
+        return tuple(_maybe_exact_value(e) for e in v)
+    if isinstance(v, float):
+        return _maybe_exact_from_float(v)
+    return v
+
+
 def _map_unary_real(fn):
     def wrapped(x: Any) -> Any:
         if isinstance(x, tuple):
             return tuple(fn(e) for e in _flatten_value(x))
         return fn(x)
+
+    return wrapped
+
+
+def _map_unary_real_maybe_exact(fn):
+    inner = _map_unary_real(fn)
+
+    def wrapped(x: Any) -> Any:
+        return _maybe_exact_value(inner(x))
 
     return wrapped
 
@@ -3885,21 +3910,23 @@ def sqrt_sm_real(x: Any) -> Any:
         return math.nan
     xi = _as_int_exact(x)
     if xi is None:
-        return math.sqrt(xf)
+        return _maybe_exact_from_float(math.sqrt(xf))
     r = math.sqrt(float(xi))
     if not math.isfinite(r):
         return r
     n = int(round(r))
     if n * n == xi:
         return n
-    return r
+    return _maybe_exact_from_float(r)
 
 
 def sqr_sm(x):
+    if isinstance(x, tuple):
+        return tuple(sqr_sm(e) for e in _flatten_value(x))
     xi = _as_int_exact(x)
     if xi is not None:
         return xi * xi
-    return x * x
+    return _maybe_exact_from_float(float(x) * float(x))
 
 
 _RATIO_EPS = 1e-14
@@ -4129,6 +4156,10 @@ def _div_scalar_real(a, b):
         return a / b
     if isinstance(a, (complex, ExactComplex)) or isinstance(b, (complex, ExactComplex)):
         return _cdiv(a, b)
+    if _is_plain_int(a) and _is_plain_int(b) and int(b) != 0 and int(a) % int(b) == 0:
+        q = int(a) // int(b)
+        if _INT64_MIN <= q <= _UINT64_MAX:
+            return q
     af = float(a)
     bf = float(b)
     if math.isnan(af) or math.isnan(bf) or (af == 0.0 and bf == 0.0):
@@ -4136,9 +4167,9 @@ def _div_scalar_real(a, b):
     if bf == 0.0:
         return math.copysign(math.inf, af if af != 0.0 else 1.0)
     try:
-        return af / bf
+        return _maybe_exact_from_float(af / bf)
     except OverflowError:
-        return math.copysign(math.inf, af)
+        return math.copysign(math.inf, af if af != 0.0 else 1.0)
 
 
 def div_sm_real(a, b):
@@ -4759,12 +4790,15 @@ def conj_sm(z):
 
 
 def phase_sm(z):
-    return cmath.phase(_as_complex(z))
+    return _maybe_exact_from_float(cmath.phase(_as_complex(z)))
 
 
 def polar_sm(z):
     c = _as_complex(z)
-    return (abs(c), cmath.phase(c))
+    return (
+        _maybe_exact_from_float(abs(c)),
+        _maybe_exact_from_float(cmath.phase(c)),
+    )
 
 
 def cart_sm(z, ang=None):
@@ -4793,7 +4827,7 @@ def _atan2_scalar(y: Any, x: Any) -> float:
 
 
 def atan2_sm(y: Any, x: Any) -> Any:
-    return _broadcast2(_atan2_scalar, y, x)
+    return _maybe_exact_value(_broadcast2(_atan2_scalar, y, x))
 
 
 def atan2_sm_cx(y: Any, x: Any) -> Any:
@@ -4961,6 +4995,8 @@ def sum_sm(*args):
 
 
 def random_sm(lo, hi):
+    if lo == hi:
+        return _maybe_exact_from_float(float(hi))
     return hi
 
 
@@ -5367,14 +5403,14 @@ def build_ns(ans: Any) -> dict:
         "sin": _map_unary_real(sin_sm),
         "cos": _map_unary_real(cos_sm),
         "tan": _map_unary_real(tan_sm),
-        "asin": _map_unary_real(_domain_nan(math.asin)),
-        "acos": _map_unary_real(_domain_nan(math.acos)),
-        "atan": _map_unary_real(math.atan),
-        "sinh": _map_unary_real(math.sinh),
-        "cosh": _map_unary_real(math.cosh),
-        "tanh": _map_unary_real(math.tanh),
-        "asinh": _map_unary_real(math.asinh),
-        "acosh": _map_unary_real(_domain_nan(math.acosh)),
+        "asin": _map_unary_real_maybe_exact(_domain_nan(math.asin)),
+        "acos": _map_unary_real_maybe_exact(_domain_nan(math.acos)),
+        "atan": _map_unary_real_maybe_exact(math.atan),
+        "sinh": _map_unary_real_maybe_exact(math.sinh),
+        "cosh": _map_unary_real_maybe_exact(math.cosh),
+        "tanh": _map_unary_real_maybe_exact(math.tanh),
+        "asinh": _map_unary_real_maybe_exact(math.asinh),
+        "acosh": _map_unary_real_maybe_exact(_domain_nan(math.acosh)),
         "atanh": atanh_sm,
         "exp": _map_unary_real(exp_sm),
         "sqrt": sqrt_sm_real,

@@ -1555,6 +1555,11 @@ std::vector<TestCase> buildEdgeIntFloatCases() {
                  MathParser p;
                  return expectEval(p, "sqr(sqrt(4611686014132420611))", "4611686014132420609", why);
                }});
+  t.push_back({"edge/sqr of non-square sqrt promotes Bound H integer product", [](std::string& why) {
+                 MathParser p;
+                 if (!expectEval(p, "sqr(sqrt(27))", "27", why)) return false;
+                 return expectEval(p, "isinstance(sqr(sqrt(27)), int)", "1", why);
+               }});
   t.push_back({"edge/pow verified fractional root exact int", [](std::string& why) {
                  MathParser p;
                  if (!expectEval(p, "125**(1/3)", "5", why)) return false;
@@ -6198,6 +6203,23 @@ static const ParityBasicCase kParityBasicFromSmokeCases[] = {
     {ParityBasicCase::Kind::ErrorContains, "sin=", "reserved function name"} ,
     {ParityBasicCase::Kind::ErrorContains, "a=+", "unexpected token"} ,
     {ParityBasicCase::Kind::ErrorContains, "x=(1,2);x[0]=", "unexpected token"} ,
+    {ParityBasicCase::Kind::Expected, "sqr(sqrt(27))", "27"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(sqr(sqrt(27)), int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(sqr(sqrt(2)), int)", "0"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(-sqr(sqrt(27)), int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "sqrt(variance(0,6))", "3"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(sqrt(variance(0,6)), int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(asin(0), int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(cosh(0), int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(atan2(0,1), int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(phase(1), int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(polar(1)[0], int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(200%, int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "200%", "2"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(ratio(1e-20), int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(random(5,5), int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(random(2**30,2**30), int)", "0"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(sqr(sqrt(67108865)), int)", "0"} ,
 };
 
 static const ParityBasicCase kParityTimeFromSmokeCases[] = {
@@ -6365,8 +6387,13 @@ static const ParityBasicCase kParityTimeFromSmokeCases[] = {
     {ParityBasicCase::Kind::Expected, "isinstance(1h, time)", "1"} ,
     {ParityBasicCase::Kind::Expected, "isinstance(milliseconds(1:30), int)", "1"} ,
     {ParityBasicCase::Kind::Expected, "isinstance(milliseconds(1:30), time)", "0"} ,
-    {ParityBasicCase::Kind::Expected, "isinstance(seconds(1:30), float)", "1"} ,
-    {ParityBasicCase::Kind::Expected, "isinstance(seconds(1:30), int)", "0"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(seconds(1:30), float)", "0"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(seconds(1:30), int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(seconds(1:00), int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "seconds(1:00)", "60"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance((1:00)/(0:30), int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance((-seconds(0:27))**(1/3), int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(minutes(0:45), int)", "0"} ,
     {ParityBasicCase::Kind::Expected, "isinstance(1:00+5, time)", "1"} ,
     {ParityBasicCase::Kind::Expected, "isinstance((1:00, 2:00)[0], time)", "1"} ,
     {ParityBasicCase::Kind::Expected, "isinstance((1:00, 2:00), time)", "0"} ,

@@ -4950,7 +4950,7 @@ end sub
 
 sub Main()
 #ifdef SM_BASELINE_WIDTHS
-  dim tests(1 to 2173) as SmokeCase
+  dim tests(1 to 2195) as SmokeCase
   ' Inline tag legend:
   ' [spec] = intended language behavior (primary contract)
   ' [regression-lock] = current behavior intentionally locked for compatibility
@@ -6922,8 +6922,8 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(1895).expr = "isinstance(1h, time)": tests(1895).expected = "1"
   tests(1896).expr = "isinstance(milliseconds(1:30), int)": tests(1896).expected = "1"
   tests(1897).expr = "isinstance(milliseconds(1:30), time)": tests(1897).expected = "0"
-  tests(1898).expr = "isinstance(seconds(1:30), float)": tests(1898).expected = "1"
-  tests(1899).expr = "isinstance(seconds(1:30), int)": tests(1899).expected = "0"
+  tests(1898).expr = "isinstance(seconds(1:30), float)": tests(1898).expected = "0" ' [time] 90 s is integer-valued under Bound H
+  tests(1899).expr = "isinstance(seconds(1:30), int)": tests(1899).expected = "1" ' [time] MaybeExact promotes whole seconds
   tests(1900).expr = "isinstance(1:00+5, time)": tests(1900).expected = "1"
   tests(1901).expr = "isinstance((1:00, 2:00)[0], time)": tests(1901).expected = "1"
   tests(1902).expr = "isinstance((1:00, 2:00), time)": tests(1902).expected = "0"
@@ -7206,6 +7206,28 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2171).expr = "factorint((12))": tests(2171).expected = "(2**2, 3)" ' [factorint] length-1 array unwraps
   tests(2172).expr = "factorint(())": tests(2172).expectedErrContains = "expects scalar values" ' [factorint] empty stays scalar-only error
   tests(2173).expr = "polar(flat(10))": tests(2173).expected = "(10, 0)" ' [polar] length-1 array unwraps like factorint
+  tests(2174).expr = "sqr(sqrt(27))": tests(2174).expected = "27" ' [maybe-exact] IEEE square of sqrt(27) is 27; Bound H
+  tests(2175).expr = "isinstance(sqr(sqrt(27)), int)": tests(2175).expected = "1" ' [maybe-exact]
+  tests(2176).expr = "isinstance(sqr(sqrt(2)), int)": tests(2176).expected = "0" ' [maybe-exact] product is not integer-valued
+  tests(2177).expr = "isinstance(-sqr(sqrt(27)), int)": tests(2177).expected = "1" ' [maybe-exact] unary minus finish
+  tests(2178).expr = "sqrt(variance(0,6))": tests(2178).expected = "3" ' [maybe-exact] population variance 9; float radicand
+  tests(2179).expr = "isinstance(sqrt(variance(0,6)), int)": tests(2179).expected = "1" ' [maybe-exact]
+  tests(2180).expr = "isinstance(asin(0), int)": tests(2180).expected = "1" ' [maybe-exact]
+  tests(2181).expr = "isinstance(cosh(0), int)": tests(2181).expected = "1" ' [maybe-exact]
+  tests(2182).expr = "isinstance(atan2(0,1), int)": tests(2182).expected = "1" ' [maybe-exact]
+  tests(2183).expr = "isinstance(phase(1), int)": tests(2183).expected = "1" ' [maybe-exact]
+  tests(2184).expr = "isinstance(polar(1)[0], int)": tests(2184).expected = "1" ' [maybe-exact]
+  tests(2185).expr = "isinstance(200%, int)": tests(2185).expected = "1" ' [maybe-exact] postfix percent
+  tests(2186).expr = "200%": tests(2186).expected = "2" ' [maybe-exact]
+  tests(2187).expr = "isinstance(ratio(1e-20), int)": tests(2187).expected = "1" ' [maybe-exact] near-zero ratio is 0
+  tests(2188).expr = "isinstance(random(5,5), int)": tests(2188).expected = "1" ' [maybe-exact] equal bounds
+  tests(2189).expr = "isinstance(random(2**30,2**30), int)": tests(2189).expected = "0" ' [maybe-exact] equal bounds above Bound H stay float
+  tests(2190).expr = "isinstance(sqr(sqrt(67108865)), int)": tests(2190).expected = "0" ' [maybe-exact] |v| >= Bound H
+  tests(2191).expr = "isinstance(seconds(1:00), int)": tests(2191).expected = "1" ' [time] whole seconds
+  tests(2192).expr = "seconds(1:00)": tests(2192).expected = "60" ' [time]
+  tests(2193).expr = "isinstance((1:00)/(0:30), int)": tests(2193).expected = "1" ' [time] duration ratio
+  tests(2194).expr = "isinstance((-seconds(0:27))**(1/3), int)": tests(2194).expected = "1" ' [maybe-exact] odd root of float base
+  tests(2195).expr = "isinstance(minutes(0:45), int)": tests(2195).expected = "0" ' [time] 0.75 stays float
 
   dim uniqueTotal as Integer
   dim duplicateTotal as Integer

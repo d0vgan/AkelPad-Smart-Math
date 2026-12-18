@@ -123,7 +123,7 @@ A **duration** (time value) is kept in whole milliseconds. Results print with co
 - `milliseconds(minute + 30*second)` -> `90000`
 - `seconds((0:30,1:00))` -> `(30, 60)` (here `1:00` is `MM:SS`).
 
-**Rounding** - fractional seconds in a colon literal round to the nearest millisecond. `milliseconds` returns integers (or an int array); `seconds`, `minutes`, `hours` and `days` return floats (or same-shape arrays).
+**Rounding** - fractional seconds in a colon literal round to the nearest millisecond. `milliseconds` returns integers (or an int array); `seconds`, `minutes`, `hours` and `days` return a number (or a same-shape array): an integer when the length is a whole number of that unit, otherwise a float.
 
 **Arrays** - do not mix durations and plain numbers in one literal:
 - `(0:30, 1:00)` and `(30s, 1m)` are fine;
@@ -802,10 +802,10 @@ Purpose: turn a **duration** into a plain numeric length.
 
 - Key functions:
 - `milliseconds(t)` - length in whole milliseconds (integer scalar, or integer array when `t` is a duration array)
-- `seconds(t)` - length in seconds (floating-point scalar or array)
-- `minutes(t)` - length in minutes (floating-point scalar or array)
-- `hours(t)` - length in hours (floating-point scalar or array)
-- `days(t)` - length in days (floating-point scalar or array)
+- `seconds(t)` - length in seconds (number scalar or array)
+- `minutes(t)` - length in minutes (number scalar or array)
+- `hours(t)` - length in hours (number scalar or array)
+- `days(t)` - length in days (number scalar or array)
 - Notes:
   - `t` must be a duration (literal, `second` / `minute` / etc., or an expression that evaluates to a duration), or an array of durations of any length, in which case the converter applies **element-wise** and returns an array of the same shape.
   - a plain number such as `5` is not accepted, and an array may not mix durations with non-durations.
@@ -888,7 +888,7 @@ Purpose: test the kind of one value. The result is either `1` or `0`, the same k
   - `type` is a bare name: `int`, `float`, `time`, `complex`, `array` or `list`. Names are case-insensitive. `list` means the same as `array`. The first match wins:
     - an array, including `()` and a one-element array such as `flat(5)`, is `array` / `list`; `(5)` is grouping, so it is the scalar `5`
     - otherwise a value with a nonzero imaginary part is `complex`; `1+0i` is the real integer `1`; with complex support off, nothing is `complex`
-    - otherwise a duration (`1:30`, `1h`, `minute`) is `time`; `milliseconds(1:30)` is `int` and `seconds(1:30)` is `float`; with time support off, the name `time` is still accepted and the result is `0`
+    - otherwise a duration (`1:30`, `1h`, `minute`) is `time`; `milliseconds(1:30)` is `int` and `seconds(1:30)` is `int`; with time support off, the name `time` is still accepted and the result is `0`
     - otherwise an exact integer is `int`; that includes signed and unsigned integers, whole values the parser already stores as integers (`1.0`, `2.00`, `1e2`), and values such as `2**63`; `int(3.9)` is the truncation function, and its result is `int`; `isinstance(3.9, int)` is `0`
     - otherwise a scalar is `float` (`1.5`, `1e20`, `pi`, `nan`, `inf`)
 - Examples:
@@ -921,6 +921,14 @@ Advanced examples:
 - `hex(int((9007199254740992+2)/1))` -> `0x20000000000002`
 - `a=(4611686018427387903,5)<<1; hex(a[0])` -> `0x7FFFFFFFFFFFFFFE`
 - `a=(9223372036854775806,9223372036854775805); b=a>>2; hex(b[0])` -> `0x1FFFFFFFFFFFFFFF`
+
+### Advanced Behavior: Floating-Point Accuracy
+
+- Smart Math stores ordinary decimal numbers with limited precision. Some values, such as `0.1`, cannot be stored exactly.
+- A calculation that goes out and back, such as `cart(polar(c))`, `exp(ln(x))`, or `tan(atan(x))`, can land a tiny distance away from the starting value.
+- The printed result can still look like a whole number. `frac` uses the stored value, so a result that looks like `4` can still have a fractional part close to `1` when the stored value is a tiny amount below `4`.
+- The decimal-places setting can round that leftover, so a tiny remainder may print as `0` or as `1`.
+- The working precision of floating-point calculations is set by the host application and its runtime, not by MathParser. In a 32-bit editor, that host setting can keep a little extra precision during a calculation. The same formula can therefore show a tiny leftover in one application and come out exact in another.
 
 ### Advanced Behavior: NaN / Inf
 

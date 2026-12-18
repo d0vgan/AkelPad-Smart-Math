@@ -1013,11 +1013,15 @@ private function ApplyUnaryComplexSupportScalars(byval fnId as Integer, byref sc
         ScalarClearImag(outV.scalarValue)
       end if
     case FUNC_PHASE
-      ValueSetScalar(outV, CalcAtan2(ai, ar))
+      ValueSetScalarMaybeExact(outV, CalcAtan2(ai, ar))
     case FUNC_POLAR
       dim polarVals(0 to 1) as ScalarValue
-      polarVals(0).scalar = CalcHypot(ar, ai)
-      polarVals(1).scalar = CalcAtan2(ai, ar)
+      dim polarMag as EvalValue
+      dim polarAng as EvalValue
+      ValueSetScalarMaybeExact(polarMag, CalcHypot(ar, ai))
+      ValueSetScalarMaybeExact(polarAng, CalcAtan2(ai, ar))
+      polarVals(0) = polarMag.scalarValue
+      polarVals(1) = polarAng.scalarValue
       ValueSetArrayFromScalarValues(outV, polarVals())
     case FUNC_CART
       if Parser_SupportComplexNumbers then

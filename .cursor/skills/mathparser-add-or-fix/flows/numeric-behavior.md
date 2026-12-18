@@ -52,9 +52,10 @@ Every scalar comparison, ordering, or equality site must go through the shared e
 
 coding-standards owns the two-tier rule (provenance preserve vs float promote). Summary for numeric tests:
 
+- **Promote only when sure:** stamp exact int only when Bound H applies clearly, or when an extra verification such as reconstruct / double-check of the calculated result succeeded. Do not promote when uncertain or unverified.
 - **Bound H:** `B = 2^min(⌊mant/2⌋, intBits−1)` → baseline `2^26`. Only `makeScalarMaybeExact` / `ValueSetScalarMaybeExact` may promote a **computed** float to exact.
-- **May promote under H:** `1.5+1.5` → exact `3`; named trig snaps `0`/`±1`; small integer-valued float-op results with `|v| < B`.
-- **Must stay float (no exact metadata):** large integer-looking float products near mantissa loss, e.g. `(2**51-8)*((5/2)+1e-12)`; any float-op result with `|v| ≥ B` even if `v == trunc(v)`; non-integer input decimals (`1.5`).
+- **May promote under H:** `1.5+1.5` → exact `3`; `sqr(sqrt(27))` → exact `27`; named trig snaps `0`/`±1`; `asin(0)`, `cosh(0)`, `atan2(0,1)`, `phase(1)`; whole-unit converters such as `seconds(1:00)` → exact `60`; equal-bound `random(5,5)` → exact `5`; small integer-valued float-op results with `|v| < B`.
+- **Must stay float (no exact metadata):** large integer-looking float products near mantissa loss, e.g. `(2**51-8)*((5/2)+1e-12)`; any float-op result with `|v| ≥ B` even if `v == trunc(v)` (`sqr(sqrt(67108865))`, equal-bound `random(2**30,2**30)`); non-integer input decimals (`1.5`); `minutes(0:45)` → `0.75`.
 - **Provenance still exact at full SmInt/SmUInt range:** `1+1`, `sqrt(81)`, `hypot(3,4)`, all-exact `sum(1,2)`, `floor(1.7)`, digit-exact literals (`1`, `1.0`, `67108864.0`, `0.123e4`), and verified reconstruct including large unsigned bases (`pow(2**62,1/2)`, `pow((2**32-1)**2,1/2)`) — Bound H does not apply to that stamp. Non-perfect large roots stay float (`pow(2**63,1/2)`).
 
 ## `%` and `mod`
@@ -96,6 +97,7 @@ Operator `1:00%2` is `modulo operands must be integer values`. `mod(1+2i, 2)` is
 
 - `rand` / `random` are seeded from the clock at start-up.
 - C++ draws a full floating-point mantissa per call; keep Basic/C++ statistical contract (`random(a,a)` → `a`, range half-open) without putting RNG implementation text in USAGE.
+- Equal-bound `random` finishes through MaybeExact only. Do not copy the bound's exact metadata. `random(5,5)` is exact `5`; `random(2**30,2**30)` stays float because `|v| >= B`.
 
 ## Where else this lives
 

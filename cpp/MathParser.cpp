@@ -4018,12 +4018,6 @@ bool programIsScalarOnly(const std::vector<smartmath_internal::AstStatement>& pr
   return true;
 }
 
-void scalarMarkInexactFloat(EvalValue::ScalarValue& sv) {
-  sv.setExactSmIntValid(false);
-  sv.setExactSmUIntValid(false);
-  sv.scalarKind = ScalarKind::SmFloatingPoint;
-}
-
 bool tryApplyPostfixPercent(EvalContext& ctx, EvalValue& v, bool supportTimeValues, bool supportComplexNumbers) {
 #if SMARTMATH_TIME_VALUES
   if (supportTimeValues && v.scalarValue.scalarKind == ScalarKind::Time) {
@@ -4041,8 +4035,7 @@ bool tryApplyPostfixPercent(EvalContext& ctx, EvalValue& v, bool supportTimeValu
 #else
   (void)supportComplexNumbers;
 #endif
-  v.scalarValue.scalar /= 100.0;
-  scalarMarkInexactFloat(v.scalarValue);
+  v = makeScalarMaybeExact(v.scalarValue.scalar / 100.0);
   return true;
 }
 
@@ -5033,7 +5026,7 @@ void finishExactUIntSqrtOf(SmUInt radicandU, EvalValue& outV) {
   if (tryRoundFloatToSmUInt(r, n) && tryMulSmUIntChecked(n, n, sq) && sq == radicandU) {
     outV = makeScalarSmUIntPreferInt(n);
   } else {
-    outV = makeScalar(r);
+    outV = makeScalarMaybeExact(r);
   }
 }
 
@@ -5042,7 +5035,7 @@ void applySqrtScalarValue(const EvalValue::ScalarValue& sv, EvalValue& outV) {
   scalarRepairExactMetadata(s);
   const SmFloat r = std::sqrt(scalarNumericReal(s));
   if (!scalarHasExactIntegerPayload(s)) {
-    outV = makeScalar(r);
+    outV = makeScalarMaybeExact(r);
     return;
   }
   if (!std::isfinite(r)) {
@@ -5051,7 +5044,7 @@ void applySqrtScalarValue(const EvalValue::ScalarValue& sv, EvalValue& outV) {
   }
   SmUInt inpU = 0;
   if (!tryGetExactNonNegativeSmUIntFromScalar(s, inpU)) {
-    outV = makeScalar(r);
+    outV = makeScalarMaybeExact(r);
     return;
   }
   finishExactUIntSqrtOf(inpU, outV);
@@ -5335,7 +5328,7 @@ bool tryApplyRealScalarPowNegFractional(
     if (valueInt != kIntMin) {
       SmFloat realR = 0.0;
       if (tryPowFloatGuess(valueInt, leftS.scalar, p, realR)) {
-        outV = makeScalar(realR);
+        outV = makeScalarMaybeExact(realR);
         return true;
       }
     }
@@ -5344,7 +5337,7 @@ bool tryApplyRealScalarPowNegFractional(
   if (!std::isfinite(rootMag)) {
     return false;
   }
-  outV = makeScalar(-rootMag);
+  outV = makeScalarMaybeExact(-rootMag);
   return true;
 }
 
@@ -6284,9 +6277,9 @@ EvalValue negateEvalValue(const EvalValue& v) {
     if (u <= static_cast<SmUInt>(kIntMax)) {
       return makeScalarInt(-static_cast<SmInt>(u));
     }
-    return makeScalar(-static_cast<SmFloat>(u));
+    return makeScalarMaybeExact(-static_cast<SmFloat>(u));
   }
-  return makeScalar(-v.scalarValue.scalar);
+  return makeScalarMaybeExact(-v.scalarValue.scalar);
 }
 
 #if SMARTMATH_LAMBDA_FUNCTIONS
@@ -8042,15 +8035,15 @@ EvalValue evalValueFromTimeMs(BuiltinFunctionId id, SmInt ms) {
     return makeScalarInt(ms);
   }
   if (id == BuiltinFunctionId::Seconds) {
-    return makeScalar(static_cast<SmFloat>(ms) / 1000.0);
+    return makeScalarMaybeExact(static_cast<SmFloat>(ms) / 1000.0);
   }
   if (id == BuiltinFunctionId::Minutes) {
-    return makeScalar(static_cast<SmFloat>(ms) / 60000.0);
+    return makeScalarMaybeExact(static_cast<SmFloat>(ms) / 60000.0);
   }
   if (id == BuiltinFunctionId::Hours) {
-    return makeScalar(static_cast<SmFloat>(ms) / 3600000.0);
+    return makeScalarMaybeExact(static_cast<SmFloat>(ms) / 3600000.0);
   }
-  return makeScalar(static_cast<SmFloat>(ms) / 86400000.0);
+  return makeScalarMaybeExact(static_cast<SmFloat>(ms) / 86400000.0);
 }
 
 EvalValue mapTimeUnitOverArray(
@@ -8213,7 +8206,7 @@ bool tryApplyTimeBinaryScalars(
       ctx.fail(ParseErrorId::IncompatibleOperands);
       return true;
     }
-    outS = makeScalar(ratio);
+    outS = makeScalarMaybeExact(ratio);
     return true;
   }
   if (lt && !rt) {
@@ -13318,7 +13311,7 @@ bool MathParser::tryBuiltinRatioScalar(EvalContext& ctx, const EvalValue::Scalar
     arScale0 = 1.0;
   }
   if (std::fabs(ar) < RATIO_APPROX_EPS * arScale0) {
-    outV = makeScalar(0.0);
+    outV = makeScalarMaybeExact(0.0);
     return true;
   }
   {
@@ -14221,7 +14214,7 @@ MathParser::EvalValue MathParser::builtinScalarBinaryFamily(
   }
   switch (id) {
     case BuiltinFunctionId::Random:
-      return makeScalar(
+      return makeScalarMaybeExact(
           args[0].scalarValue.scalar + (args[1].scalarValue.scalar - args[0].scalarValue.scalar) *
               randomUnitScalar());
     default:
@@ -14668,35 +14661,35 @@ EvalValue applyUnaryBuiltin(
       if (std::isfinite(tr) && (tr == 0.0 || tr == 1.0 || tr == -1.0)) {
         return makeScalarInt(static_cast<SmInt>(tr));
       }
-      return makeScalar(tr);
+      return makeScalarMaybeExact(tr);
     }
     case UnaryScalarKind::InverseTrig:
       if (id == BuiltinFunctionId::Asin) {
-        return makeScalar(std::asin(x));
+        return makeScalarMaybeExact(std::asin(x));
       }
       if (id == BuiltinFunctionId::Acos) {
-        return makeScalar(std::acos(x));
+        return makeScalarMaybeExact(std::acos(x));
       }
-      return makeScalar(std::atan(x));
+      return makeScalarMaybeExact(std::atan(x));
     case UnaryScalarKind::HyperbolicTrig:
       if (id == BuiltinFunctionId::Sinh) {
-        return makeScalar(std::sinh(x));
+        return makeScalarMaybeExact(std::sinh(x));
       }
       if (id == BuiltinFunctionId::Cosh) {
-        return makeScalar(std::cosh(x));
+        return makeScalarMaybeExact(std::cosh(x));
       }
-      return makeScalar(std::tanh(x));
+      return makeScalarMaybeExact(std::tanh(x));
     case UnaryScalarKind::InverseHyperbolicTrig:
       if (id == BuiltinFunctionId::Acosh) {
-        return makeScalar(std::acosh(x));
+        return makeScalarMaybeExact(std::acosh(x));
       }
       if (id == BuiltinFunctionId::Asinh) {
         if (std::fabs(x) > kLargeMagnitudeMin && std::isfinite(x)) {
-          return makeScalar(std::copysign(std::log(std::fabs(x)) + std::log(2.0), x));
+          return makeScalarMaybeExact(std::copysign(std::log(std::fabs(x)) + std::log(2.0), x));
         }
-        return makeScalar(std::asinh(x));
+        return makeScalarMaybeExact(std::asinh(x));
       }
-      return makeScalar(std::atanh(x));
+      return makeScalarMaybeExact(std::atanh(x));
     case UnaryScalarKind::Exp:
       return makeScalarMaybeExact(std::exp(x));
     case UnaryScalarKind::Ln:
@@ -14710,7 +14703,7 @@ EvalValue applyUnaryBuiltin(
       if (tryApplySqrExactScalar(sv, sqrOut)) {
         return sqrOut;
       }
-      return makeScalar(x * x);
+      return makeScalarMaybeExact(x * x);
     }
     case UnaryScalarKind::Rounding:
       return calcRoundingFn(id, sv);
