@@ -437,17 +437,17 @@ bool parenGroupMayStartNestTower(const char* openParen) {
       ++p;
       continue;
     }
-    if (depth == 0 && (c == '+' || c == '-' || c == '~') && !sawAtom) {
-      ++p;
-      continue;
-    }
-    if (depth == 0 && sawAtom &&
-        (c == ',' || c == '+' || c == '-' || c == '*' || c == '/' || c == '%' ||
-         c == '&' || c == '|' || c == '^' || c == '<' || c == '>' || c == '=' ||
-         c == '!' || c == '~')) {
-      return false;
-    }
     if (depth == 0) {
+      if (!sawAtom) {
+        if (c == '+' || c == '-' || c == '~') {
+          ++p;
+          continue;
+        }
+      } else if (c == ',' || c == '+' || c == '-' || c == '*' || c == '/' || c == '%' ||
+                 c == '&' || c == '|' || c == '^' || c == '<' || c == '>' || c == '=' ||
+                 c == '!' || c == '~') {
+        return false;
+      }
       sawAtom = true;
     }
     ++p;
