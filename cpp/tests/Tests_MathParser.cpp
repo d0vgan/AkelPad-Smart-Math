@@ -6455,7 +6455,9 @@ static const ParityBasicCase kParityBasicFromSmokeCases[] = {
     {ParityBasicCase::Kind::ErrorContains, "cola=(1,2,3,4,5,6,7,8); cola[(uu:vv)]", "unexpected colon"} ,
     {ParityBasicCase::Kind::Expected, "cola=(1,2,3,4,5,6,7,8); colu=1; colv=4; colz=2; cola[colu:colv:colz]", "(2, 4)"} ,
     {ParityBasicCase::Kind::ErrorContains, "cola=(1,2,3,4,5,6,7,8); colu=1; colv=4; colz=2; cola[(colu:colv:colz)]", "unexpected colon"} ,
+#if SMARTMATH_TIME_VALUES
     {ParityBasicCase::Kind::Expected, "(1:4:2)", "01:04:02"} ,
+#endif
     {ParityBasicCase::Kind::Expected, "cola=(1,2,3,4,5,6,7,8); cola[1:4:2]", "(2, 4)"} ,
     {ParityBasicCase::Kind::ErrorContains, "iif(1, uu:vv, 2)", "unexpected colon"} ,
     {ParityBasicCase::Kind::ErrorContains, "colu=5; iif(1, colu 1, 9)", "unexpected token"} ,
@@ -6467,7 +6469,9 @@ static const ParityBasicCase kParityBasicFromSmokeCases[] = {
 #endif
     {ParityBasicCase::Kind::ErrorContains, ":vv", "unexpected token"} ,
     {ParityBasicCase::Kind::ErrorContains, "(::)", "unexpected token"} ,
+#if SMARTMATH_TIME_VALUES
     {ParityBasicCase::Kind::ErrorContains, "(1:vv)", "time literal: empty segment between colons"} ,
+#endif
     {ParityBasicCase::Kind::ErrorContains, "hcol(x)=(uu:vv)", "unexpected colon"} ,
     {ParityBasicCase::Kind::ErrorContains, "len((uu:vv))", "unexpected colon"} ,
     {ParityBasicCase::Kind::Expected, "cola=(1,2,3,4,5,6,7,8); colu=1; colv=4; colz=2; (cola[colu:colv:colz])", "(2, 4)"} ,
