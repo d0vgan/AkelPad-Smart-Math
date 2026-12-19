@@ -1836,6 +1836,12 @@ private function TryFindBuiltinFunctionId(byref nameText as String) as Integer
   return NameLookupFind(BuiltinFnLookupKeys(), BuiltinFnLookupIds(), nameText)
 end function
 
+'' Lowercase copy only when ``n`` still has ASCII upper case. Already-lowercase text is reused.
+private function LowerIdentCopyIfNeeded(byref n as String) as String
+  if IdentHasUpperAscii(n) then return lcase(n)
+  return n
+end function
+
 private function IsOpKeyword(byref nameText as String, byval id as OperatorNameId) as Boolean
   return lcase(nameText) = OpName(id)
 end function
@@ -1878,7 +1884,7 @@ private function HasBuiltinFlag(byval id as Integer, byval flagMask as UInteger)
 end function
 
 private function IsUnaryBuiltin(byref fn as String) as Boolean
-  dim id as Integer = TryFindBuiltinFunctionId(lcase(fn))
+  dim id as Integer = TryFindBuiltinFunctionId(fn)
   return HasBuiltinFlag(id, BUILTIN_FLAG_UNARY)
 end function
 
@@ -3530,6 +3536,65 @@ private function FormatScalarValueForText( _
   return FormatScalarExactOrFloatText(sv)
 end function
 
+'' Copy ``src`` bytes into ``dst[dstPos..]``. Reject NULL pointers, a negative cursor,
+'' and any write that would land past ``dstCap``. Empty ``src`` is a no-op.
+private sub CopyStringBytesToPtr(byval dst as UByte ptr, byval dstCap as Integer, byref dstPos as Integer, byref src as String)
+  dim n as Integer = Len(src)
+  if n <= 0 then exit sub
+  if dst = 0 orelse dstCap <= 0 then exit sub
+  if dstPos < 0 orelse dstPos > dstCap then exit sub
+  dim sp as UByte ptr = cast(UByte ptr, StrPtr(src))
+  if sp = 0 then exit sub
+  if n > dstCap - dstPos then n = dstCap - dstPos
+  dim i as Integer
+  for i = 0 to n - 1
+    dst[dstPos] = sp[i]
+    dstPos += 1
+  next i
+end sub
+
+'' One allocation: ``(part0<sep>part1...)``. Empty list -> ``()``.
+private function JoinParenSeparatedParts(parts() as String, byval partCount as Integer, byref sep as String) as String
+  if partCount <= 0 then return "()"
+  dim sepLen as Integer = Len(sep)
+  dim total as Integer = 2
+  dim i as Integer
+  for i = 0 to partCount - 1
+    total += Len(parts(i))
+    if i > 0 then total += sepLen
+  next i
+  if total < 2 then return "()"
+  dim outText as String = Space(total)
+  dim dst as UByte ptr = cast(UByte ptr, StrPtr(outText))
+  if dst = 0 then
+    dim fallback as String = "("
+    for i = 0 to partCount - 1
+      if i > 0 then fallback &= sep
+      fallback &= parts(i)
+    next i
+    fallback &= ")"
+    return fallback
+  end if
+  dim dstPos as Integer = 0
+  dst[dstPos] = CHAR_LPAREN
+  dstPos = 1
+  for i = 0 to partCount - 1
+    if i > 0 then CopyStringBytesToPtr(dst, total, dstPos, sep)
+    CopyStringBytesToPtr(dst, total, dstPos, parts(i))
+  next i
+  if dstPos <> total - 1 then
+    dim incomplete as String = "("
+    for i = 0 to partCount - 1
+      if i > 0 then incomplete &= sep
+      incomplete &= parts(i)
+    next i
+    incomplete &= ")"
+    return incomplete
+  end if
+  dst[dstPos] = CHAR_RPAREN
+  return outText
+end function
+
 private function ValueToString(byref v as EvalValue) as String
   if v.kind = VK_SCALAR then
     return FormatScalarValueForText( _
@@ -3539,15 +3604,18 @@ private function ValueToString(byref v as EvalValue) as String
     return ""
   end if
 
-  dim s as String = "("
+  dim lo as Integer = lbound(v.arr)
+  dim hi as Integer = ubound(v.arr)
+  if hi < lo then return "()"
+  dim partCount as Integer = hi - lo + 1
+  dim parts() as String
+  redim parts(0 to partCount - 1)
   dim i as Integer
-  for i = lbound(v.arr) to ubound(v.arr)
-    if i > lbound(v.arr) then s &= ", "
-    s &= FormatScalarValueForText( _
+  for i = lo to hi
+    parts(i - lo) = FormatScalarValueForText( _
       v.arr(i), v.renderBase, v.renderUnsigned, FALSE, ScalarIsTime(v.arr(i)))
   next i
-  s &= ")"
-  return s
+  return JoinParenSeparatedParts(parts(), partCount, FB_STR_COMMA)
 end function
 
 '' FreeBASIC StrPtr("") is NULL; keep a durable NUL so stream walks never deref NULL.
@@ -3581,6 +3649,22 @@ end function
 private function ToLowerCaseChar(byval c as UByte) as UByte
   if c >= CHAR_A andalso c <= CHAR_Z then return c + 32
   return c
+end function
+
+'' Case-insensitive ident compare. Rejects NULL StrPtr on a non-empty string.
+private function IdentEqualsNoCase(byref nameText as String, byref lit as String) as Boolean
+  dim n1 as Integer = Len(nameText)
+  dim n2 as Integer = Len(lit)
+  if n1 <> n2 then return FALSE
+  if n1 <= 0 then return TRUE
+  dim p1 as UByte ptr = cast(UByte ptr, StrPtr(nameText))
+  dim p2 as UByte ptr = cast(UByte ptr, StrPtr(lit))
+  if p1 = 0 orelse p2 = 0 then return FALSE
+  dim i as Integer
+  for i = 0 to n1 - 1
+    if ToLowerCaseChar(p1[i]) <> ToLowerCaseChar(p2[i]) then return FALSE
+  next i
+  return TRUE
 end function
 
 '' Copy [pStart, pEnd) into one FB string. Reject NULL ends and a reversed span.
@@ -5776,7 +5860,7 @@ private sub BindParamsShadow(paramNames() as string, byval paramBase as Integer,
     dim vIdx as Integer = FindVariableIndex(pName)
     if vIdx >= 0 then
       oldExists(i) = TRUE
-      oldValues(i) = variables(vIdx).value
+      ValueAssignEval(oldValues(i), variables(vIdx).value)
     else
       oldExists(i) = FALSE
     end if
@@ -6342,7 +6426,7 @@ private function EvaluateUserFunction(byref fnName as String, args() as EvalValu
 
   if NestCheckEvalDepth(fnName) = FALSE then return TRUE
 
-  dim lowNm as String = lcase(fnName)
+  dim lowNm as String = LowerIdentCopyIfNeeded(fnName)
   if UdfRecursionNameBlocked(fnName, lowNm) then return TRUE
   if gSession.udfCallStackSp >= BoundEvalDepthMaxEffective() orelse gSession.udfCallStackSp >= UDF_CALL_STACK_MAX then
     SetParseErrorById(PARSE_ERR_USER_FUNCTION_CALL_STACK_OVERFLOW)
@@ -9534,7 +9618,7 @@ end sub
 
 private sub AppendEvalArg(args() as EvalValue, byref argsCount as Integer, byref argsCap as Integer, byref value as EvalValue)
   EnsureEvalArgsCapacity(args(), argsCount, argsCap)
-  args(argsCount) = value
+  ValueAssignEval(args(argsCount), value)
   argsCount += 1
 end sub
 
@@ -10239,7 +10323,7 @@ private function InvokeUnaryFunctionOnElement(byref funcName as String, byref el
   args(0).kind = VK_SCALAR
   args(0).scalarValue = elem
   args(0).flags = 0
-  dim fnId as Integer = TryFindBuiltinFunctionId(lcase(funcName))
+  dim fnId as Integer = TryFindBuiltinFunctionId(funcName)
   if fnId < 0 then
     dim ok as Boolean = EvaluateUserFunction(funcName, args(), outV)
     if ok then return TRUE
@@ -10732,7 +10816,7 @@ private function NestHoPushUdf(byval fr as NestHoContFrame ptr, byref elem as Sc
     SetExactArgCountError(fnName, pCount, 1)
     return FALSE
   end if
-  dim lowNm as String = lcase(fnName)
+  dim lowNm as String = LowerIdentCopyIfNeeded(fnName)
   if UdfRecursionNameBlocked(fnName, lowNm) then return FALSE
   dim la(0 to 0) as EvalValue
   la(0).kind = VK_SCALAR
@@ -10747,7 +10831,7 @@ private function NestHoStartElement(byval fr as NestHoContFrame ptr) as Boolean
     return NestHoPushLambda(fr, elem)
   end if
   dim fnName as String = fr->hoFnArg.funcRefName
-  dim fnId as Integer = TryFindBuiltinFunctionId(lcase(fnName))
+  dim fnId as Integer = TryFindBuiltinFunctionId(fnName)
   if fnId < 0 then
     return NestHoPushUdf(fr, elem)
   end if
@@ -12074,7 +12158,7 @@ private function ParseCallInIifSyntaxCheck(byref fnName as String) as EvalValue
   dim args() as EvalValue
   dim argsCount as Integer = 0
   dim argsCap as Integer = 0
-  dim fnLower as String = lcase(fnName)
+  dim fnLower as String = LowerIdentCopyIfNeeded(fnName)
   if fnLower = FB_STR_SORTBY orelse fnLower = FB_STR_FILTER then
     dim expectsOne as String
     dim expectsUnary as String
@@ -12086,7 +12170,7 @@ private function ParseCallInIifSyntaxCheck(byref fnName as String) as EvalValue
   if TryConsumeClosingParenOrSetError() = FALSE then return outV
   if NestParseStopped() then return outV
 
-  dim fnId as Integer = TryFindBuiltinFunctionId(fnLower)
+  dim fnId as Integer = TryFindBuiltinFunctionId(fnName)
   dim skipArity as Boolean = FALSE
   if argsCount > 0 then
     dim argI as Integer
@@ -12319,14 +12403,14 @@ private function ParseFunctionCall(byref fnName as String) as EvalValue
   gSession.pStream += 1
   SkipSpaces()
   if TrySetIncompleteOpenedFunctionCallHint(fnName) then return outV
-  if lcase(fnName) = FB_STR_IIF then return ParseIifCall()
-  if lcase(fnName) = FB_STR_ISINSTANCE then return ParseIsInstanceCall()
+  if IdentEqualsNoCase(fnName, FB_STR_IIF) then return ParseIifCall()
+  if IdentEqualsNoCase(fnName, FB_STR_ISINSTANCE) then return ParseIsInstanceCall()
   if gSession.syntaxCheckDepth > 0 then return ParseCallInIifSyntaxCheck(fnName)
 
   dim args() as EvalValue
   dim argsCount as Integer = 0
   dim argsCap as Integer = 0
-  dim fnLower as String = lcase(fnName)
+  dim fnLower as String = LowerIdentCopyIfNeeded(fnName)
   if fnLower = FB_STR_SORTBY orelse fnLower = FB_STR_FILTER then
     dim expectsOne as String
     dim expectsUnary as String
@@ -12345,8 +12429,7 @@ private function ParseFunctionCall(byref fnName as String) as EvalValue
     redim preserve args(0 to argsCount - 1)
   end if
 
-  dim fn as String = fnLower
-  dim fnId as Integer = TryFindBuiltinFunctionId(fn)
+  dim fnId as Integer = TryFindBuiltinFunctionId(fnName)
   if GetBuiltinCategory(fnId) = BC_SORTBY then
     TryBuiltinSortby(fnName, args(), outV)
   elseif GetBuiltinCategory(fnId) = BC_FILTER then
@@ -12694,7 +12777,7 @@ private function ParseFactor() as EvalValue
       dim elemCap as Integer = 8
       dim elemCount as Integer = 1
       redim elems(0 to elemCap - 1)
-      elems(0) = firstVal
+      ValueAssignEval(elems(0), firstVal)
       dim hasComma as Boolean = TRUE
       do
         if TryConsumeCommaArgSeparator(hasComma) = FALSE then return n
@@ -12705,7 +12788,7 @@ private function ParseFactor() as EvalValue
           elemCap *= 2
           redim preserve elems(0 to elemCap - 1)
         end if
-        elems(elemCount) = nextVal
+        ValueAssignEval(elems(elemCount), nextVal)
         elemCount += 1
         SkipSpaces()
         if gSession.pStream[0] <> CHAR_COMMA andalso gSession.pStream[0] <> CHAR_RPAREN then
@@ -13535,6 +13618,60 @@ private function IsStmtUdfDefinitionAt(byref stmt as String) as Boolean
   return isUdfDef
 end function
 
+'' Copy ``exprInput[start1, end1Exclusive)`` with FB ``trim`` (spaces only).
+'' ``leadWs`` counts leading SPACE/TAB on the raw span, matching the previous Mid walk.
+'' Rejects a reversed or out-of-range span. A NULL StrPtr falls back to Mid/trim.
+private sub CopyTrimmedExprSpan(byref exprInput as String, byval start1 as Integer, byval end1Exclusive as Integer, byref outStmt as String, byref leadWs as Integer)
+  outStmt = ""
+  leadWs = 0
+  dim n as Integer = Len(exprInput)
+  if start1 < 1 then start1 = 1
+  if end1Exclusive > n + 1 then end1Exclusive = n + 1
+  if end1Exclusive < start1 then exit sub
+  dim raw0 as Integer = start1 - 1
+  dim raw1 as Integer = end1Exclusive - 1
+  if raw0 < 0 then raw0 = 0
+  if raw1 > n then raw1 = n
+  if raw0 >= raw1 then exit sub
+
+  dim p as UByte ptr = cast(UByte ptr, StrPtr(exprInput))
+  if p = 0 then
+    dim rawStmt as String = Mid(exprInput, raw0 + 1, raw1 - raw0)
+    outStmt = Trim(rawStmt)
+    while leadWs < Len(rawStmt)
+      dim wsCh as UByte = rawStmt[leadWs]
+      if wsCh = CHAR_SPACE orelse wsCh = CHAR_TAB then
+        leadWs += 1
+      else
+        exit while
+      end if
+    wend
+    exit sub
+  end if
+
+  dim i as Integer = raw0
+  while i < raw1
+    dim leadCh as UByte = p[i]
+    if leadCh = CHAR_SPACE orelse leadCh = CHAR_TAB then
+      leadWs += 1
+      i += 1
+    else
+      exit while
+    end if
+  wend
+
+  dim t0 as Integer = raw0
+  dim t1 as Integer = raw1
+  while t0 < t1 andalso p[t0] = CHAR_SPACE
+    t0 += 1
+  wend
+  while t1 > t0 andalso p[t1 - 1] = CHAR_SPACE
+    t1 -= 1
+  wend
+  if t0 < 0 orelse t1 > n orelse t0 >= t1 then exit sub
+  outStmt = Mid(exprInput, t0 + 1, t1 - t0)
+end sub
+
 private function TryEvaluateTopLevelStatements(byref exprInput as String, byref result as SmFloat, byref resultText as String, byref isArray as Boolean, byref handled as Boolean, byval needResultText as Boolean) as Boolean
   handled = FALSE
   if instr(exprInput, ";") <= 0 then return TRUE
@@ -13545,7 +13682,9 @@ private function TryEvaluateTopLevelStatements(byref exprInput as String, byref 
   dim scanBrace as Integer = 0
   dim scanP as ZString ptr = StrPtr(exprInput)
   if scanP = 0 then return TRUE
-  while scanP[0] <> CHAR_NUL
+  dim scanStart as ZString ptr = scanP
+  dim scanN as Integer = Len(exprInput)
+  while scanP <> 0 andalso (scanP - scanStart) >= 0 andalso (scanP - scanStart) < scanN andalso scanP[0] <> CHAR_NUL
     dim sch as UByte = scanP[0]
     if IsTopLevelStatementSeparatorChar(sch, scanParen, scanBracket, scanBrace) then
       hasTopLevelSep = TRUE
@@ -13562,11 +13701,17 @@ private function TryEvaluateTopLevelStatements(byref exprInput as String, byref 
   dim depthBracket as Integer = 0
   dim depthBrace as Integer = 0
   dim hasPrevStmtResult as Boolean = FALSE
+  dim exprN as Integer = Len(exprInput)
+  dim exprP as UByte ptr = cast(UByte ptr, StrPtr(exprInput))
   dim iStmt as Integer
-  for iStmt = 1 to len(exprInput) + 1
+  for iStmt = 1 to exprN + 1
     dim chByte as UByte
-    if iStmt <= len(exprInput) then
-      chByte = exprInput[iStmt - 1]
+    if iStmt <= exprN then
+      if exprP = 0 orelse iStmt < 1 then
+        chByte = 0
+      else
+        chByte = exprP[iStmt - 1]
+      end if
     else
       chByte = CHAR_SEMICOLON
     end if
@@ -13578,31 +13723,17 @@ private function TryEvaluateTopLevelStatements(byref exprInput as String, byref 
     end if
 
     if isStmtSep then
-      dim rawStmtLen as Integer = iStmt - stmtStart
-      dim rawStmt as String
-      if rawStmtLen > 0 then
-        rawStmt = mid(exprInput, stmtStart, rawStmtLen)
-      else
-        rawStmt = ""
-      end if
-      dim stmt as String = trim(rawStmt)
+      dim stmt as String
+      dim leadWs as Integer = 0
+      CopyTrimmedExprSpan(exprInput, stmtStart, iStmt, stmt, leadWs)
       if stmt = "" then
         ' Trailing ';' already flushed the last statement; artificial EOF has nothing left.
-        if iStmt > len(exprInput) andalso stmtStart > len(exprInput) then
+        if iStmt > exprN andalso stmtStart > exprN then
           exit for
         end if
         SetEmptyStatementError()
         return FALSE
       end if
-      dim leadWs as Integer = 0
-      while leadWs < len(rawStmt)
-        dim wsCh as UByte = rawStmt[leadWs]
-        if wsCh = CHAR_SPACE orelse wsCh = CHAR_TAB then
-          leadWs += 1
-        else
-          exit while
-        end if
-      wend
       dim savedBaseCol as Integer = gSession.errorBaseCol
       gSession.errorBaseCol = stmtStart + leadWs
       dim isSemicolon as Boolean = iStmt <= len(exprInput) andalso chByte = CHAR_SEMICOLON

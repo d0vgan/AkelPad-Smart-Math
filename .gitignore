@@ -4,6 +4,7 @@
 *.exe
 *.zip
 *.nativecodeanalysis.xml
+*.log
 tools/backup/*
 tools/__pycache__/*
 tools/_site/

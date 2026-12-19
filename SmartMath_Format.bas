@@ -557,14 +557,67 @@ private function FormatRawScalarForDisplayContext(byref s as RawScalar) as Strin
   return FormatRawScalarDisplay(s)
 end function
 
-private function FormatRawArrayBody(byref r as RawResult) as String
-  dim outText as String = "("
+'' Copy ``src`` bytes into ``dst[dstPos..]``. Reject NULL pointers, a negative cursor,
+'' and any write that would land past ``dstCap``. Empty ``src`` is a no-op.
+private sub CopyFormatStringBytesToPtr(byval dst as UByte ptr, byval dstCap as Integer, byref dstPos as Integer, byref src as String)
+  dim n as Integer = Len(src)
+  if n <= 0 then exit sub
+  if dst = 0 orelse dstCap <= 0 then exit sub
+  if dstPos < 0 orelse dstPos > dstCap then exit sub
+  dim sp as UByte ptr = cast(UByte ptr, StrPtr(src))
+  if sp = 0 then exit sub
+  if n > dstCap - dstPos then n = dstCap - dstPos
   dim i as Integer
-  for i = 0 to ubound(r.arr)
-    if i > 0 then outText &= Config_GetArrayOutputSep() & " "
-    outText &= FormatRawScalarForDisplayContext(r.arr(i))
+  for i = 0 to n - 1
+    dst[dstPos] = sp[i]
+    dstPos += 1
   next i
-  outText &= ")"
+end sub
+
+private function FormatRawArrayBody(byref r as RawResult) as String
+  dim hi as Integer = ubound(r.arr)
+  if hi < 0 then return "()"
+  dim partCount as Integer = hi + 1
+  dim parts() as String
+  redim parts(0 to partCount - 1)
+  dim sep as String = Config_GetArrayOutputSep() & " "
+  dim sepLen as Integer = Len(sep)
+  dim total as Integer = 2
+  dim i as Integer
+  for i = 0 to hi
+    parts(i) = FormatRawScalarForDisplayContext(r.arr(i))
+    total += Len(parts(i))
+    if i > 0 then total += sepLen
+  next i
+  if total < 2 then return "()"
+  dim outText as String = Space(total)
+  dim dst as UByte ptr = cast(UByte ptr, StrPtr(outText))
+  if dst = 0 then
+    dim fallback as String = "("
+    for i = 0 to hi
+      if i > 0 then fallback &= sep
+      fallback &= parts(i)
+    next i
+    fallback &= ")"
+    return fallback
+  end if
+  dim dstPos as Integer = 0
+  dst[dstPos] = 40
+  dstPos = 1
+  for i = 0 to hi
+    if i > 0 then CopyFormatStringBytesToPtr(dst, total, dstPos, sep)
+    CopyFormatStringBytesToPtr(dst, total, dstPos, parts(i))
+  next i
+  if dstPos <> total - 1 then
+    dim incomplete as String = "("
+    for i = 0 to hi
+      if i > 0 then incomplete &= sep
+      incomplete &= parts(i)
+    next i
+    incomplete &= ")"
+    return incomplete
+  end if
+  dst[dstPos] = 41
   return outText
 end function
 
