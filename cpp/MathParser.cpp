@@ -416,17 +416,15 @@ bool parenGroupMayStartNestTower(const char* openParen) {
   int depth = 0;
   bool sawInnerNest = false;
   bool sawAtom = false;
-  while (*p != '\0') {
+  for (; *p != '\0'; ++p) {
     const char c = *p;
     if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-      ++p;
       continue;
     }
     if (c == '(' || c == '[') {
       sawInnerNest = true;
-      ++depth;
       sawAtom = true;
-      ++p;
+      ++depth;
       continue;
     }
     if (c == ')' || c == ']') {
@@ -434,13 +432,11 @@ bool parenGroupMayStartNestTower(const char* openParen) {
         return sawInnerNest;
       }
       --depth;
-      ++p;
       continue;
     }
     if (depth == 0) {
       if (!sawAtom) {
         if (c == '+' || c == '-' || c == '~') {
-          ++p;
           continue;
         }
       } else if (c == ',' || c == '+' || c == '-' || c == '*' || c == '/' || c == '%' ||
@@ -450,7 +446,6 @@ bool parenGroupMayStartNestTower(const char* openParen) {
       }
       sawAtom = true;
     }
-    ++p;
   }
   return true;
 }
