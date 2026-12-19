@@ -22,7 +22,7 @@ set MSSDK=%ProgramFiles(x86)%\Microsoft SDKs\Windows\v7.1A
 set PATH=%MSSDK%\bin;%PATH%
 
 set SMARTMATH_FLAGS=/DSMARTMATH_COMPLEX_NUMBERS=0 /DSMARTMATH_TIME_VALUES=0 /DSMARTMATH_LAMBDA_FUNCTIONS=0 /DSMARTMATH_FACTORINT=0
-cl %SMARTMATH_FLAGS% /O2 /EHsc /I. tests\PerfHotPath_MathParser.cpp MathParser.cpp MathParserFactorInt.cpp MathParserRawResult.cpp /Fe:PerfHotPath_MathParser.exe
+cl %SMARTMATH_FLAGS% /cgthreads2 /O2 /EHsc /I. tests\PerfHotPath_MathParser.cpp MathParser.cpp MathParserFactorInt.cpp MathParserRawResult.cpp /Fe:PerfHotPath_MathParser.exe
 if errorlevel 1 exit /b 1
 del /q PerfHotPath_MathParser.obj MathParser.obj MathParserComplex.obj MathParserFactorInt.obj MathParserRawResult.obj >nul 2>&1
 
