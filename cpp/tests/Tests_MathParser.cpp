@@ -4905,6 +4905,96 @@ std::vector<TestCase> buildRegressionCases() {
               }});
 #endif
 
+  t.push_back({"concern-exact: range/median/floor keep digits above 2^53", [](std::string& why) {
+                MathParser p;
+                static const struct {
+                  const char* expr;
+                  const char* expect;
+                } kRows[] = {
+                    {"range(9223372036854775807, 9223372036854775810)",
+                     "(9223372036854775807, 9223372036854775808, 9223372036854775809)"},
+                    {"median(9007199254740993, 9007199254740995, 1.5)", "9007199254740993"},
+                    {"median(9007199254740993, 9007199254740995)", "9007199254740994"},
+                    {"hex(floor(2**63))", "0x8000000000000000"},
+                    {"uhex((-1)&2**63)", "0x8000000000000000"},
+                    {"ratio(1/3)", "1/3"},
+                    {"median(1, 3)", "2"},
+                    {"median(1, 2)", "1.5"},
+                };
+                for (const auto& row : kRows) {
+                  p.parseAndEvaluate(row.expr);
+                  if (!p.getError().empty()) {
+                    why = std::string(row.expr) + ": " + p.getError();
+                    return false;
+                  }
+                  if (p.getResult() != row.expect) {
+                    why = std::string(row.expr) + " -> " + p.getResult() + " (want " + row.expect + ")";
+                    return false;
+                  }
+                }
+                return true;
+              }});
+  t.push_back({"concern-exact: expression length cap 32760", [](std::string& why) {
+                MathParser p;
+                const std::string tooLong(32761, '1');
+                p.parseAndEvaluate(tooLong);
+                if (p.getError().find("expression is too long") == std::string::npos) {
+                  why = "expected too long, got: " + p.getError();
+                  return false;
+                }
+                std::string maxOk = "1";
+                maxOk.append(32759, ' ');
+                if (maxOk.size() != 32760) {
+                  why = "length fixture mismatch";
+                  return false;
+                }
+                return expectEval(p, maxOk, "1", why);
+              }});
+#if SMARTMATH_COMPLEX_NUMBERS
+  t.push_back({"concern-exact: compiled i is rebound after complex support is disabled", [](std::string& why) {
+                MathParser p;
+                p.setSupportComplexNumbers(true);
+                if (!p.compile("i")) {
+                  why = "compile i failed: " + p.getError();
+                  return false;
+                }
+                p.evaluate();
+                if (!p.getError().empty()) {
+                  why = p.getError();
+                  return false;
+                }
+                p.setSupportComplexNumbers(false);
+                p.evaluate();
+                if (p.getError().empty()) {
+                  why = "expected error after disabling complex support";
+                  return false;
+                }
+                return true;
+              }});
+#endif
+#if SMARTMATH_TIME_VALUES
+  t.push_back({"concern-exact: compiled second is rebound after time support is disabled", [](std::string& why) {
+                MathParser p;
+                p.setSupportTimeValues(true);
+                if (!p.compile("second")) {
+                  why = "compile second failed: " + p.getError();
+                  return false;
+                }
+                p.evaluate();
+                if (!p.getError().empty()) {
+                  why = p.getError();
+                  return false;
+                }
+                p.setSupportTimeValues(false);
+                p.evaluate();
+                if (p.getError().empty()) {
+                  why = "expected error after disabling time support";
+                  return false;
+                }
+                return true;
+              }});
+#endif
+
   return t;
 }
 
@@ -6568,6 +6658,13 @@ static const ParityBasicCase kParityBasicFromSmokeCases[] = {
     {ParityBasicCase::Kind::ErrorContains, "len((uu:vv))", "unexpected colon"} ,
     {ParityBasicCase::Kind::Expected, "cola=(1,2,3,4,5,6,7,8); colu=1; colv=4; colz=2; (cola[colu:colv:colz])", "(2, 4)"} ,
     {ParityBasicCase::Kind::ErrorContains, "iif(0, uu:vv, 9)", "unexpected colon"} ,
+    {ParityBasicCase::Kind::Expected, "range(9223372036854775808, 9223372036854775808)", "()"} ,
+    {ParityBasicCase::Kind::ErrorContains, "range(0, 2**63)", "range() produces too many values"} ,
+    {ParityBasicCase::Kind::ErrorContains, "range(2**63, 0, -1)", "range() produces too many values"} ,
+    {ParityBasicCase::Kind::ErrorContains, "repeat(1, 2**63)", "repeat() produces too many values"} ,
+    {ParityBasicCase::Kind::Expected, "repeat((), 2**63)", "()"} ,
+    {ParityBasicCase::Kind::Expected, "repeat(1, 3)", "(1, 1, 1)"} ,
+    {ParityBasicCase::Kind::Expected, "fact(2**63)", "inf"} ,
 };
 
 static const ParityBasicCase kParityTimeFromSmokeCases[] = {
@@ -7022,6 +7119,21 @@ std::vector<TestCase> buildTimeValuesSupportOptionCases() {
                  p.setSupportTimeValues(false);
                  return expectEval(p, "isinstance(1, time)", "0", why);
                }});
+  t.push_back({"time-opt: even median uses exact milliseconds and half-away rounding",
+               [](std::string& why) {
+                 MathParser p;
+                 p.setSupportTimeValues(true);
+                 p.parseAndEvaluate("median(0:00.001, 0:00.002)");
+                 if (!p.getError().empty() || p.getResult() != "00:00.002") {
+                   why = std::string("got ") + p.getResult() + " err=" + p.getError();
+                   return false;
+                 }
+                 return expectEval(
+                     p,
+                     "median(9007199254740992ms, 9007199254740994ms) = 9007199254740993ms",
+                     "1",
+                     why);
+               }});
 #endif
   return t;
 }
@@ -7440,6 +7552,12 @@ std::vector<TestCase> buildComplexNumberSupportOptionCases() {
                    return false;
                  }
                  if (!expectEval(p, "fact(1/0)", "nan", why)) return false;
+                 if (!expectEval(p, "fact(2**63)", "nan", why)) return false;
+                 p.parseAndEvaluate("hex(imag(floor(0+9223372036854775808*i)))");
+                 if (!p.getError().empty() || p.getResult() != "0x8000000000000000") {
+                   why = std::string("imag uint floor: ") + p.getResult() + " err=" + p.getError();
+                   return false;
+                 }
                  if (!expectEval(p, "fact(5)", "120", why)) return false;
                  if (!expectEvalErrorContains(p, "fact(-1)", "fact() expects a non-negative integer", why)) return false;
                  if (!expectEval(p, "abs(imag(exp(1e-14i))-1e-14)<1e-20", "1", why)) return false;

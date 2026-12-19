@@ -967,6 +967,9 @@ private sub ScalarSplitCartesianParts(byref scalarV as ScalarValue, byval ar as 
       imOnly.exactUIntValid = TRUE
       imOnly.exactUInt = scalarV.imagExactUInt
     end if
+  elseif ScalarImagExactSmUIntValid(scalarV) then
+    imOnly.exactUIntValid = TRUE
+    imOnly.exactUInt = scalarV.imagExactUInt
   end if
   svIm = imOnly
 end sub
@@ -1100,7 +1103,7 @@ private function ApplyUnaryComplexSupportScalars(byval fnId as Integer, byref sc
       if Parser_SupportComplexNumbers = FALSE andalso ScalarHasNonzeroImaginaryPart(scalarV) then return FALSE
       if ai = 0.0 andalso ScalarHasNonzeroImaginaryPart(scalarV) = FALSE then
         dim nFact as SmInt
-        if TryGetExactSmIntScalar(scalarV, nFact) then
+        if TryGetExactSignedIntNoSmUIntWrapScalar(scalarV, nFact) then
           if nFact < 0 then return FALSE
           if TryApplyFactorialScalarInt(nFact, outV) then return TRUE
         end if

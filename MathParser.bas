@@ -3258,11 +3258,15 @@ private function FormatSignedMagnitudeBase(byval iv as SmInt, byval baseN as Int
   end select
 end function
 
-private function FormatHexScalar(byval n as SmFloat, byref outText as String, byval asUnsigned as Boolean = FALSE) as Boolean
+private function FormatRadixScalar(byval n as SmFloat, byval radix as Integer, byref outText as String, byval asUnsigned as Boolean) as Boolean
   dim iv as SmInt
   if TryGetExactSmIntFromFloat(n, iv) = FALSE then return FALSE
-  outText = FormatSignedMagnitudeBase(iv, 16, asUnsigned)
+  outText = FormatSignedMagnitudeBase(iv, radix, asUnsigned)
   return TRUE
+end function
+
+private function FormatHexScalar(byval n as SmFloat, byref outText as String, byval asUnsigned as Boolean = FALSE) as Boolean
+  return FormatRadixScalar(n, 16, outText, asUnsigned)
 end function
 
 private function FormatHexSmUInt(byval u as SmUInt) as String
@@ -3270,10 +3274,7 @@ private function FormatHexSmUInt(byval u as SmUInt) as String
 end function
 
 private function FormatBinScalar(byval n as SmFloat, byref outText as String, byval asUnsigned as Boolean = FALSE) as Boolean
-  dim iv as SmInt
-  if TryGetExactSmIntFromFloat(n, iv) = FALSE then return FALSE
-  outText = FormatSignedMagnitudeBase(iv, 2, asUnsigned)
-  return TRUE
+  return FormatRadixScalar(n, 2, outText, asUnsigned)
 end function
 
 private function FormatBinSmUInt(byval u as SmUInt) as String
@@ -3281,10 +3282,7 @@ private function FormatBinSmUInt(byval u as SmUInt) as String
 end function
 
 private function FormatOctScalar(byval n as SmFloat, byref outText as String, byval asUnsigned as Boolean = FALSE) as Boolean
-  dim iv as SmInt
-  if TryGetExactSmIntFromFloat(n, iv) = FALSE then return FALSE
-  outText = FormatSignedMagnitudeBase(iv, 8, asUnsigned)
-  return TRUE
+  return FormatRadixScalar(n, 8, outText, asUnsigned)
 end function
 
 private function FormatOctSmUInt(byval u as SmUInt) as String
@@ -3624,14 +3622,10 @@ private function NestStableEmptyZString() as ZString ptr
   return @emptyZ
 end function
 
+declare function SkipParserSpacesPtr(byval p as ZString ptr) as ZString ptr
+
 private sub SkipSpaces()
-  if gSession.pStream = 0 then
-    gSession.pStream = NestStableEmptyZString()
-    exit sub
-  end if
-  while (gSession.pStream[0] = CHAR_SPACE) orelse (gSession.pStream[0] = CHAR_TAB) orelse (gSession.pStream[0] = CHAR_LF) orelse (gSession.pStream[0] = CHAR_CR)
-    gSession.pStream += 1
-  wend
+  gSession.pStream = SkipParserSpacesPtr(gSession.pStream)
 end sub
 
 private function IsIdentChar(byval ch as UByte) as Boolean
@@ -3778,12 +3772,6 @@ private function FindLineCommentCut(byref s as String) as Integer
     if ch = CHAR_DIVIDE andalso i + 1 < n andalso p[i + 1] = CHAR_DIVIDE then return i
   next i
   return n
-end function
-
-private function StripLineComment(byref s as String) as String
-  dim cut as Integer = FindLineCommentCut(s)
-  if cut < Len(s) then return Left(s, cut)
-  return s
 end function
 
 private function IsBuiltinConstantName(byref n as String) as Boolean
@@ -4666,21 +4654,67 @@ private sub SetTooManyValuesError(byref fnName as String)
   SetParseError(fnName & FB_STR_PAR_PRODUCES_TOO_MANY_VALUES)
 end sub
 
-' CPython-style length of range(start, stop, step) using unsigned wraparound arithmetic.
-private function EstimateRangeItemCount(byval startV as SmInt, byval stopV as SmInt, byval stepV as SmInt) as SmUInt
-  dim uLo as SmUInt, uHi as SmUInt, uStep as SmUInt
-  if stepV > 0 then
-    if startV >= stopV then return SmCUInt(0)
-    uLo = SmCUInt(startV)
-    uHi = SmCUInt(stopV)
-    uStep = SmCUInt(stepV)
-  else
-    if startV <= stopV then return SmCUInt(0)
-    uLo = SmCUInt(stopV)
-    uHi = SmCUInt(startV)
-    uStep = SmCUInt(0) - SmCUInt(stepV)
+private function CmpSignMagnitudeInt(byval aNeg as Boolean, byval aMag as SmUInt, byval bNeg as Boolean, byval bMag as SmUInt) as Integer
+  if aNeg <> bNeg then
+    if aNeg then return -1
+    return 1
   end if
-  return (uHi - uLo - SmCUInt(1)) \ uStep + SmCUInt(1)
+  if aMag = bMag then return 0
+  if aNeg then
+    if aMag > bMag then return -1
+    return 1
+  end if
+  if aMag < bMag then return -1
+  return 1
+end function
+
+private function TryAbsDiffSignMagnitude(byval aNeg as Boolean, byval aMag as SmUInt, byval bNeg as Boolean, byval bMag as SmUInt, byref dist as SmUInt) as Boolean
+  if aNeg = bNeg then
+    if aMag >= bMag then
+      dist = aMag - bMag
+    else
+      dist = bMag - aMag
+    end if
+    return TRUE
+  end if
+  return TryAddSmUIntChecked(aMag, bMag, dist)
+end function
+
+' Returns 0 for an empty span, or SM_UINT_MAX when the distance does not fit SmUInt.
+private function EstimateRangeItemCountSignMag(byval startNeg as Boolean, byval startMag as SmUInt, byval stopNeg as Boolean, byval stopMag as SmUInt, byval stepNeg as Boolean, byval stepMag as SmUInt) as SmUInt
+  dim startVsStop as Integer = CmpSignMagnitudeInt(startNeg, startMag, stopNeg, stopMag)
+  if stepNeg = FALSE then
+    if startVsStop >= 0 then return SmCUInt(0)
+  elseif startVsStop <= 0 then
+    return SmCUInt(0)
+  end if
+  dim dist as SmUInt
+  if TryAbsDiffSignMagnitude(startNeg, startMag, stopNeg, stopMag, dist) = FALSE then return SM_UINT_MAX
+  if dist = SmCUInt(0) orelse stepMag = SmCUInt(0) then return SmCUInt(0)
+  return (dist - SmCUInt(1)) \ stepMag + SmCUInt(1)
+end function
+
+private function TryAddSignMagnitudeStep(byref curNeg as Boolean, byref curMag as SmUInt, byval stepNeg as Boolean, byval stepMag as SmUInt) as Boolean
+  dim sumU as SmUInt
+  if stepNeg = FALSE then
+    if curNeg = FALSE then return TryAddSmUIntChecked(curMag, stepMag, curMag)
+    if stepMag <= curMag then
+      curMag = curMag - stepMag
+      if curMag = SmCUInt(0) then curNeg = FALSE
+      return TRUE
+    end if
+    curNeg = FALSE
+    curMag = stepMag - curMag
+    return TRUE
+  end if
+  if curNeg then return TryAddSmUIntChecked(curMag, stepMag, curMag)
+  if stepMag <= curMag then
+    curMag = curMag - stepMag
+    return TRUE
+  end if
+  curNeg = TRUE
+  curMag = stepMag - curMag
+  return curMag <= SM_INT_MIN_MAG
 end function
 
 ' Returns TRUE when count is within limit; FALSE sets too-many-values error.
@@ -6479,22 +6513,11 @@ private function ApplyClampScalar(byref sv as ScalarValue, byref minSv as Scalar
   return TRUE
 end function
 
+declare function MapUnaryOverValue(byval mapKind as Integer, byval fnId as Integer, byref inV as EvalValue, byref minSv as ScalarValue, byref maxSv as ScalarValue, byref fnName as String, byref outV as EvalValue) as Boolean
+
 private function MapClampOverValue(byref valueV as EvalValue, byref minSv as ScalarValue, byref maxSv as ScalarValue, byref outV as EvalValue) as Boolean
-  if valueV.kind = VK_SCALAR then
-    return ApplyClampScalar(valueV.scalarValue, minSv, maxSv, outV)
-  end if
-  if ubound(valueV.arr) < lbound(valueV.arr) then
-    ValueInitArrayLike(outV, lbound(valueV.arr), ubound(valueV.arr))
-    return TRUE
-  end if
-  ValueInitArrayLike(outV, lbound(valueV.arr), ubound(valueV.arr))
-  dim i as Integer
-  for i = lbound(valueV.arr) to ubound(valueV.arr)
-    dim r as EvalValue
-    if ApplyClampScalar(valueV.arr(i), minSv, maxSv, r) = FALSE then return FALSE
-    ValueSetArrayElemFromScalar(outV, i, r)
-  next i
-  return TRUE
+  dim unusedName as String = ""
+  return MapUnaryOverValue(2, 0, valueV, minSv, maxSv, unusedName, outV)
 end function
 
 private function ApplyClamp(byref valueV as EvalValue, byref minV as EvalValue, byref maxV as EvalValue, byref outV as EvalValue) as Boolean
@@ -6520,7 +6543,7 @@ private function GcdSmUInt(byval a as SmUInt, byval b as SmUInt) as SmUInt
 end function
 
 private function GcdSmInt(byval a as SmInt, byval b as SmInt) as SmInt
-  return SmCInt(GcdSmUInt(SmCUInt(abs(a)), SmCUInt(abs(b))))
+  return SmCInt(GcdSmUInt(UIntMagnitudeOfSmInt(a), UIntMagnitudeOfSmInt(b)))
 end function
 
 private sub ScalarClearCartesianRenderExact(byref sv as ScalarValue)
@@ -6546,10 +6569,20 @@ end sub
 private sub ScalarApplyReducedRationalPart(byref sv as ScalarValue, byval imagPart as Boolean, byval num as SmInt, byval den as SmUInt)
   dim n as SmInt = num
   dim d as SmUInt = den
-  dim g as SmInt = GcdSmInt(abs(n), SmCInt(d))
-  if g > 0 then
-    n = n \ g
-    d = SmCUInt(SmCInt(d) \ g)
+  dim nMag as SmUInt = UIntMagnitudeOfSmInt(n)
+  dim g as SmUInt = GcdSmUInt(nMag, d)
+  if g > SmCUInt(1) then
+    d = d \ g
+    dim reducedMag as SmUInt = nMag \ g
+    if n < 0 then
+      if reducedMag = SM_INT_MIN_MAG then
+        n = SM_INT_MIN
+      else
+        n = -SmCInt(reducedMag)
+      end if
+    else
+      n = SmCInt(reducedMag)
+    end if
   end if
   if imagPart then
     sv.imagExactInt = n
@@ -6579,10 +6612,20 @@ end sub
 private sub RawCartesianAssignReducedRational(byval num as SmInt, byval den as SmUInt, byref outC as RawCartesianScalar)
   dim n as SmInt = num
   dim d as SmUInt = den
-  dim g as SmInt = GcdSmInt(abs(n), SmCInt(d))
-  if g > 0 then
-    n = n \ g
-    d = SmCUInt(SmCInt(d) \ g)
+  dim nMag as SmUInt = UIntMagnitudeOfSmInt(n)
+  dim g as SmUInt = GcdSmUInt(nMag, d)
+  if g > SmCUInt(1) then
+    d = d \ g
+    dim reducedMag as SmUInt = nMag \ g
+    if n < 0 then
+      if reducedMag = SM_INT_MIN_MAG then
+        n = SM_INT_MIN
+      else
+        n = -SmCInt(reducedMag)
+      end if
+    else
+      n = SmCInt(reducedMag)
+    end if
   end if
   if d = SmCUInt(1) then
     outC.kind = RSK_SMINT
@@ -6982,67 +7025,6 @@ private function ApplyIntegerBuiltinPair(byval fnId as Integer, byref aV as Eval
   return 2
 end function
 
-private function MapBinaryEvalValueIntegerBuiltinArrayScalar(byval fnId as Integer, byref arrV as EvalValue, byref scalarV as EvalValue, byval scalarOnLeft as Boolean, byref outV as EvalValue, byref status as Integer) as Boolean
-  dim i as Integer
-  ValueInitArrayLike(outV, lbound(arrV.arr), ubound(arrV.arr))
-  for i = lbound(arrV.arr) to ubound(arrV.arr)
-    dim elem as EvalValue, r as EvalValue
-    ValueGetArrayElemAsScalar(arrV, i, elem)
-    if scalarOnLeft then
-      status = ApplyIntegerBuiltinPair(fnId, scalarV, elem, r)
-    else
-      status = ApplyIntegerBuiltinPair(fnId, elem, scalarV, r)
-    end if
-    if status <> 0 then return FALSE
-    ValueSetArrayElemFromScalar(outV, i, r)
-  next i
-  return TRUE
-end function
-
-private function MapBinaryEvalValueIntegerBuiltin(byval fnId as Integer, byref leftV as EvalValue, byref rightV as EvalValue, byref outV as EvalValue, byref status as Integer) as Boolean
-  status = 0
-  if leftV.kind = VK_SCALAR andalso rightV.kind = VK_SCALAR then
-    status = ApplyIntegerBuiltinPair(fnId, leftV, rightV, outV)
-    return (status = 0)
-  end if
-  if leftV.kind = VK_ARRAY andalso rightV.kind = VK_ARRAY then
-    if ValueArrayLen(leftV) <> ValueArrayLen(rightV) then
-      status = 3
-      return FALSE
-    end if
-    dim i as Integer
-    ValueInitArrayLike(outV, lbound(leftV.arr), ubound(leftV.arr))
-    for i = lbound(leftV.arr) to ubound(leftV.arr)
-      dim aElem as EvalValue, bElem as EvalValue, r as EvalValue
-      ValueGetArrayElemAsScalar(leftV, i, aElem)
-      ValueGetArrayElemAsScalar(rightV, i, bElem)
-      status = ApplyIntegerBuiltinPair(fnId, aElem, bElem, r)
-      if status <> 0 then return FALSE
-      ValueSetArrayElemFromScalar(outV, i, r)
-    next i
-    return TRUE
-  end if
-  if leftV.kind = VK_ARRAY then
-    return MapBinaryEvalValueIntegerBuiltinArrayScalar(fnId, leftV, rightV, FALSE, outV, status)
-  end if
-  return MapBinaryEvalValueIntegerBuiltinArrayScalar(fnId, rightV, leftV, TRUE, outV, status)
-end function
-
-private function TryApplyScalarBinaryIntegerBuiltin(byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
-  if (fnId <> FUNC_GCD) andalso (fnId <> FUNC_LCM) andalso (fnId <> FUNC_NCR) andalso (fnId <> FUNC_NPR) then return FALSE
-  if Parser_SupportComplexNumbers then
-    if CallArgsInvolveComplex(args()) then
-      SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
-      return TRUE
-    end if
-  end if
-  dim pairStatus as Integer = 0
-  if MapBinaryEvalValueIntegerBuiltin(fnId, args(0), args(1), outV, pairStatus) = FALSE then
-    SetBinaryBuiltinBroadcastFailure(fnName, args(0), args(1), pairStatus)
-  end if
-  return TRUE
-end function
-
 '' When TRUE, outN is the nearest integer quotient x/x_mult (same N used in the tolerance test).
 '' The residual is fma(-n, x_mult, x): q - round(q) loses a fraction once ulp(q) exceeds the tolerance.
 '' Half an ulp of |n|*|x_mult| is at most |n|*epsilon*|x_mult|/2. Above that the 1e-9 cap cannot
@@ -7268,6 +7250,7 @@ declare function TryApplyExactComplexCartesianBinary(byref leftS as ScalarValue,
 
 declare sub ValueSetTrigSnapMaybeExact(byref outV as EvalValue, byval r as SmFloat)
 declare function MapUnaryEvalValueById(byval fnId as Integer, byref inV as EvalValue, byref outV as EvalValue) as Boolean
+declare function TryApplyFactorial(byref v as EvalValue, byref outV as EvalValue) as Boolean
 declare sub ValueFromTimeMs(byval ms as SmInt, byval fnId as Integer, byref outV as EvalValue)
 declare function MapTimeUnitOverArray(byref fnName as String, byref arrV as EvalValue, byval fnId as Integer, byref outV as EvalValue) as Boolean
 declare function TryNormalizeUnaryScalarInput(byref inV as EvalValue, byref outScalarV as EvalValue) as Boolean
@@ -7403,22 +7386,47 @@ private function TryApplyUnaryRealByKind(byval fnId as Integer, byref scalarV as
   return TRUE
 end function
 
-private function MapUnaryEvalValueById(byval fnId as Integer, byref inV as EvalValue, byref outV as EvalValue) as Boolean
+private function ApplyUnaryMapScalar(byval mapKind as Integer, byval fnId as Integer, byref sv as ScalarValue, byref minSv as ScalarValue, byref maxSv as ScalarValue, byref fnName as String, byref outV as EvalValue) as Boolean
+  select case mapKind
+    case 1
+      return ApplyUnaryBuiltin(fnId, sv, outV)
+    case 2
+      return ApplyClampScalar(sv, minSv, maxSv, outV)
+    case 3
+      if ScalarIsTime(sv) = FALSE then
+        SetParseError(fnName & FB_STR_TIME_EXPECTS_TIME_ARG)
+        return FALSE
+      end if
+      ValueFromTimeMs(TimeTotalMsFromScalarValue(sv), fnId, outV)
+      return TRUE
+    case 4
+      dim elem as EvalValue
+      EvalScalarFromScalarValue(sv, elem)
+      return TryApplyFactorial(elem, outV)
+  end select
+  return FALSE
+end function
+
+private function MapUnaryOverValue(byval mapKind as Integer, byval fnId as Integer, byref inV as EvalValue, byref minSv as ScalarValue, byref maxSv as ScalarValue, byref fnName as String, byref outV as EvalValue) as Boolean
   if inV.kind = VK_SCALAR then
-    return ApplyUnaryBuiltin(fnId, inV.scalarValue, outV)
-  end if
-  if ubound(inV.arr) < lbound(inV.arr) then
-    ValueInitArrayLike(outV, lbound(inV.arr), ubound(inV.arr))
-    return TRUE
+    return ApplyUnaryMapScalar(mapKind, fnId, inV.scalarValue, minSv, maxSv, fnName, outV)
   end if
   ValueInitArrayLike(outV, lbound(inV.arr), ubound(inV.arr))
+  if ubound(inV.arr) < lbound(inV.arr) then return TRUE
   dim i as Integer
   for i = lbound(inV.arr) to ubound(inV.arr)
     dim tmpOut as EvalValue
-    if ApplyUnaryBuiltin(fnId, inV.arr(i), tmpOut) = FALSE then return FALSE
+    if ApplyUnaryMapScalar(mapKind, fnId, inV.arr(i), minSv, maxSv, fnName, tmpOut) = FALSE then return FALSE
     ValueSetArrayElemFromScalar(outV, i, tmpOut)
   next i
   return TRUE
+end function
+
+private function MapUnaryEvalValueById(byval fnId as Integer, byref inV as EvalValue, byref outV as EvalValue) as Boolean
+  dim unusedMin as ScalarValue
+  dim unusedMax as ScalarValue
+  dim unusedName as String = ""
+  return MapUnaryOverValue(1, fnId, inV, unusedMin, unusedMax, unusedName, outV)
 end function
 
 private sub ValueFromTimeMs(byval ms as SmInt, byval fnId as Integer, byref outV as EvalValue)
@@ -7437,19 +7445,9 @@ private sub ValueFromTimeMs(byval ms as SmInt, byval fnId as Integer, byref outV
 end sub
 
 private function MapTimeUnitOverArray(byref fnName as String, byref arrV as EvalValue, byval fnId as Integer, byref outV as EvalValue) as Boolean
-  dim lbA as Integer = lbound(arrV.arr)
-  dim ubA as Integer = ubound(arrV.arr)
-  ValueInitArrayLike(outV, lbA, ubA)
-  dim iA as Integer
-  for iA = lbA to ubA
-    if ScalarIsTime(arrV.arr(iA)) = FALSE then
-      SetParseError(fnName & FB_STR_TIME_EXPECTS_TIME_ARG)
-      return TRUE
-    end if
-    dim rConv as EvalValue
-    ValueFromTimeMs(TimeTotalMsFromScalarValue(arrV.arr(iA)), fnId, rConv)
-    ValueSetArrayElemFromScalar(outV, iA, rConv)
-  next iA
+  dim unusedMin as ScalarValue
+  dim unusedMax as ScalarValue
+  if MapUnaryOverValue(3, fnId, arrV, unusedMin, unusedMax, fnName, outV) then return TRUE
   return TRUE
 end function
 
@@ -8127,6 +8125,7 @@ declare function ApplyScalarBinaryMathFunctionScalars(byref leftS as ScalarValue
 private const MAP_BINARY_OP_NUMERIC as Integer = 1
 private const MAP_BINARY_OP_SMINT as Integer = 2
 private const MAP_BINARY_OP_SCALAR_MATH as Integer = 3
+private const MAP_BINARY_OP_INTEGER_BUILTIN as Integer = 4
 
 declare function ValueApplyBinaryTimeAware(byref leftV as EvalValue, byref rightV as EvalValue, byval op as UByte, byref outV as EvalValue) as Boolean
 
@@ -8196,6 +8195,12 @@ private function TryMapBinaryPair(byval mode as Integer, byref leftS as ScalarVa
       return ValueApplyBinarySmIntScalars(leftS, rightS, intOp, outV)
     case MAP_BINARY_OP_SCALAR_MATH
       return ApplyStatusFromBoolean(ApplyScalarBinaryMathFunctionScalars(leftS, rightS, fnId, outV))
+    case MAP_BINARY_OP_INTEGER_BUILTIN
+      dim leftV as EvalValue
+      dim rightV as EvalValue
+      EvalScalarFromScalarValue(leftS, leftV)
+      EvalScalarFromScalarValue(rightS, rightV)
+      return ApplyIntegerBuiltinPair(fnId, leftV, rightV, outV)
   end select
   return APPLY_FAIL
 end function
@@ -8255,6 +8260,22 @@ private function MapBinaryBroadcastScalarsImpl(byval useTimeOps as Boolean, byva
     return MapBinaryBroadcastArrayScalar(useTimeOps, mode, leftV, rightV.scalarValue, FALSE, op, intOp, fnId, outV)
   end if
   return MapBinaryBroadcastArrayScalar(useTimeOps, mode, rightV, leftV.scalarValue, TRUE, op, intOp, fnId, outV)
+end function
+
+private function TryApplyScalarBinaryIntegerBuiltin(byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
+  if (fnId <> FUNC_GCD) andalso (fnId <> FUNC_LCM) andalso (fnId <> FUNC_NCR) andalso (fnId <> FUNC_NPR) then return FALSE
+  if Parser_SupportComplexNumbers then
+    if CallArgsInvolveComplex(args()) then
+      SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
+      return TRUE
+    end if
+  end if
+  dim pairStatus as Integer = MapBinaryBroadcastScalarsImpl(FALSE, MAP_BINARY_OP_INTEGER_BUILTIN, args(0), args(1), 0, OP_BIT_NONE, fnId, outV)
+  if pairStatus <> APPLY_OK then
+    if EvalValuesHaveMismatchedArrayLengths(args(0), args(1)) then pairStatus = 3
+    SetBinaryBuiltinBroadcastFailure(fnName, args(0), args(1), pairStatus)
+  end if
+  return TRUE
 end function
 
 private function MapTimeBinaryBroadcastScalars(byref leftV as EvalValue, byref rightV as EvalValue, byval op as UByte, byref outV as EvalValue) as Boolean
@@ -11004,59 +11025,64 @@ private sub ReverseScalarValueArrayInPlace(a() as ScalarValue, byval count as In
   next i
 end sub
 
-' Returns: 1 ok, 0 not an integer count (SetIntegerValuesError), -1 non-positive integer (SetPositiveIntegerError).
+' Returns: 1 ok, 0 not an integer count (SetIntegerValuesError), -1 non-positive integer (SetPositiveIntegerError),
+' 2 positive count that does not fit SmInt (empty source -> (), otherwise too many values).
 private function TryGetRepeatCountArg(byref v as EvalValue, byref outN as SmInt) as Integer
   if v.kind = VK_ARRAY then return 0
   if EvalValueInvolvesTime(v) then return 0
   if Parser_SupportComplexNumbers andalso EvalValueHasNonzeroImaginary(v) then return 0
   dim n as SmInt
-  if TryGetExactSmInt(v, n) = FALSE then return 0
-  if n <= 0 then return -1
-  outN = n
-  return 1
+  if TryGetExactSignedIntNoSmUIntWrapScalar(v.scalarValue, n) then
+    if n <= 0 then return -1
+    outN = n
+    return 1
+  end if
+  dim mag as SmUInt
+  if TryGetExactNonNegativeSmUIntScalar(v.scalarValue, mag) then
+    if mag = SmCUInt(0) then return -1
+    return 2
+  end if
+  return 0
 end function
 
 ' Returns 1 when v is a scalar exact integer; 0 otherwise (integer-values error).
-private function TryGetRangeIntegerScalarArg(byref v as EvalValue, byref outN as SmInt) as Integer
+private function TryGetRangeIntegerScalarArg(byref v as EvalValue, byref isNeg as Boolean, byref mag as SmUInt) as Integer
   if v.kind = VK_ARRAY then return 0
   if EvalValueInvolvesTime(v) then return 0
   if Parser_SupportComplexNumbers andalso EvalValueHasNonzeroImaginary(v) then return 0
-  if TryGetExactSmInt(v, outN) = FALSE then return 0
+  if TryGetExactSignMagnitudeScalar(v.scalarValue, isNeg, mag) = FALSE then return 0
   return 1
 end function
 
 private function TryHandleBuiltinRange(byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
   if fnId <> FUNC_RANGE then return FALSE
 
-  dim startV as SmInt, stopV as SmInt, stepV as SmInt
-  if TryGetRangeIntegerScalarArg(args(0), startV) = 0 then
+  dim startNeg as Boolean, stopNeg as Boolean, stepNeg as Boolean
+  dim startMag as SmUInt, stopMag as SmUInt, stepMag as SmUInt
+  if TryGetRangeIntegerScalarArg(args(0), startNeg, startMag) = 0 then
     SetIntegerValuesError(fnName)
     return TRUE
   end if
-  if TryGetRangeIntegerScalarArg(args(1), stopV) = 0 then
+  if TryGetRangeIntegerScalarArg(args(1), stopNeg, stopMag) = 0 then
     SetIntegerValuesError(fnName)
     return TRUE
   end if
   if ubound(args) >= 2 then
-    if TryGetRangeIntegerScalarArg(args(2), stepV) = 0 then
+    if TryGetRangeIntegerScalarArg(args(2), stepNeg, stepMag) = 0 then
       SetIntegerValuesError(fnName)
       return TRUE
     end if
   else
-    stepV = 1
+    stepNeg = FALSE
+    stepMag = SmCUInt(1)
   end if
 
-  if stepV = 0 then
+  if stepMag = SmCUInt(0) then
     SetRangeStepZeroError(fnName)
     return TRUE
   end if
 
-  if (stepV > 0 andalso startV >= stopV) orelse (stepV < 0 andalso startV <= stopV) then
-    ValueInitArrayLike(outV, 0, -1)
-    return TRUE
-  end if
-
-  dim estimated as SmUInt = EstimateRangeItemCount(startV, stopV, stepV)
+  dim estimated as SmUInt = EstimateRangeItemCountSignMag(startNeg, startMag, stopNeg, stopMag, stepNeg, stepMag)
   if estimated = SmCUInt(0) then
     ValueInitArrayLike(outV, 0, -1)
     return TRUE
@@ -11066,13 +11092,19 @@ private function TryHandleBuiltinRange(byval fnId as Integer, byref fnName as St
   dim count as Integer = CInt(estimated)
   dim vals() as ScalarValue
   redim vals(0 to count - 1)
-  dim cur as SmInt = startV
+  dim curNeg as Boolean = startNeg
+  dim curMag as SmUInt = startMag
   dim i as Integer
   for i = 0 to count - 1
     dim tmp as EvalValue
-    ValueSetSmInt(tmp, cur)
+    ValueSetFromSignMagnitude(tmp, curNeg, curMag)
     vals(i) = tmp.scalarValue
-    if i < count - 1 then cur += stepV
+    if i < count - 1 then
+      if TryAddSignMagnitudeStep(curNeg, curMag, stepNeg, stepMag) = FALSE then
+        SetTooManyValuesError(fnName)
+        return TRUE
+      end if
+    end if
   next i
 
   ValueSetArrayFromScalarValues(outV, vals())
@@ -11101,6 +11133,10 @@ private function TryHandleBuiltinRepeat(byval fnId as Integer, byref fnName as S
   end if
   if emptyArray then
     ValueInitArrayLike(outV, 0, -1)
+    return TRUE
+  end if
+  if countStatus = 2 then
+    SetTooManyValuesError(fnName)
     return TRUE
   end if
 
@@ -11138,25 +11174,22 @@ end sub
 private function TryApplyFactorial(byref v as EvalValue, byref outV as EvalValue) as Boolean
   if v.kind = VK_ARRAY then return FALSE
   dim n as SmInt
-  if TryGetExactSmInt(v, n) = FALSE then return FALSE
-  return TryApplyFactorialScalarInt(n, outV)
+  if TryGetExactSignedIntNoSmUIntWrapScalar(v.scalarValue, n) then
+    return TryApplyFactorialScalarInt(n, outV)
+  end if
+  dim mag as SmUInt
+  if TryGetExactNonNegativeSmUIntScalar(v.scalarValue, mag) then
+    ValueSetScalar(outV, 1.0 / 0.0)
+    return TRUE
+  end if
+  return FALSE
 end function
 
 private function TryMapFactorialIntegerArray(byref arrV as EvalValue, byref outV as EvalValue) as Boolean
-  dim n as Integer = ValueArrayLen(arrV)
-  dim vals() as ScalarValue
-  redim vals(0 to n - 1)
-  dim lb as Integer = lbound(arrV.arr)
-  dim i as Integer
-  for i = 0 to n - 1
-    dim elem as EvalValue
-    dim tmp as EvalValue
-    ValueGetArrayElemAsScalar(arrV, lb + i, elem)
-    if TryApplyFactorial(elem, tmp) = FALSE then return FALSE
-    vals(i) = tmp.scalarValue
-  next i
-  ValueSetArrayFromScalarValues(outV, vals())
-  return TRUE
+  dim unusedMin as ScalarValue
+  dim unusedMax as ScalarValue
+  dim unusedName as String = ""
+  return MapUnaryOverValue(4, FUNC_FACT, arrV, unusedMin, unusedMax, unusedName, outV)
 end function
 
 ' Returns: 1 if outV has final passthrough result; 0 if vals()/c are collected; -1 on error (gSession.parseError set).
@@ -11208,29 +11241,62 @@ private function CallArgsInvolveTime(args() as EvalValue) as Boolean
   return FALSE
 end function
 
-private function CollectRequiredArgsAsFlatTimeMs(args() as EvalValue, flat() as SmFloat, byref fnName as String) as Integer
+declare function CountAggregateScalarValueItems(args() as EvalValue) as Integer
+
+private function CollectRequiredArgsAsTimeScalarValues(args() as EvalValue, vals() as ScalarValue, byref fnName as String) as Integer
+  dim count as Integer = CountAggregateScalarValueItems(args())
+  if count <= 0 then
+    SetAtLeastOneArgError(fnName)
+    return -1
+  end if
+  redim vals(0 to count - 1)
   dim argIdx as Integer = lbound(args)
   dim elemIdx as Integer = -1
-  dim count as Integer = 0
   dim sv as ScalarValue
+  dim outPos as Integer = 0
   while ArgScalarValueWalkNext(args(), argIdx, elemIdx, sv)
     if ScalarIsTime(sv) = FALSE then
       SetTimeArrayMixedError(fnName & FB_STR_PAR)
       return -1
     end if
-    if count = 0 then
-      redim flat(0 to 0)
-    else
-      redim preserve flat(0 to count)
-    end if
-    flat(count) = SmCFloat(TimeTotalMsFromScalarValue(sv))
-    count += 1
+    vals(outPos) = sv
+    outPos += 1
   wend
-  if count <= 0 then
-    SetAtLeastOneArgError(fnName)
-    return -1
-  end if
   return count
+end function
+
+'' Even time median: half away from zero on the exact millisecond pair, overflow-safe.
+private function TimeMsEvenMidpointHalfAway(byval lo as SmInt, byval hi as SmInt) as SmInt
+  if lo = hi then return lo
+  dim loNeg as Boolean = (lo < 0)
+  dim hiNeg as Boolean = (hi < 0)
+  dim loMag as SmUInt = UIntMagnitudeOfSmInt(lo)
+  dim hiMag as SmUInt = UIntMagnitudeOfSmInt(hi)
+  dim d as SmUInt
+  if loNeg = hiNeg then
+    if hiMag >= loMag then
+      d = hiMag - loMag
+    else
+      d = loMag - hiMag
+    end if
+    dim halfSame as SmUInt = d \ SmCUInt(2)
+    if (d and SmCUInt(1)) <> SmCUInt(0) then halfSame += SmCUInt(1)
+    if loNeg then
+      return lo - SmCInt(halfSame)
+    end if
+    return lo + SmCInt(halfSame)
+  end if
+  if hiMag >= loMag then
+    d = hiMag - loMag
+    dim halfPos as SmUInt = d \ SmCUInt(2)
+    if (d and SmCUInt(1)) <> SmCUInt(0) then halfPos += SmCUInt(1)
+    return SmCInt(halfPos)
+  end if
+  d = loMag - hiMag
+  dim halfNeg as SmUInt = d \ SmCUInt(2)
+  if (d and SmCUInt(1)) <> SmCUInt(0) then halfNeg += SmCUInt(1)
+  if halfNeg = SM_INT_MIN_MAG then return SM_INT_MIN
+  return -SmCInt(halfNeg)
 end function
 
 '' Midpoint of lower <= upper without overflow: opposite signs cannot overflow when added, same signs use the half distance.
@@ -11485,15 +11551,18 @@ end function
 
 private function TryFoldAggregateTime(byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
   if fnId = FUNC_MEDIAN then
-    dim flatMed() as SmFloat
-    dim cM as Integer = CollectRequiredArgsAsFlatTimeMs(args(), flatMed(), fnName)
+    dim timeVals() as ScalarValue
+    dim cM as Integer = CollectRequiredArgsAsTimeScalarValues(args(), timeVals(), fnName)
     if cM < 0 then return TRUE
-    if cM = 1 then
-      ValueSetTimeMs(outV, RoundHalfUpFloatToSmInt(flatMed(0)))
+    SortScalarValueArray(timeVals())
+    dim hiTime as Integer = cM \ 2
+    if (cM mod 2) = 1 then
+      ValueSetTimeMs(outV, TimeTotalMsFromScalarValue(timeVals(hiTime)))
       return TRUE
     end if
-    dim med as SmFloat = MedianFromFloatFlatInPlace(flatMed(), cM)
-    ValueSetTimeMs(outV, RoundHalfUpFloatToSmInt(med))
+    dim loMs as SmInt = TimeTotalMsFromScalarValue(timeVals(hiTime - 1))
+    dim hiMs as SmInt = TimeTotalMsFromScalarValue(timeVals(hiTime))
+    ValueSetTimeMs(outV, TimeMsEvenMidpointHalfAway(loMs, hiMs))
     return TRUE
   end if
 
@@ -11538,7 +11607,7 @@ end function
 
 private function TryFoldAggregateReal(byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
   dim c as Integer
-  dim flat() as SmFloat
+  dim medVals() as ScalarValue
   dim isAggSimple as Boolean = (fnId = FUNC_SUM) orelse (fnId = FUNC_PRODUCT) orelse (fnId = FUNC_MIN) orelse (fnId = FUNC_MAX) orelse (fnId = FUNC_AVG) orelse (fnId = FUNC_MEAN)
   if ubound(args) = 0 andalso args(0).kind = VK_SCALAR then
     if isAggSimple then
@@ -11602,11 +11671,37 @@ private function TryFoldAggregateReal(byval fnId as Integer, byref fnName as Str
         return TRUE
       end if
     end if
-    c = CollectRequiredArgsAsFlat(args(), flat(), fnName)
-    if c <= 0 then return TRUE
+    c = CollectArgsAsScalarValues(args(), medVals())
+    if c <= 0 then
+      SetAtLeastOneArgError(fnName)
+      return TRUE
+    end if
     if TryMedianExactLargeIntegers(args(), outV) then return TRUE
-    acc = MedianFromFloatFlatInPlace(flat(), c)
-    ValueSetScalarMaybeExact(outV, acc)
+    dim medI as Integer
+    for medI = 0 to c - 1
+      if IsNaNValue(medVals(medI).scalar) then
+        ValueSetScalar(outV, medVals(medI).scalar)
+        return TRUE
+      end if
+    next medI
+    SortScalarValueArray(medVals())
+    dim medHi as Integer = c \ 2
+    if (c mod 2) = 1 then
+      EvalScalarFromScalarValue(medVals(medHi), outV)
+      return TRUE
+    end if
+    dim medExact as EvalValue
+    dim medFloat as SmFloat
+    dim medIsExact as Boolean
+    if TryExactIntegerMidpoint(medVals(medHi - 1), medVals(medHi), medExact, medFloat, medIsExact) then
+      if medIsExact then
+        outV = medExact
+      else
+        ValueSetScalarMaybeExact(outV, medFloat)
+      end if
+      return TRUE
+    end if
+    ValueSetScalarMaybeExact(outV, FloatMidpoint(medVals(medHi - 1).scalar, medVals(medHi).scalar))
     return TRUE
   end if
 
@@ -11936,7 +12031,7 @@ end function
 private function ScalarIsNegativeIntegerFact(byref s as ScalarValue) as Boolean
   if ScalarHasNonzeroImaginaryPart(s) then return FALSE
   dim n as SmInt
-  if TryGetExactSmIntScalar(s, n) = FALSE then return FALSE
+  if TryGetExactSignedIntNoSmUIntWrapScalar(s, n) = FALSE then return FALSE
   return n < 0
 end function
 

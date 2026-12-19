@@ -742,6 +742,8 @@ constexpr const char* STR_PREFIX_HEX = "0x";
 constexpr const char* STR_PREFIX_OCT = "0o";
 constexpr const char* STR_PREFIX_BIN = "0b";
 constexpr const char* STR_EMPTY_STATEMENT = "empty statement";
+constexpr const char* STR_EXPRESSION_IS_TOO_LONG = "expression is too long";
+constexpr std::size_t kParserMaxExprLen = 32760;
 constexpr const char* STR_UNEXPECTED_COMMA = "unexpected comma";
 constexpr const char* STR_UNEXPECTED_COLON = "unexpected colon";
 constexpr const char* STR_MISSING_CLOSING_PARENTHESIS = "missing closing parenthesis";
@@ -1778,19 +1780,6 @@ bool bodyRangeIsEffectivelyEmpty(const char* data, std::size_t size) {
     }
   }
   return true;
-}
-
-bool bodyIsEffectivelyEmpty(const std::string& bodyExpr) {
-  return bodyRangeIsEffectivelyEmpty(bodyExpr.data(), bodyExpr.size());
-}
-
-bool bodyIsEffectivelyEmpty(const smartmath_internal::LambdaBodyRef& body) {
-  const char* data = nullptr;
-  std::size_t size = 0;
-  if (!body.resolve(data, size)) {
-    return true;
-  }
-  return bodyRangeIsEffectivelyEmpty(data, size);
 }
 
 // Empty-body reject shared by named UDF definition, inline lambda, and HO lambda compile.
@@ -3357,27 +3346,74 @@ bool identMayBeBareBuiltinName(const std::string& ident) {
   return identMayBeBareBuiltinName(ident.data(), ident.data() + ident.size());
 }
 
-// CPython-style length of range(start, stop, step) using unsigned wraparound arithmetic.
-SmUInt estimateRangeItemCount(SmInt startV, SmInt stopV, SmInt stepV) {
-  SmUInt uLo = 0;
-  SmUInt uHi = 0;
-  SmUInt uStep = 0;
-  if (stepV > 0) {
-    if (startV >= stopV) {
-      return 0;
-    }
-    uLo = static_cast<SmUInt>(startV);
-    uHi = static_cast<SmUInt>(stopV);
-    uStep = static_cast<SmUInt>(stepV);
-  } else {
-    if (startV <= stopV) {
-      return 0;
-    }
-    uLo = static_cast<SmUInt>(stopV);
-    uHi = static_cast<SmUInt>(startV);
-    uStep = 0u - static_cast<SmUInt>(stepV);
+int cmpSignMagnitudeInt(bool aNeg, SmUInt aMag, bool bNeg, SmUInt bMag) {
+  if (aNeg != bNeg) {
+    return aNeg ? -1 : 1;
   }
-  return (uHi - uLo - 1u) / uStep + 1u;
+  if (aMag == bMag) {
+    return 0;
+  }
+  if (aNeg) {
+    return (aMag > bMag) ? -1 : 1;
+  }
+  return (aMag < bMag) ? -1 : 1;
+}
+
+bool tryAbsDiffSignMagnitude(bool aNeg, SmUInt aMag, bool bNeg, SmUInt bMag, SmUInt& dist) {
+  if (aNeg == bNeg) {
+    dist = (aMag >= bMag) ? (aMag - bMag) : (bMag - aMag);
+    return true;
+  }
+  return tryAddSmUIntChecked(aMag, bMag, dist);
+}
+
+// Returns 0 for an empty span, or kUIntMax when the distance does not fit SmUInt.
+SmUInt estimateRangeItemCountSignMag(
+    bool startNeg, SmUInt startMag, bool stopNeg, SmUInt stopMag, bool stepNeg, SmUInt stepMag) {
+  const int startVsStop = cmpSignMagnitudeInt(startNeg, startMag, stopNeg, stopMag);
+  if (!stepNeg) {
+    if (startVsStop >= 0) {
+      return 0;
+    }
+  } else if (startVsStop <= 0) {
+    return 0;
+  }
+  SmUInt dist = 0;
+  if (!tryAbsDiffSignMagnitude(startNeg, startMag, stopNeg, stopMag, dist)) {
+    return kUIntMax;
+  }
+  if (dist == 0u || stepMag == 0u) {
+    return 0;
+  }
+  return (dist - 1u) / stepMag + 1u;
+}
+
+bool tryAddSignMagnitudeStep(bool& curNeg, SmUInt& curMag, bool stepNeg, SmUInt stepMag) {
+  if (!stepNeg) {
+    if (!curNeg) {
+      return tryAddSmUIntChecked(curMag, stepMag, curMag);
+    }
+    if (stepMag <= curMag) {
+      curMag -= stepMag;
+      if (curMag == 0u) {
+        curNeg = false;
+      }
+      return true;
+    }
+    curNeg = false;
+    curMag = stepMag - curMag;
+    return true;
+  }
+  if (curNeg) {
+    return tryAddSmUIntChecked(curMag, stepMag, curMag);
+  }
+  if (stepMag <= curMag) {
+    curMag -= stepMag;
+    return true;
+  }
+  curNeg = true;
+  curMag = stepMag - curMag;
+  return curMag <= kIntMinMag;
 }
 
 int netRoundParenDepthBetween(const char* lo, const char* hiExclusive) {
@@ -3963,19 +3999,24 @@ bool assignCheckedBodySource(
   return true;
 }
 
-void publishCheckedLambdaProgram(smartmath_internal::EvalValue* slot, std::unique_ptr<smartmath_internal::Expr> parsed) {
-  if (slot == nullptr || !parsed) {
-    return;
+std::shared_ptr<smartmath_internal::BoundProgram> makeBoundProgramFromExpr(
+    std::unique_ptr<smartmath_internal::Expr> parsed) {
+  if (!parsed) {
+    return nullptr;
   }
   auto prog = std::make_shared<smartmath_internal::BoundProgram>();
   smartmath_internal::AstStatement st;
   st.kind = smartmath_internal::AstStatement::Kind::Expr;
   st.expr = std::move(parsed);
-  if (!st.expr) {
+  prog->statements.push_back(std::move(st));
+  return prog;
+}
+
+void publishCheckedLambdaProgram(smartmath_internal::EvalValue* slot, std::unique_ptr<smartmath_internal::Expr> parsed) {
+  if (slot == nullptr || !parsed) {
     return;
   }
-  prog->statements.push_back(std::move(st));
-  slot->lambdaProgram = std::move(prog);
+  slot->lambdaProgram = makeBoundProgramFromExpr(std::move(parsed));
 }
 
 bool isInstanceTypeName(const std::string& typeName) {
@@ -5670,10 +5711,16 @@ void scalarApplyReducedRationalPart(EvalValue::ScalarValue& s, bool imagPart, Sm
                                                 SmUInt den) {
   SmInt n = num;
   SmUInt d = den;
-  const SmInt g = gcdSmInt(n, static_cast<SmInt>(d));
-  if (g > 0) {
-    n /= g;
-    d = static_cast<SmUInt>(static_cast<SmInt>(d) / g);
+  const SmUInt nMag = uintMagnitudeOfSmInt(n);
+  const SmUInt g = gcdSmUInt(nMag, d);
+  if (g > 1u) {
+    d /= g;
+    const SmUInt reducedMag = nMag / g;
+    if (n < 0) {
+      n = (reducedMag == kIntMinMag) ? kIntMin : -static_cast<SmInt>(reducedMag);
+    } else {
+      n = static_cast<SmInt>(reducedMag);
+    }
   }
 #if SMARTMATH_COMPLEX_NUMBERS
   if (imagPart) {
@@ -6951,11 +6998,11 @@ void MathParser::installTimeUnitVariables() {
 }
 
 void MathParser::eraseTimeUnitVariables() {
-  variables_.erase(STR_MILLISECOND);
-  variables_.erase(STR_SECOND);
-  variables_.erase(STR_MINUTE);
-  variables_.erase(STR_HOUR);
-  variables_.erase(STR_DAY);
+  removeVariableByName(STR_MILLISECOND);
+  removeVariableByName(STR_SECOND);
+  removeVariableByName(STR_MINUTE);
+  removeVariableByName(STR_HOUR);
+  removeVariableByName(STR_DAY);
 }
 #endif
 
@@ -7217,6 +7264,25 @@ bool MathParser::finishSubEvalFromCompiledProgram(EvalContext& parent, EvalConte
   return true;
 }
 
+bool finishCallableBodyParse(EvalContext& ctx, std::unique_ptr<Expr>& parsed) {
+  if (ctx.parseError || !parsed) {
+    if (ctx.errorText.empty()) {
+      ctx.fail(STR_FAILED_TO_PARSE_USER_FUNCTION_BODY);
+    }
+    return false;
+  }
+  skipSpaces(ctx.p);
+  if (*ctx.p != '\0') {
+    if (*ctx.p == ':') {
+      ctx.fail(ParseErrorId::UnexpectedColon);
+    } else {
+      ctx.fail(ParseErrorId::UnexpectedInput);
+    }
+    return false;
+  }
+  return true;
+}
+
 bool MathParser::tryCompileExprToProgram(
     const std::string& expr,
     EvalContext& parentCtx,
@@ -7240,19 +7306,9 @@ bool MathParser::tryCompileExprToProgram(
   skipSpaces(parseCtx.p);
   parseCtx.start = parseCtx.p;
   auto ex = parseExpression(parseCtx);
-  if (parseCtx.parseError || !ex) {
+  if (!finishCallableBodyParse(parseCtx, ex)) {
     parentCtx.unaryLambdaEvalBodyErrorCol = parseCtx.currentParseErrorColumn();
     parentCtx.fail(parseCtx.errorText.empty() ? STR_FAILED_TO_PARSE_USER_FUNCTION_BODY : parseCtx.errorText);
-    return false;
-  }
-  skipSpaces(parseCtx.p);
-  if (*parseCtx.p != '\0') {
-    parentCtx.unaryLambdaEvalBodyErrorCol = parseCtx.currentParseErrorColumn();
-    if (*parseCtx.p == ':') {
-      parentCtx.fail(ParseErrorId::UnexpectedColon);
-    } else {
-      parentCtx.fail(ParseErrorId::UnexpectedInput);
-    }
     return false;
   }
   outProgram.clear();
@@ -7372,14 +7428,7 @@ std::string MathParser::getUserFunctionDefinitionErrorText(
     return STR_FAILED_TO_PARSE_USER_FUNCTION_BODY;
   }
   if (outProgram != nullptr && ex) {
-    auto prog = std::make_shared<smartmath_internal::BoundProgram>();
-    smartmath_internal::AstStatement st;
-    st.kind = smartmath_internal::AstStatement::Kind::Expr;
-    st.expr = std::move(ex);
-    if (st.expr) {
-      prog->statements.push_back(std::move(st));
-      *outProgram = std::move(prog);
-    }
+    *outProgram = makeBoundProgramFromExpr(std::move(ex));
   }
   // Unknown names stay non-fatal, matching Basic: a later statement may define them.
   return "";
@@ -7396,19 +7445,7 @@ bool MathParser::tryParseSyntaxCheckedExpression(
   skipSpaces(bodyCtx.p);
   bodyCtx.start = bodyCtx.p;
   out = parseExpression(bodyCtx);
-  if (bodyCtx.parseError || !out) {
-    if (bodyCtx.errorText.empty()) {
-      bodyCtx.fail(STR_FAILED_TO_PARSE_USER_FUNCTION_BODY);
-    }
-    return false;
-  }
-  skipSpaces(bodyCtx.p);
-  if (*bodyCtx.p != '\0') {
-    if (*bodyCtx.p == ':') {
-      bodyCtx.fail(ParseErrorId::UnexpectedColon);
-    } else {
-      bodyCtx.fail(ParseErrorId::UnexpectedInput);
-    }
+  if (!finishCallableBodyParse(bodyCtx, out)) {
     return false;
   }
   if (!checkCallShapes) {
@@ -7915,7 +7952,7 @@ void MathParser::setSupportComplexNumbers(bool enabled) {
   if (enabled) {
     setVariable(STR_I, makeImaginaryUnit());
   } else {
-    variables_.erase(STR_I);
+    removeVariableByName(STR_I);
   }
 #else
   (void)enabled;
@@ -12464,16 +12501,23 @@ MathParser::EvalValue MathParser::builtinRepeat(
   }
 
   SmInt n = 0;
-  if (!tryGetSignedIntFromScalar(countArg.scalarValue, n)) {
+  const bool countFitsSmInt = tryGetExactSignedIntNoSmUIntWrapFromScalar(countArg.scalarValue, n);
+  SmUInt countMag = 0;
+  const bool countIsUint = !countFitsSmInt && tryGetExactNonNegativeSmUIntFromScalar(countArg.scalarValue, countMag);
+  if (!countFitsSmInt && !countIsUint) {
     ctx.failCall(CallErrorId::IntegerValues, fnName);
     return makeScalar(0);
   }
-  if (n <= 0) {
+  if ((countFitsSmInt && n <= 0) || (countIsUint && countMag == 0u)) {
     ctx.failCall(CallErrorId::PositiveInteger, fnName);
     return makeScalar(0);
   }
   if (emptyArray) {
     return makeArrayFromScalars({});
+  }
+  if (countIsUint) {
+    ctx.failCall(CallErrorId::TooManyValues, fnName);
+    return makeScalar(0);
   }
 
   const std::size_t blockSize = vals.size();
@@ -12501,7 +12545,8 @@ MathParser::EvalValue MathParser::builtinRange(
     EvalContext& ctx,
     const std::string& fnName,
     const std::vector<EvalValue>& args) const {
-  const auto tryGetRangeIntegerScalarArg = [this](const EvalValue& v, SmInt& outN) -> bool {
+  const auto tryGetRangeIntegerScalarArg =
+      [this](const EvalValue& v, bool& isNeg, SmUInt& mag) -> bool {
     if (v.kind == ValueKind::Array) {
       return false;
     }
@@ -12515,32 +12560,34 @@ MathParser::EvalValue MathParser::builtinRange(
       return false;
     }
 #endif
-    return tryGetSignedIntFromScalar(v.scalarValue, outN);
+    return tryGetExactSignMagnitudeFromScalar(v.scalarValue, isNeg, mag);
   };
 
-  SmInt startV = 0;
-  SmInt stopV = 0;
-  SmInt stepV = 1;
-  if (!tryGetRangeIntegerScalarArg(args[0], startV) || !tryGetRangeIntegerScalarArg(args[1], stopV)) {
+  bool startNeg = false;
+  bool stopNeg = false;
+  bool stepNeg = false;
+  SmUInt startMag = 0;
+  SmUInt stopMag = 0;
+  SmUInt stepMag = 1;
+  if (!tryGetRangeIntegerScalarArg(args[0], startNeg, startMag) ||
+      !tryGetRangeIntegerScalarArg(args[1], stopNeg, stopMag)) {
     ctx.failCall(CallErrorId::IntegerValues, fnName);
     return makeScalar(0);
   }
   if (args.size() >= 3U) {
-    if (!tryGetRangeIntegerScalarArg(args[2], stepV)) {
+    if (!tryGetRangeIntegerScalarArg(args[2], stepNeg, stepMag)) {
       ctx.failCall(CallErrorId::IntegerValues, fnName);
       return makeScalar(0);
     }
   }
 
-  if (stepV == 0) {
+  if (stepMag == 0u) {
     ctx.failCall(CallErrorId::RangeStepZero, fnName);
     return makeScalar(0);
   }
-  if ((stepV > 0 && startV >= stopV) || (stepV < 0 && startV <= stopV)) {
-    return makeArrayFromScalars({});
-  }
 
-  const SmUInt estimated = estimateRangeItemCount(startV, stopV, stepV);
+  const SmUInt estimated =
+      estimateRangeItemCountSignMag(startNeg, startMag, stopNeg, stopMag, stepNeg, stepMag);
   if (estimated == 0u) {
     return makeArrayFromScalars({});
   }
@@ -12551,11 +12598,15 @@ MathParser::EvalValue MathParser::builtinRange(
   const std::size_t count = static_cast<std::size_t>(estimated);
   std::vector<EvalValue> out;
   out.reserve(count);
-  SmInt cur = startV;
+  bool curNeg = startNeg;
+  SmUInt curMag = startMag;
   for (std::size_t i = 0; i < count; ++i) {
-    out.push_back(makeScalarInt(cur));
+    out.push_back(makeScalarFromSignMagnitude(curNeg, curMag));
     if (i + 1U < count) {
-      cur += stepV;
+      if (!tryAddSignMagnitudeStep(curNeg, curMag, stepNeg, stepMag)) {
+        ctx.failCall(CallErrorId::TooManyValues, fnName);
+        return makeScalar(0);
+      }
     }
   }
   return makeArrayFromScalars(out);
@@ -12728,6 +12779,40 @@ MathParser::EvalValue MathParser::foldAggregateComplex(
 #endif
 
 #if SMARTMATH_TIME_VALUES
+// Even time median: half away from zero on the exact millisecond pair, overflow-safe.
+SmInt timeMsEvenMidpointHalfAway(SmInt lo, SmInt hi) {
+  if (lo == hi) {
+    return lo;
+  }
+  const bool loNeg = lo < 0;
+  const bool hiNeg = hi < 0;
+  const SmUInt loMag = uintMagnitudeOfSmInt(lo);
+  const SmUInt hiMag = uintMagnitudeOfSmInt(hi);
+  SmUInt d = 0;
+  if (loNeg == hiNeg) {
+    d = (hiMag >= loMag) ? (hiMag - loMag) : (loMag - hiMag);
+    SmUInt halfSame = d / 2u;
+    if ((d & 1u) != 0u) {
+      ++halfSame;
+    }
+    return loNeg ? (lo - static_cast<SmInt>(halfSame)) : (lo + static_cast<SmInt>(halfSame));
+  }
+  if (hiMag >= loMag) {
+    d = hiMag - loMag;
+    SmUInt halfPos = d / 2u;
+    if ((d & 1u) != 0u) {
+      ++halfPos;
+    }
+    return static_cast<SmInt>(halfPos);
+  }
+  d = loMag - hiMag;
+  SmUInt halfNeg = d / 2u;
+  if ((d & 1u) != 0u) {
+    ++halfNeg;
+  }
+  return (halfNeg == kIntMinMag) ? kIntMin : -static_cast<SmInt>(halfNeg);
+}
+
 MathParser::EvalValue MathParser::foldAggregateTime(
     EvalContext& ctx,
     const std::string& fnName,
@@ -12738,7 +12823,7 @@ MathParser::EvalValue MathParser::foldAggregateTime(
     return forEachCallArgScalarValues(args, fn);
   };
   if (id == BuiltinFunctionId::Median) {
-    std::vector<SmFloat> flatMs;
+    std::vector<EvalValue::ScalarValue> timeVals;
     bool okM = true;
     forEachArgScalarValue([&](const EvalValue::ScalarValue& s) {
       if (!okM) {
@@ -12749,12 +12834,35 @@ MathParser::EvalValue MathParser::foldAggregateTime(
         okM = false;
         return;
       }
-      flatMs.push_back(static_cast<SmFloat>(timeTotalMsFromScalarValue(s)));
+      timeVals.push_back(s);
     });
     if (!okM) {
       return makeScalar(0);
     }
-    return makeScalarTimeMs(roundHalfUpFloatToSmInt(medianFromFloatFlatInPlace(flatMs)));
+    const bool supportComplex = getSupportComplexNumbers();
+    const bool supportTime = getSupportTimeValues();
+    std::sort(
+        timeVals.begin(),
+        timeVals.end(),
+        [supportComplex, supportTime](const EvalValue::ScalarValue& lhs, const EvalValue::ScalarValue& rhs) {
+          int cmp = 0;
+          cmpScalarValuesForCompare(
+              nullptr,
+              lhs,
+              rhs,
+              cmp,
+              CmpScalarIncompatiblePolicy::SortLess,
+              supportComplex,
+              supportTime);
+          return cmp < 0;
+        });
+    const std::size_t hiTime = timeVals.size() / 2U;
+    if ((timeVals.size() % 2U) == 1U) {
+      return makeScalarTimeMs(timeTotalMsFromScalarValue(timeVals[hiTime]));
+    }
+    return makeScalarTimeMs(timeMsEvenMidpointHalfAway(
+        timeTotalMsFromScalarValue(timeVals[hiTime - 1U]),
+        timeTotalMsFromScalarValue(timeVals[hiTime])));
   }
 
   SmInt accMs = 0;
@@ -13046,51 +13154,45 @@ MathParser::EvalValue MathParser::foldAggregateReal(
           return scalarFromArrayAt(single, 0);
         }
       }
-      std::vector<SmFloat> flat;
-      flattenArgs(args, flat);
-      // All-exact integers: sort exactly and take the exact middle (not only large-mag cases).
-      {
-        std::vector<EvalValue::ScalarValue> vals;
-        bool allExact = true;
-        forEachArgScalarValue([&](const EvalValue::ScalarValue& s) {
-          bool neg = false;
-          SmUInt mag = 0;
-          if (!tryGetExactSignMagnitudeFromScalar(s, neg, mag)) {
-            allExact = false;
-          }
-          vals.push_back(s);
-        });
-        if (allExact && !vals.empty()) {
-          const bool supportComplex = getSupportComplexNumbers();
-          const bool supportTime = getSupportTimeValues();
-          std::sort(
-              vals.begin(),
-              vals.end(),
-              [supportComplex, supportTime](const EvalValue::ScalarValue& lhs, const EvalValue::ScalarValue& rhs) {
-                int cmp = 0;
-                cmpScalarValuesForCompare(
-                    nullptr,
-                    lhs,
-                    rhs,
-                    cmp,
-                    CmpScalarIncompatiblePolicy::SortLess,
-                    supportComplex,
-                    supportTime);
-                return cmp < 0;
-              });
-          const std::size_t hiIdx = vals.size() / 2U;
-          if ((vals.size() % 2U) == 1U) {
-            return scalarFromScalarValue(vals[hiIdx]);
-          }
-          EvalValue midExact;
-          SmFloat midFloat = 0.0;
-          bool midIsExact = false;
-          if (tryExactIntegerMidpoint(vals[hiIdx - 1U], vals[hiIdx], midExact, midFloat, midIsExact)) {
-            return midIsExact ? midExact : makeScalarMaybeExact(midFloat);
-          }
+      std::vector<EvalValue::ScalarValue> vals;
+      forEachArgScalarValue([&](const EvalValue::ScalarValue& s) { vals.push_back(s); });
+      if (vals.empty()) {
+        ctx.failCall(CallErrorId::AtLeastN, fnName, 1);
+        return makeScalar(0);
+      }
+      for (const EvalValue::ScalarValue& s : vals) {
+        if (std::isnan(s.scalar)) {
+          return makeScalar(s.scalar);
         }
       }
-      return makeScalarMaybeExact(medianFromFloatFlatInPlace(flat));
+      const bool supportComplex = getSupportComplexNumbers();
+      const bool supportTime = getSupportTimeValues();
+      std::sort(
+          vals.begin(),
+          vals.end(),
+          [supportComplex, supportTime](const EvalValue::ScalarValue& lhs, const EvalValue::ScalarValue& rhs) {
+            int cmp = 0;
+            cmpScalarValuesForCompare(
+                nullptr,
+                lhs,
+                rhs,
+                cmp,
+                CmpScalarIncompatiblePolicy::SortLess,
+                supportComplex,
+                supportTime);
+            return cmp < 0;
+          });
+      const std::size_t hiIdx = vals.size() / 2U;
+      if ((vals.size() % 2U) == 1U) {
+        return scalarFromScalarValue(vals[hiIdx]);
+      }
+      EvalValue midExact;
+      SmFloat midFloat = 0.0;
+      bool midIsExact = false;
+      if (tryExactIntegerMidpoint(vals[hiIdx - 1U], vals[hiIdx], midExact, midFloat, midIsExact)) {
+        return midIsExact ? midExact : makeScalarMaybeExact(midFloat);
+      }
+      return makeScalarMaybeExact(floatMidpoint(vals[hiIdx - 1U].scalar, vals[hiIdx].scalar));
     }
     case BuiltinFunctionId::Variance:
     case BuiltinFunctionId::Stddev: {
@@ -14424,6 +14526,24 @@ EvalValue builtinModCall(EvalContext& ctx, const std::vector<EvalValue>& args, b
 }
 
 bool tryApplyFactorialRealNonNegative(const EvalValue::ScalarValue& sv, EvalValue& out) {
+  bool isNeg = false;
+  SmUInt mag = 0;
+  if (tryGetExactSignMagnitudeFromScalar(sv, isNeg, mag)) {
+    if (isNeg) {
+      return false;
+    }
+    if (mag > static_cast<SmUInt>(kIntMax)) {
+      out = makeScalar(std::numeric_limits<SmFloat>::infinity());
+      return true;
+    }
+    const SmInt n = static_cast<SmInt>(mag);
+    if (n <= kMaxFactorialArg) {
+      out = makeScalarInt(factorialInt(static_cast<int>(n)));
+      return true;
+    }
+    out = makeScalar(factorialScalarFloatFromInt(n));
+    return true;
+  }
   SmInt n = 0;
   if (!nearlyInt(sv.scalar, n) || n < 0) {
     return false;
@@ -14450,11 +14570,8 @@ EvalValue builtinFactorial(
       if (scalarHasNonzeroImaginaryPart(s)) {
         return false;
       }
-      if (s.hasExactSmInt() && s.exactInt < 0) {
-        return true;
-      }
       SmInt n = 0;
-      return nearlyInt(s.scalar, n) && n < 0;
+      return tryGetExactSignedIntNoSmUIntWrapFromScalar(s, n) && n < 0;
     };
     bool negativeInteger = false;
     if (args[0].kind == ValueKind::Array) {
@@ -14766,14 +14883,12 @@ bool tryUnaryComplexBuiltinSupport(
     case BuiltinFunctionId::Fact: {
       if (ai == 0.0 && !scalarHasNonzeroImaginaryPart(sv)) {
         SmInt n = 0;
-        const bool exactNeg = sv.hasExactSmInt() && sv.exactInt < 0;
+        const bool exactNeg =
+            tryGetExactSignedIntNoSmUIntWrapFromScalar(sv, n) && n < 0;
         if (exactNeg || (nearlyInt(sv.scalar, n) && n < 0)) {
           return false;
         }
-        if (sv.hasExactSmInt()) {
-          n = sv.exactInt;
-        }
-        if ((sv.hasExactSmInt() || nearlyInt(sv.scalar, n)) && n >= 0) {
+        if (tryGetExactSignedIntNoSmUIntWrapFromScalar(sv, n) && n >= 0) {
           if (n <= kMaxFactorialArg) {
             out = makeScalarInt(factorialInt(static_cast<int>(n)));
             return true;
@@ -15200,6 +15315,10 @@ bool MathParser::prepareCompileParseSource(
   if (ownedParseBuffer.empty()) {
     return false;
   }
+  if (ownedParseBuffer.size() > kParserMaxExprLen) {
+    ctx.fail(STR_EXPRESSION_IS_TOO_LONG);
+    return false;
+  }
   ctx.sourceExpr = std::move(ownedParseBuffer);
   ctx.p = ctx.sourceExpr.c_str();
   ctx.start = ctx.p;
@@ -15214,6 +15333,11 @@ bool MathParser::compile(const std::string& mathExpression) {
   std::string ownedParseBuffer;
   bool strippedTrailingSemicolon = false;
   if (!prepareCompileParseSource(mathExpression, ctx, ownedParseBuffer, strippedTrailingSemicolon)) {
+    if (ctx.parseError) {
+      lastError_ = ctx.errorText;
+      compiled_.program.clear();
+      return false;
+    }
     if (parseSourceHasLineComment(mathExpression.data(), mathExpression.size())) {
       compiled_.program.clear();
       compiled_.hasAssignments = false;

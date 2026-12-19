@@ -854,6 +854,22 @@ private sub RunComplexNumberSupportOptionTests()
     subPass += 1
   end if
 
+  if Parser_TryEvaluateEx("fact(2**63)", r, rt, ia) = FALSE orelse rt <> "nan" then
+    print "[complex-opt] FAIL: fact(2**63) with flag ON, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: fact(2**63) -> nan with support flag ON"
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("hex(imag(floor(0+9223372036854775808*i)))", r, rt, ia) = FALSE orelse rt <> "0x8000000000000000" then
+    print "[complex-opt] FAIL: imag uint floor, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: floor keeps imag exact uint 2^63"
+    subPass += 1
+  end if
+
   if Parser_TryEvaluateEx("fact((5, 8))", r, rt, ia) = FALSE orelse ResultCloseEnough(rt, "(120,40320)") = FALSE then
     print "[complex-opt] FAIL: fact((5, 8)) with flag ON, got """ & rt & """ err=" & Parser_GetLastError()
     subFail += 1
@@ -2360,12 +2376,25 @@ private sub RunComplexNumberSupportOptionTests()
     subPass += 1
   end if
 
+  Parser_SetSupportComplexNumbers(TRUE)
+  if Parser_TryEvaluateEx("i", r, rt, ia) = FALSE then
+    print "[complex-opt] FAIL: i with support ON, err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    subPass += 1
+  end if
   Parser_SetSupportComplexNumbers(FALSE)
   if Parser_GetSupportComplexNumbers() <> FALSE then
     print "[complex-opt] FAIL: expected support flag OFF after disable"
     subFail += 1
   else
     print "[complex-opt] PASS: getter reports disabled after Parser_SetSupportComplexNumbers(FALSE)"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("i", r, rt, ia) then
+    print "[complex-opt] FAIL: i after disable expected error, got """ & rt & """"
+    subFail += 1
+  else
     subPass += 1
   end if
 
@@ -3435,6 +3464,22 @@ private sub RunTimeValuesSupportOptionTests()
       end if
     end if
   next tei
+
+  Parser_SetSupportTimeValues(TRUE)
+  if Parser_TryEvaluateEx("median(0:00.001, 0:00.002)", r, rt, ia) = FALSE orelse rt <> "00:00.002" then
+    print "[time-opt] FAIL: even time median half-away, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[time-opt] PASS: median(0:00.001, 0:00.002) -> 00:00.002"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("median(9007199254740992ms, 9007199254740994ms) = 9007199254740993ms", r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[time-opt] FAIL: exact large time median, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[time-opt] PASS: large even time median stays exact ms"
+    subPass += 1
+  end if
 
   g_passed += subPass
   g_failed += subFail
@@ -4948,6 +4993,60 @@ private sub RunFilterExactIntegerTests()
   print ""
 end sub
 
+'' Exact-string concern regressions: values above 2^53, length cap, and mixed median.
+private sub RunConcernRegressionExactTests()
+  print "=== Concern regression exact strings ==="
+  dim subPass as Integer = 0
+  dim subFail as Integer = 0
+  dim r as SmFloat
+  dim rt as String
+  dim ia as Boolean
+  const N as Integer = 8
+  dim expr(1 to N) as String
+  dim want(1 to N) as String
+  expr(1) = "range(9223372036854775807, 9223372036854775810)": want(1) = "(9223372036854775807, 9223372036854775808, 9223372036854775809)"
+  expr(2) = "median(9007199254740993, 9007199254740995, 1.5)": want(2) = "9007199254740993"
+  expr(3) = "median(9007199254740993, 9007199254740995)": want(3) = "9007199254740994"
+  expr(4) = "hex(floor(2**63))": want(4) = "0x8000000000000000"
+  expr(5) = "uhex((-1)&2**63)": want(5) = "0x8000000000000000"
+  expr(6) = "ratio(1/3)": want(6) = "1/3"
+  expr(7) = "median(1, 3)": want(7) = "2"
+  expr(8) = "median(1, 2)": want(8) = "1.5"
+  dim i as Integer
+  for i = 1 to N
+    if Parser_TryEvaluateEx(expr(i), r, rt, ia) = FALSE orelse rt <> want(i) then
+      print "[concern-exact] FAIL: """ & expr(i) & """ -> """ & rt & """ want """ & want(i) & """ err=" & Parser_GetLastError()
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  next i
+
+  dim tooLong as String = String(32761, "1")
+  if Parser_TryEvaluateEx(tooLong, r, rt, ia) orelse instr(Parser_GetLastError(), "expression is too long") = 0 then
+    print "[concern-exact] FAIL: 32761-char expression expected too long, err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    subPass += 1
+  end if
+  dim maxOk as String = "1" & String(32759, " ")
+  if Len(maxOk) <> 32760 then
+    print "[concern-exact] FAIL: length fixture is " & str(Len(maxOk))
+    subFail += 1
+  elseif Parser_TryEvaluateEx(maxOk, r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[concern-exact] FAIL: 32760-char expression -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  Parser_ClearVariables()
+  g_passed += subPass
+  g_failed += subFail
+  print "concern-regression exact sub-tests: passed " & str(subPass) & ", failed " & str(subFail)
+  print ""
+end sub
+
 '' Exact display: a non-exact float must not look like an exact integer.
 '' Digits from Python: format(4285714285714285.5, '.16g') and format((2**53)*1.1, '.15e').
 private sub RunInexactFloatDisplayTests()
@@ -5303,7 +5402,7 @@ end sub
 
 sub Main()
 #ifdef SM_BASELINE_WIDTHS
-  dim tests(1 to 2249) as SmokeCase
+  dim tests(1 to 2256) as SmokeCase
   ' Inline tag legend:
   ' [spec] = intended language behavior (primary contract)
   ' [regression-lock] = current behavior intentionally locked for compatibility
@@ -7641,6 +7740,13 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2247).expr = "len((uu:vv))": tests(2247).expectedErrContains = "unexpected colon" ' [syntax]
   tests(2248).expr = "cola=(1,2,3,4,5,6,7,8); colu=1; colv=4; colz=2; (cola[colu:colv:colz])": tests(2248).expected = "(2, 4)" ' [slice] grouped slice stays a slice
   tests(2249).expr = "iif(0, uu:vv, 9)": tests(2249).expectedErrContains = "unexpected colon" ' [iif] unselected arm is still syntax-checked
+  tests(2250).expr = "range(9223372036854775808, 9223372036854775808)": tests(2250).expected = "()" ' [range] empty span at 2^63
+  tests(2251).expr = "range(0, 2**63)": tests(2251).expectedErrContains = "range() produces too many values" ' [range] 2^63 start/stop is not wrapped negative
+  tests(2252).expr = "range(2**63, 0, -1)": tests(2252).expectedErrContains = "range() produces too many values" ' [range] negative step from 2^63
+  tests(2253).expr = "repeat(1, 2**63)": tests(2253).expectedErrContains = "repeat() produces too many values" ' [repeat] 2^63 count is positive
+  tests(2254).expr = "repeat((), 2**63)": tests(2254).expected = "()" ' [repeat] empty source with huge positive count
+  tests(2255).expr = "repeat(1, 3)": tests(2255).expected = "(1, 1, 1)" ' [repeat] nearby small count stays
+  tests(2256).expr = "fact(2**63)": tests(2256).expected = "inf" ' [fact] 2^63 is nonnegative and overflows
 
   dim uniqueTotal as Integer
   dim duplicateTotal as Integer
@@ -7724,6 +7830,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
 
   RunInexactFloatDisplayTests()
   RunFilterExactIntegerTests()
+  RunConcernRegressionExactTests()
   RunMaxEvaluationDepthTests()
   RunNestCheapRejectTests()
   RunNestTrampolineMixTests()

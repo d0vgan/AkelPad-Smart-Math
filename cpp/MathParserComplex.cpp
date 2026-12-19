@@ -1130,6 +1130,9 @@ void scalarSplitCartesianParts(const EvalValue::ScalarValue& sv, SmFloat ar, SmF
       im.setExactSmUIntValid(true);
       im.exactUInt = sv.imagExactUInt;
     }
+  } else if (sv.hasImagExactSmUInt()) {
+    im.setExactSmUIntValid(true);
+    im.exactUInt = sv.imagExactUInt;
   }
 }
 
