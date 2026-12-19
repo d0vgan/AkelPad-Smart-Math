@@ -2351,6 +2351,34 @@ private sub ValueClearLambdaPayload(byref v as EvalValue)
   v.unaryFuncBodyErrorCol = 0
 end sub
 
+'' Copy an EvalValue. Scalar sources keep the full ScalarValue payload: storage kind,
+'' flags, real/imag floats, exact-int/uint mirrors, time/complex/ratio metadata,
+'' and render-rational fields, plus EvalValue render flags and error columns.
+'' Non-scalar sources still use a full EvalValue assignment.
+private sub ValueAssignEval(byref dst as EvalValue, byref src as EvalValue)
+  if @dst = @src then
+    if dst.kind = VK_SCALAR then
+      dst.funcRefName = ""
+      erase dst.arr
+      erase dst.lambdaParams
+      dst.lambdaBody = ""
+    end if
+    exit sub
+  end if
+  if src.kind = VK_SCALAR then
+    ValueClearLambdaPayload(dst)
+    dst.funcRefName = ""
+    erase dst.arr
+    dst.kind = src.kind
+    dst.flags = src.flags
+    dst.scalarValue = src.scalarValue
+    dst.unaryFuncErrorCol = src.unaryFuncErrorCol
+    dst.unaryFuncBodyErrorCol = src.unaryFuncBodyErrorCol
+  else
+    dst = src
+  end if
+end sub
+
 private sub ValueSetScalar(byref v as EvalValue, byval n as SmFloat)
   ValueClearLambdaPayload(v)
   v.funcRefName = ""
@@ -3601,36 +3629,56 @@ private function TryConsumeCommaArgSeparator(byref hasComma as Boolean) as Boole
   return TRUE
 end function
 
-private function MatchKeywordOperator(byref kw as String) as Boolean
-  dim kwLen as Integer = Len(kw)
-  if kwLen <= 0 then return FALSE
-  dim kwPtr as UByte Ptr = cast(UByte Ptr, strptr(kw))
-  dim p as UByte Ptr = cast(UByte Ptr, gSession.pStream)
-  dim i as Integer
-  for i = 0 to kwLen - 1
-    if p[i] = 0 then return FALSE
-    dim c1 as UByte = ToLowerCaseChar(p[i])
-    dim c2 as UByte = ToLowerCaseChar(kwPtr[i])
-    if c1 <> c2 then return FALSE
-  next i
-  if IsIdentChar(p[kwLen]) then return FALSE
-  gSession.pStream += kwLen
+'' TRUE when p is NULL or sits before the current expression text.
+private function StreamPtrIsNullOrBeforeExpr(byval p as ZString ptr) as Boolean
+  if p = 0 then return TRUE
+  if gSession.exprStart <> 0 andalso p < gSession.exprStart then return TRUE
+  return FALSE
+end function
+
+'' TRUE when p[idx] is still inside the current C string, including its terminating NUL.
+'' When p lies in the ROOT eval buffer, the index is also clamped to rootEvalLen.
+private function StreamIndexIsReadable(byval p as ZString ptr, byval idx as Integer) as Boolean
+  if idx < 0 then return FALSE
+  if StreamPtrIsNullOrBeforeExpr(p) then return FALSE
+  if gSession.rootEvalStart <> 0 andalso gSession.rootEvalLen >= 0 then
+    dim rootEnd as ZString ptr = gSession.rootEvalStart + gSession.rootEvalLen
+    if p >= gSession.rootEvalStart andalso p <= rootEnd then
+      return (p + idx) <= rootEnd
+    end if
+  end if
   return TRUE
 end function
 
-private function PeekMatchKeywordOperatorNoConsume(byref kw as String) as Boolean
+private function MatchKeywordOperatorAt(byval consume as Boolean, byref kw as String) as Boolean
   dim kwLen as Integer = Len(kw)
   if kwLen <= 0 then return FALSE
   dim kwPtr as UByte Ptr = cast(UByte Ptr, strptr(kw))
-  dim p as UByte Ptr = cast(UByte Ptr, gSession.pStream)
+  dim p as ZString ptr = gSession.pStream
+  if kwPtr = 0 then return FALSE
+  if StreamIndexIsReadable(p, 0) = FALSE then return FALSE
+  dim pBytes as UByte Ptr = cast(UByte Ptr, p)
+  if ToLowerCaseChar(pBytes[0]) <> ToLowerCaseChar(kwPtr[0]) then return FALSE
   dim i as Integer
   for i = 0 to kwLen - 1
-    if p[i] = 0 then return FALSE
-    dim c1 as UByte = ToLowerCaseChar(p[i])
+    if StreamIndexIsReadable(p, i) = FALSE then return FALSE
+    if pBytes[i] = 0 then return FALSE
+    dim c1 as UByte = ToLowerCaseChar(pBytes[i])
     dim c2 as UByte = ToLowerCaseChar(kwPtr[i])
     if c1 <> c2 then return FALSE
   next i
-  return IsIdentChar(p[kwLen]) = FALSE
+  if StreamIndexIsReadable(p, kwLen) = FALSE then return FALSE
+  if IsIdentChar(pBytes[kwLen]) then return FALSE
+  if consume then gSession.pStream += kwLen
+  return TRUE
+end function
+
+private function MatchKeywordOperator(byref kw as String) as Boolean
+  return MatchKeywordOperatorAt(TRUE, kw)
+end function
+
+private function PeekMatchKeywordOperatorNoConsume(byref kw as String) as Boolean
+  return MatchKeywordOperatorAt(FALSE, kw)
 end function
 
 '' 0-based comment start, or Len(s) when the text has no line comment.
@@ -3863,23 +3911,26 @@ private function GetVariable(byref n as String, byref v as EvalValue) as Boolean
 #ifdef __FB_FUNC_VARS_OVERRIDE_GLOBALS__
   if TryGetFunctionVariableOverride(n, v) then return TRUE
 #endif
-  dim key as String = n
-  if IsAnsNameText(n) then key = FB_STR_ANS
-  dim i as Integer = FindVariableIndex(key)
+  dim i as Integer
+  if IsAnsNameText(n) then
+    i = FindVariableIndex(FB_STR_ANS)
+  else
+    i = FindVariableIndex(n)
+  end if
   if i < 0 then return FALSE
-  v = variables(i).value
+  ValueAssignEval(v, variables(i).value)
   return TRUE
 end function
 
 private sub SetVariable(byref n as String, byref v as EvalValue)
   dim i as Integer = FindVariableIndex(n)
   if i >= 0 then
-    variables(i).value = v
+    ValueAssignEval(variables(i).value, v)
     exit sub
   end if
   if EnsureVariableCapacity(variableCount + 1) = FALSE then exit sub
   variables(variableCount).name = n
-  variables(variableCount).value = v
+  ValueAssignEval(variables(variableCount).value, v)
   variableCount += 1
 end sub
 
@@ -5892,13 +5943,23 @@ end function
 '' Bracket-scan one expression span at depth 0 until ',', ')', ']', or NUL.
 '' Slice bounds also stop at a depth-0 ':' so ``r[min(1,2):]`` does not swallow the colon.
 '' Advances gSession.pStream; no alloc.
-private sub NestAdvanceExprSpan(byref fragLen as Integer, byval stopAtSliceColon as Boolean = FALSE)
+private sub NestAdvanceExprSpan(byref fragLen as Integer, byref sawNest as Boolean, byval stopAtSliceColon as Boolean = FALSE)
+  fragLen = 0
+  sawNest = FALSE
   dim startPtr as ZString ptr = gSession.pStream
+  if StreamPtrIsNullOrBeforeExpr(startPtr) then exit sub
+  dim inRoot as Boolean = FALSE
+  dim rootEnd as ZString ptr = 0
+  if gSession.rootEvalStart <> 0 andalso gSession.rootEvalLen >= 0 then
+    rootEnd = gSession.rootEvalStart + gSession.rootEvalLen
+    if startPtr >= gSession.rootEvalStart andalso startPtr <= rootEnd then inRoot = TRUE
+  end if
   dim depth as Integer = 0
-  do while gSession.pStream[0] <> CHAR_NUL
+  do while gSession.pStream <> 0 andalso (inRoot = FALSE orelse gSession.pStream <= rootEnd) andalso gSession.pStream[0] <> CHAR_NUL
     dim c as UByte = gSession.pStream[0]
     if c = CHAR_LPAREN orelse c = CHAR_LBRACKET then
       depth += 1
+      sawNest = TRUE
     elseif c = CHAR_RPAREN orelse c = CHAR_RBRACKET then
       if depth = 0 then exit do
       depth -= 1
@@ -5909,6 +5970,15 @@ private sub NestAdvanceExprSpan(byref fragLen as Integer, byval stopAtSliceColon
     end if
     gSession.pStream += 1
   loop
+  if gSession.pStream = 0 orelse gSession.pStream < startPtr then
+    gSession.pStream = startPtr
+    fragLen = 0
+    sawNest = FALSE
+    exit sub
+  end if
+  if inRoot andalso gSession.pStream > rootEnd then
+    gSession.pStream = rootEnd
+  end if
   fragLen = CInt(gSession.pStream - startPtr)
 end sub
 
@@ -5930,16 +6000,11 @@ private function NestEvalEx(byval stopAtSliceColon as Boolean) as EvalValue
     end if
     dim fragLen as Integer = 0
     dim startPtr as ZString ptr = gSession.pStream
-    NestAdvanceExprSpan(fragLen, stopAtSliceColon)
     dim needsNest as Boolean = FALSE
-    dim si as Integer
-    for si = 0 to fragLen - 1
-      dim ch as Integer = startPtr[si]
-      if ch = CHAR_LPAREN orelse ch = CHAR_LBRACKET then
-        needsNest = TRUE
-        exit for
-      end if
-    next si
+    NestAdvanceExprSpan(fragLen, needsNest, stopAtSliceColon)
+    if startPtr = 0 then
+      return NestParseFrameBody()
+    end if
     if needsNest = FALSE then
       gSession.pStream = startPtr
       return NestParseFrameBody()
@@ -5954,17 +6019,9 @@ private function NestEvalEx(byval stopAtSliceColon as Boolean) as EvalValue
   '' Yield-off: recursive parse with soft-cap slot charge for nested structure.
   dim fragLenOff as Integer = 0
   dim startOff as ZString ptr = gSession.pStream
-  NestAdvanceExprSpan(fragLenOff, stopAtSliceColon)
   dim needsNestOff as Boolean = FALSE
-  dim sj as Integer
-  for sj = 0 to fragLenOff - 1
-    dim chOff as Integer = startOff[sj]
-    if chOff = CHAR_LPAREN orelse chOff = CHAR_LBRACKET then
-      needsNestOff = TRUE
-      exit for
-    end if
-  next sj
-  gSession.pStream = startOff
+  NestAdvanceExprSpan(fragLenOff, needsNestOff, stopAtSliceColon)
+  if startOff <> 0 then gSession.pStream = startOff
   if needsNestOff = FALSE then return NestParseFrameBody()
   dim detailOff as String = ""
   if NestCheckNestSlots(detailOff) = FALSE then return outV
@@ -11958,10 +12015,12 @@ private function ParseIifArgSpans(spanStart() as ZString ptr, byref spanCount as
     spanCount += 1
     '' Bracket-scan positions arms without OS-recursing through nested iif.
     dim fragLen as Integer = 0
-    NestAdvanceExprSpan(fragLen)
+    dim sawNest as Boolean = FALSE
+    NestAdvanceExprSpan(fragLen, sawNest)
     if NestParseStopped() then return FALSE
     if validateFrags then
       dim armEnd as ZString ptr = gSession.pStream
+      if armStart = 0 orelse armEnd = 0 then return FALSE
       dim savedStream as ZString ptr = gSession.pStream
       dim savedExprStart as ZString ptr = gSession.exprStart
       dim savedAllow as Boolean = gSession.nestAllowYield
@@ -12938,17 +12997,29 @@ private function ParsePrecedence(byval minPrec as Integer, byval operandMode as 
   if operandMode = MODE_UNARY then
     dim ops() as UByte
     dim nOps as Integer = 0
-    dim opCap as Integer = 16
-    redim ops(0 to opCap - 1)
+    dim opCap as Integer = 0
     do
       SkipSpaces()
+      if StreamPtrIsNullOrBeforeExpr(gSession.pStream) then exit do
       dim ch as UByte = gSession.pStream[0]
+      dim bangNextIsEq as Integer = 0
+      if ch = CHAR_EXCLAMATION then
+        '' ``!`` is unary unless the next byte is ``=``. Do not read past this string.
+        if StreamIndexIsReadable(gSession.pStream, 1) then
+          if gSession.pStream[1] = CHAR_EQUALS then bangNextIsEq = 1
+        end if
+      end if
       if ch = CHAR_PLUS orelse ch = CHAR_MINUS orelse ch = CHAR_TILDE orelse _
-         (ch = CHAR_EXCLAMATION andalso gSession.pStream[1] <> CHAR_EQUALS) then
+         (ch = CHAR_EXCLAMATION andalso bangNextIsEq = 0) then
         if nOps >= maxDepth then return DepthFailValue()
         if nOps >= opCap then
-          opCap *= 2
-          redim preserve ops(0 to opCap - 1)
+          if opCap <= 0 then
+            opCap = 8
+            redim ops(0 to opCap - 1)
+          else
+            opCap *= 2
+            redim preserve ops(0 to opCap - 1)
+          end if
         end if
         ops(nOps) = ch
         nOps += 1
@@ -12985,7 +13056,7 @@ private function ParsePrecedence(byval minPrec as Integer, byval operandMode as 
         gSession.wasPercentage = FALSE
         SkipSpaces()
       end if
-      if gSession.pStream[0] = CHAR_ASTERISK andalso gSession.pStream[1] = CHAR_ASTERISK then
+      if StreamIndexIsReadable(gSession.pStream, 1) andalso gSession.pStream[0] = CHAR_ASTERISK andalso gSession.pStream[1] = CHAR_ASTERISK then
         if gSession.nativeExprDepth >= maxDepth then return DepthFailValue()
         gSession.pStream += 2
         gSession.nativeExprDepth += 1
@@ -13399,8 +13470,8 @@ function Parser_TryEvaluateExRaw(byref sExpr as String, byref rawOut as RawResul
   dim result as SmFloat
   dim resultText as String
   dim isArray as Boolean
-  RawResultClear(rawOut)
   if Parser_TryEvaluateExCore(sExpr, result, resultText, isArray, FALSE) = FALSE then
+    RawResultClear(rawOut)
     return FALSE
   end if
   if Parser_GetLastRawResult(rawOut) = FALSE then
