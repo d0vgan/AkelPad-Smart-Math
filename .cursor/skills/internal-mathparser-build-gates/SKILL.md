@@ -25,7 +25,7 @@ Load when deciding which gates apply, immediately before any compile/test run, o
 
 - `tests/FormatterRegressionTests.bas`, `tests/FormatterTest_Globals.bas`, `tests/CopyRegressionTests.bas`
 
-**Basic smoke triggers** (`RunSmokeTests.bat`):
+**Basic smoke triggers** (`RunSmokeTests64.bat`; also `RunSmokeTests32.bat` when bitness coverage applies):
 
 - `tests/SmokeTest_MathParser.bas` or other **regular** Basic test modules under `tests/` (including `tests/WidthGenericDecimal.bi`); **not** `tests/StressTest_MathParser.bas`
 - `MathParser.bas` or any module it includes (above)
@@ -70,7 +70,7 @@ The batch files pause at the end; run them non-interactively:
 | Compile | repo root | `cmd /c "Compile.bat < nul"` |
 | Formatter | repo root | `cmd /c "RunFormatterTests.bat < nul"` |
 | Copy | repo root | `cmd /c "RunCopyRegressionTests.bat < nul"` |
-| Smoke | repo root | `cmd /c "RunSmokeTests.bat < nul"` (compiles `SmokeTest_MathParser.exe` itself) |
+| Smoke | repo root | `cmd /c "RunSmokeTests64.bat < nul"` (always 64-bit; compiles `SmokeTest_MathParser64.exe` itself). 32-bit: `cmd /c "RunSmokeTests32.bat < nul"` (always 32-bit; compiles `SmokeTest_MathParser32.exe`) |
 | Basic stress | repo root | `cmd /c "RunStressTests.bat < nul"` (compiles `StressTest_MathParser.exe`; not part of smoke) |
 | C++ build | `cpp/` | `cmd /c "BuildTests_vc2022_x64.bat < nul"` |
 | C++ run | `cpp/` | `.\Tests_MathParser.exe` (exit code 0 = pass) |
@@ -103,7 +103,7 @@ Output is long: redirect to a file and search it for `FAIL`, `warning` and the f
   1. `cmd /c "Compile.bat < nul"`
   2. `cmd /c "RunFormatterTests.bat < nul"`
   3. `cmd /c "RunCopyRegressionTests.bat < nul"`
-  4. `cmd /c "RunSmokeTests.bat < nul"`
+  4. `cmd /c "RunSmokeTests64.bat < nul"`
   5. optional by trigger: `RunFactorintTimeoutTests.bat`, `RunStressTests.bat`
 - After analyze succeeds, delete `cpp/Tests_MathParser_analyze.exe` (ignored artifact), and do not add `cpp/*.nativecodeanalysis.xml`.
 
@@ -117,7 +117,7 @@ Use probes to reproduce and re-verify behavior; never to seed test expectations 
 - **C++, one expression:** `cpp/Tests_MathParser.exe --eval "<expr>"` (or `--eval --complex "<expr>"`) prints the result with default flags (complex off unless `--complex`); rebuild with the C++ test build after parser changes.
 - **Basic, one expression:** `tools/NegBandProbe.bas` evaluates one expression from the command line (`--complex` first to enable complex mode; time and lambdas keep parser defaults). `tools/build_neg_band_probe.bat` (from the repo root) builds the 32-bit `tools/NegBandProbe.exe`, which the `tools/gen_*.py` generators also use; rebuild after parser changes. For a 64-bit probe, from the repo root with `C:\tools\FreeBASIC` and its `bin\win64` on `PATH`: `fbc -arch x86_64 -s console -O 2 tools\NegBandProbe.bas MathParser.bas -x <temp>\NegBandProbe64.exe` (output outside the repo, or delete it when done). For a 32-bit calc, run `tools/build_calc.bat` on a machine without `bin\win64`, or call `fbc` without `-arch x86_64` the same way.
 - **Probing `HEAD`:** to tell whether a difference predates the current diff, build the probe from a temporary `git worktree` outside the repo (protect-workspace); never `git checkout` over the working tree. If the probe source differs from `HEAD` or is missing there (`git diff HEAD -- tools/NegBandProbe.bas tools/calc.bas cpp/calc.cpp`, `git ls-files`), copy the current probe source into the worktree first; an older copy may not print results.
-- **Bitness:** `RunSmokeTests.bat` builds 64-bit when FreeBASIC `bin\win64` exists, otherwise 32-bit, so smoke covers one architecture. The plugin ships both (`Compile32.bat` / `Compile64.bat`). For numeric, literal-parsing, shift, or overflow changes, probe Basic built with and without `-arch x86_64`: 32-bit x87 extended precision can hide double rounding and overflow, and FreeBASIC 64-bit constant handling can differ. For the same changes on the C++ side, also run `cpp/BuildTests_vc2022_win32.bat` then `cpp/Tests_MathParser.exe`.
+- **Bitness:** `RunSmokeTests64.bat` always builds 64-bit (`-arch x86_64`) and `RunSmokeTests32.bat` always builds 32-bit (`-arch 386`). The default Basic smoke gate is the 64-bit runner. The plugin ships both (`Compile32.bat` / `Compile64.bat`). For numeric, literal-parsing, shift, or overflow changes, also run `RunSmokeTests32.bat`: 32-bit x87 extended precision can hide double rounding and overflow, and FreeBASIC 64-bit constant handling can differ. For the same changes on the C++ side, also run `cpp/BuildTests_vc2022_win32.bat` then `cpp/Tests_MathParser.exe`.
 - **Type configurations:** a change to numeric code, limits or tests also has to work for other `SmFloat`/`SmInt`/`SmUInt` choices (coding-standards "Numeric types and limits"). Narrow C++ (MSVC): `cl /EHsc /I. /DSMARTMATH_FLOAT_TYPE=float /DSMARTMATH_INT_TYPE=int /DSMARTMATH_UINT_TYPE=unsigned tests\Tests_MathParser.cpp MathParser.cpp MathParserComplex.cpp MathParserFactorInt.cpp MathParserRawResult.cpp` (that line leaves `SMARTMATH_COMPLEX_NUMBERS` at 1, so it compiles `MathParserComplex.cpp`; a command that passes `/DSMARTMATH_COMPLEX_NUMBERS=0` omits that file) (outputs outside the repo; the run executes only the width-generic suites). Wide C++ (emscripten, 128-bit int and `long double`): the same sources with `em++ -std=c++17 "-DSMARTMATH_FLOAT_TYPE=long double" -DSMARTMATH_INT_TYPE=__int128 "-DSMARTMATH_UINT_TYPE=unsigned __int128"` and `node` (emscripten prints and parses `long double` through double precision, so the width-generic suite compares prefixes there). Narrow Basic: `fbc -arch x86_64 -d SM_NARROW_TYPES tests\SmokeTest_MathParser.bas MathParser.bas -x <temp>\narrow.exe` (Single/Long/ULong; also the formatter, factorint and calc builds). fbc has nothing wider than 64 bits. `RunTypeProfileTests.bat` runs the whole set that MSVC and fbc can do (`powershell -File tools\check_type_literals.ps1 -Strict` for hard-coded widths, Basic narrow, C++ float/int/unsigned and C++ double/int/unsigned) and prints one PASS/FAIL line per gate; it writes only to `%TEMP%\smartmath_profiles`. Wrap code that is bound to one width in `SM_FIXED_WIDTH` / `SM_FIXED_WIDTH_BEGIN..END` so the checker allows it (unbalanced markers are reported).
 - **Performance:** for refactors of hot paths (evaluation loop, scalar arithmetic, array walks), compare `cpp/RunPerfBaseline_vc2022_x64.bat` timings before and after the change, run sequentially on an idle machine. Report the numbers; treat a consistent slowdown beyond run-to-run noise as a regression.
 
@@ -163,7 +163,7 @@ A warning is a finding, exactly like an error. A build that exits 0 but prints a
 - When Basic and C++ gates are both required, complete **all** required Basic gates first; a failed Basic gate blocks C++:
   1. `Compile.bat`
   2. `RunFormatterTests.bat` then `RunCopyRegressionTests.bat`
-  3. `RunSmokeTests.bat`, then `RunFactorintTimeoutTests.bat` when triggered, then `RunStressTests.bat` when stress is triggered on the Basic side
+  3. `RunSmokeTests64.bat` (and `RunSmokeTests32.bat` when bitness coverage applies), then `RunFactorintTimeoutTests.bat` when triggered, then `RunStressTests.bat` when stress is triggered on the Basic side
   4. `cpp/BuildTests_vc2022_x64.bat` then `cpp/Tests_MathParser.exe`, or the feature matrix when triggered; then the C++ analyze gate (same triggers, not part of the feature matrix); then `cpp/RunStressTests_vc2022_x64.bat` when stress is triggered on the C++ side, then the C++ analyze-stress gate (build, run, delete) in that same stress trigger
   5. Docs index check, when triggered (no build dependency; may also run alone for docs-only changes)
 
@@ -179,9 +179,10 @@ A warning is a finding, exactly like an error. A build that exits 0 but prints a
 - `RunFormatterTests.bat` → `FormatterRegressionTests.exe`; then `RunCopyRegressionTests.bat` → `CopyRegressionTests.exe`.
 - On failure: toolchain stop, otherwise mismatch handling (execution order section), then fix format/copy sources or tests until exit 0.
 
-## Gate: Basic smoke (`RunSmokeTests.bat`)
+## Gate: Basic smoke (`RunSmokeTests64.bat` / `RunSmokeTests32.bat`)
 
-- Run only for **Basic smoke triggers**. Must pass before any required C++ gate.
+- Run only for **Basic smoke triggers**. `RunSmokeTests64.bat` must pass before any required C++ gate.
+- Also run `RunSmokeTests32.bat` when bitness coverage applies (numeric, literal-parsing, shift, or overflow changes).
 - Failures are blockers: toolchain stop, otherwise mismatch handling (execution order section), then fix and rerun until pass.
 - Does **not** compile or run the stress suite (`StressTest_MathParser.exe`).
 

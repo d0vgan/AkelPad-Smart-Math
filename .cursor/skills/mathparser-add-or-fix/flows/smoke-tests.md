@@ -112,7 +112,7 @@ Applies to every failing expectation in smoke, stress, regression (formatter/cop
   1. `cmd /c "Compile.bat < nul"`
   2. `cmd /c "RunFormatterTests.bat < nul"`
   3. `cmd /c "RunCopyRegressionTests.bat < nul"`
-  4. `cmd /c "RunSmokeTests.bat < nul"`
+  4. `cmd /c "RunSmokeTests64.bat < nul"` (and `RunSmokeTests32.bat` when bitness coverage applies)
   5. optional by trigger: factorint/stress
 - C++ rerun sequence (after required Basic gates are clean):
   1. `cmd /c "BuildTests_vc2022_x64.bat < nul"`
