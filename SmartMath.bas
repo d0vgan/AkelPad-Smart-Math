@@ -214,35 +214,139 @@ private function IsNavigationVirtualKey(byval vk as WPARAM) as BOOL
   end select
 end function
 
+private function LineByteToLower(byval c as UByte) as UByte
+  if c >= Asc("A") andalso c <= Asc("Z") then return c + 32
+  return c
+end function
+
+'' TRUE when ``p`` is a live string buffer and ``idx`` is inside ``0 .. n-1``.
+private function LineIndexIsReadable(byval p as UByte ptr, byval n as Integer, byval idx as Integer) as Boolean
+  if p = 0 orelse n <= 0 then return FALSE
+  if idx < 0 orelse idx >= n then return FALSE
+  return TRUE
+end function
+
+'' Trimmed span of ``sLine`` using FB ``trim`` (spaces only). FALSE if empty, NULL, or all spaces.
+'' ``p`` is StrPtr(sLine); ``i0``/``i1`` are a half-open span inside ``0 .. n``.
+private function GetTrimmedLineSpan(byref sLine as String, byref p as UByte ptr, byref n as Integer, byref i0 as Integer, byref i1 as Integer) as Boolean
+  p = 0
+  n = Len(sLine)
+  i0 = 0
+  i1 = 0
+  if n <= 0 then return FALSE
+  p = cast(UByte ptr, StrPtr(sLine))
+  if p = 0 then return FALSE
+  i1 = n
+  while i0 < i1
+    if LineIndexIsReadable(p, n, i0) = FALSE then return FALSE
+    if p[i0] <> Asc(" ") then exit while
+    i0 += 1
+  wend
+  while i1 > i0
+    if LineIndexIsReadable(p, n, i1 - 1) = FALSE then return FALSE
+    if p[i1 - 1] <> Asc(" ") then exit while
+    i1 -= 1
+  wend
+  if i0 < 0 orelse i1 > n orelse i0 >= i1 then return FALSE
+  if LineIndexIsReadable(p, n, i0) = FALSE then return FALSE
+  if LineIndexIsReadable(p, n, i1 - 1) = FALSE then return FALSE
+  return TRUE
+end function
+
+private function SpanHasByte(byval p as UByte ptr, byval n as Integer, byval i0 as Integer, byval i1 as Integer, byval ch as UByte) as Boolean
+  if p = 0 orelse n <= 0 then return FALSE
+  if i0 < 0 orelse i1 > n orelse i0 >= i1 then return FALSE
+  dim i as Integer
+  for i = i0 to i1 - 1
+    if LineIndexIsReadable(p, n, i) = FALSE then return FALSE
+    if p[i] = ch then return TRUE
+  next i
+  return FALSE
+end function
+
+private function SpanStartsWithNoCase(byval p as UByte ptr, byval n as Integer, byval i0 as Integer, byval i1 as Integer, byref lit as String) as Boolean
+  dim litLen as Integer = Len(lit)
+  if litLen <= 0 then return FALSE
+  if p = 0 orelse n <= 0 then return FALSE
+  if i0 < 0 orelse i1 > n orelse i0 >= i1 then return FALSE
+  if i0 + litLen > i1 then return FALSE
+  dim litP as UByte ptr = cast(UByte ptr, StrPtr(lit))
+  if litP = 0 then return FALSE
+  dim i as Integer
+  for i = 0 to litLen - 1
+    if LineIndexIsReadable(p, n, i0 + i) = FALSE then return FALSE
+    if LineIndexIsReadable(litP, litLen, i) = FALSE then return FALSE
+    if LineByteToLower(p[i0 + i]) <> LineByteToLower(litP[i]) then return FALSE
+  next i
+  return TRUE
+end function
+
+private function SpanContainsNoCase(byval p as UByte ptr, byval n as Integer, byval i0 as Integer, byval i1 as Integer, byref lit as String) as Boolean
+  dim litLen as Integer = Len(lit)
+  if litLen <= 0 then return FALSE
+  if p = 0 orelse n <= 0 then return FALSE
+  if i0 < 0 orelse i1 > n orelse i0 >= i1 then return FALSE
+  if i1 - i0 < litLen then return FALSE
+  dim litP as UByte ptr = cast(UByte ptr, StrPtr(lit))
+  if litP = 0 then return FALSE
+  dim i as Integer
+  dim k as Integer
+  for i = i0 to i1 - litLen
+    dim matched as Boolean = TRUE
+    for k = 0 to litLen - 1
+      if LineIndexIsReadable(p, n, i + k) = FALSE then return FALSE
+      if LineIndexIsReadable(litP, litLen, k) = FALSE then return FALSE
+      if LineByteToLower(p[i + k]) <> LineByteToLower(litP[k]) then
+        matched = FALSE
+        exit for
+      end if
+    next k
+    if matched then return TRUE
+  next i
+  return FALSE
+end function
+
 private function IsVolatilePureExpressionLine(byref sLine as String) as BOOL
-  dim t as String = lcase(trim(sLine))
-  if len(t) = 0 then return FALSE
-  if instr(t, "=") > 0 then return FALSE
-  if instr(t, ";") > 0 then return FALSE
-  if instr(t, "rand(") > 0 then return TRUE
-  if instr(t, "random(") > 0 then return TRUE
+  dim p as UByte ptr
+  dim n as Integer
+  dim i0 as Integer
+  dim i1 as Integer
+  if GetTrimmedLineSpan(sLine, p, n, i0, i1) = FALSE then return FALSE
+  if SpanHasByte(p, n, i0, i1, Asc("=")) then return FALSE
+  if SpanHasByte(p, n, i0, i1, Asc(";")) then return FALSE
+  if SpanContainsNoCase(p, n, i0, i1, "rand(") then return TRUE
+  if SpanContainsNoCase(p, n, i0, i1, "random(") then return TRUE
   return FALSE
 end function
 
 private function IsLikelyCodeLine(byref sLine as String) as BOOL
-  dim t as String = lcase(trim(sLine))
-  if len(t) = 0 then return FALSE
-  if left(t, 1) = "'" orelse left(t, 1) = "#" orelse left(t, 2) = "//" then return TRUE
-  if left(t, 8) = "#include" then return TRUE
-  if left(t, 4) = "dim " orelse left(t, 6) = "const " orelse left(t, 5) = "type " _
-     orelse left(t, 5) = "enum " orelse left(t, 4) = "sub " orelse left(t, 9) = "function " _
-     orelse left(t, 8) = "private " orelse left(t, 7) = "public " orelse left(t, 8) = "declare " _
-     orelse left(t, 7) = "extern " orelse left(t, 4) = "end " orelse left(t, 7) = "return " then
+  dim p as UByte ptr
+  dim n as Integer
+  dim i0 as Integer
+  dim i1 as Integer
+  if GetTrimmedLineSpan(sLine, p, n, i0, i1) = FALSE then return FALSE
+  if SpanStartsWithNoCase(p, n, i0, i1, "'") orelse SpanStartsWithNoCase(p, n, i0, i1, "#") _
+     orelse SpanStartsWithNoCase(p, n, i0, i1, "//") then return TRUE
+  if SpanStartsWithNoCase(p, n, i0, i1, "#include") then return TRUE
+  if SpanStartsWithNoCase(p, n, i0, i1, "dim ") orelse SpanStartsWithNoCase(p, n, i0, i1, "const ") _
+     orelse SpanStartsWithNoCase(p, n, i0, i1, "type ") orelse SpanStartsWithNoCase(p, n, i0, i1, "enum ") _
+     orelse SpanStartsWithNoCase(p, n, i0, i1, "sub ") orelse SpanStartsWithNoCase(p, n, i0, i1, "function ") _
+     orelse SpanStartsWithNoCase(p, n, i0, i1, "private ") orelse SpanStartsWithNoCase(p, n, i0, i1, "public ") _
+     orelse SpanStartsWithNoCase(p, n, i0, i1, "declare ") orelse SpanStartsWithNoCase(p, n, i0, i1, "extern ") _
+     orelse SpanStartsWithNoCase(p, n, i0, i1, "end ") orelse SpanStartsWithNoCase(p, n, i0, i1, "return ") then
     return TRUE
   end if
 
   ' Defensive skip for source-like call chains that are not typical math input.
-  if instr(t, "_") > 0 andalso instr(t, "(") > 0 andalso instr(t, ")") > 0 _
-     andalso instr(t, "=") = 0 andalso instr(t, ";") = 0 andalso instr(t, ",") = 0 then
+  if SpanHasByte(p, n, i0, i1, Asc("_")) andalso SpanHasByte(p, n, i0, i1, Asc("(")) andalso SpanHasByte(p, n, i0, i1, Asc(")")) _
+     andalso SpanHasByte(p, n, i0, i1, Asc("=")) = FALSE andalso SpanHasByte(p, n, i0, i1, Asc(";")) = FALSE _
+     andalso SpanHasByte(p, n, i0, i1, Asc(",")) = FALSE then
     dim hasDigit as BOOL = FALSE
-    for i as Integer = 1 to len(t)
-      dim ch as String = mid(t, i, 1)
-      if ch >= "0" andalso ch <= "9" then
+    dim i as Integer
+    if p = 0 then return FALSE
+    for i = i0 to i1 - 1
+      if LineIndexIsReadable(p, n, i) = FALSE then return FALSE
+      if p[i] >= Asc("0") andalso p[i] <= Asc("9") then
         hasDigit = TRUE
         exit for
       end if

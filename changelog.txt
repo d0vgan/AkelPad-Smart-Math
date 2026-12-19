@@ -5,6 +5,7 @@ SmartMath 1.5
 - corrected: preventing stack overflow in deeply nested calls
 - corrected: much faster inline lambdas in `sortby` and `filter`
 - corrected: floating-point vs. exact-integer results
++ improved: performance optimizations
 * changed: an empty array result is shown as `()`
 * changed: `a[n] = x` is an assignment (it updates the array `a`)
 * changed: user-defined functions and lambdas are evaluated only when called
