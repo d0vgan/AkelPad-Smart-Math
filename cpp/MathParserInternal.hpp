@@ -902,6 +902,7 @@ namespace smartmath_internal {
     UnexpectedToken,
     UnexpectedInput,
     CannotAssignToArraySlice,
+    UnexpectedColon,
     Count,
   };
 

@@ -3302,11 +3302,12 @@ private sub RunTimeValuesSupportOptionTests()
     subFail += 1
   else
     dim errTimeLit as String = lcase(Parser_GetLastError())
-    if instr(errTimeLit, "unexpected token") > 0 orelse instr(errTimeLit, "invalid numeric") > 0 orelse instr(errTimeLit, "invalid segment") > 0 then
+    ' Time support off skips colon-time parsing; leftover ``:`` after the number is unexpected colon.
+    if instr(errTimeLit, "unexpected colon") > 0 then
       print "[time-opt] PASS: colon time literal rejected when support is OFF"
       subPass += 1
     else
-      print "[time-opt] FAIL: colon literal with support OFF expected parse error, got """ & Parser_GetLastError() & """"
+      print "[time-opt] FAIL: colon literal with support OFF expected unexpected colon, got """ & Parser_GetLastError() & """"
       subFail += 1
     end if
   end if
@@ -5241,7 +5242,7 @@ end sub
 
 sub Main()
 #ifdef SM_BASELINE_WIDTHS
-  dim tests(1 to 2225) as SmokeCase
+  dim tests(1 to 2249) as SmokeCase
   ' Inline tag legend:
   ' [spec] = intended language behavior (primary contract)
   ' [regression-lock] = current behavior intentionally locked for compatibility
@@ -7552,6 +7553,33 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2223).expr = "r=range(1,11); unkq=x:r[min(1,2):]; unkq(0)": tests(2223).expected = "(2, 3, 4, 5, 6, 7, 8, 9, 10)" ' [lambda] call slice bound in body
   tests(2224).expr = "r=range(1,11); r[1.5]": tests(2224).expectedErrContains = "array index must be an integer" ' [index] known non-integer stays
   tests(2225).expr = "r=range(1,11); r[:unkf()]": tests(2225).expectedErrContains = "unknown function: unkf" ' [slice] unknown call stop bound
+
+  ' === unexpected colon vs slice / time / lambda ===
+  ' cola/colu/colv/colz stay local to these cases: the smoke table keeps parser state.
+  tests(2226).expr = "(uu:vv)": tests(2226).expectedErrContains = "unexpected colon" ' [syntax] grouped colon is not a lambda or time
+  tests(2227).expr = "(uu:vv())": tests(2227).expectedErrContains = "unexpected colon" ' [syntax]
+  tests(2228).expr = "(uu():vv)": tests(2228).expectedErrContains = "unexpected colon" ' [syntax]
+  tests(2229).expr = "(x:y:z)": tests(2229).expectedErrContains = "unexpected colon" ' [syntax] grouped colon is not a slice
+  tests(2230).expr = "uu:vv": tests(2230).expectedErrContains = "unexpected colon" ' [syntax]
+  tests(2231).expr = "sin(uu:vv)": tests(2231).expectedErrContains = "unexpected colon" ' [syntax]
+  tests(2232).expr = "cola=(1,2,3,4,5,6,7,8); cola[(uu:vv)]": tests(2232).expectedErrContains = "unexpected colon" ' [index] grouped colon is not a slice
+  tests(2233).expr = "cola=(1,2,3,4,5,6,7,8); colu=1; colv=4; colz=2; cola[colu:colv:colz]": tests(2233).expected = "(2, 4)" ' [slice] explicit start:stop:step
+  tests(2234).expr = "cola=(1,2,3,4,5,6,7,8); colu=1; colv=4; colz=2; cola[(colu:colv:colz)]": tests(2234).expectedErrContains = "unexpected colon" ' [index] parentheses do not make a slice
+  tests(2235).expr = "(1:4:2)": tests(2235).expected = "01:04:02" ' [time] grouped colon literal
+  tests(2236).expr = "cola=(1,2,3,4,5,6,7,8); cola[1:4:2]": tests(2236).expected = "(2, 4)" ' [slice] numeric start:stop:step
+  tests(2237).expr = "iif(1, uu:vv, 2)": tests(2237).expectedErrContains = "unexpected colon" ' [iif] leftover colon in an arm
+  tests(2238).expr = "colu=5; iif(1, colu 1, 9)": tests(2238).expectedErrContains = "unexpected token" ' [iif] leftover junk in an arm
+  tests(2239).expr = "iif(1, 10, 20 junk)": tests(2239).expectedErrContains = "unexpected token" ' [iif] leftover junk in the other arm
+  tests(2240).expr = "sortby((3,1,2), (x:x))": tests(2240).expected = "(1, 2, 3)" ' [sortby] wrapped lambda (x:body)
+  tests(2241).expr = "filter((3,1,2), (x:x))": tests(2241).expected = "(3, 1, 2)" ' [filter] wrapped lambda (x:body)
+  tests(2242).expr = ":vv": tests(2242).expectedErrContains = "unexpected token" ' [syntax] leading colon stays unexpected token
+  tests(2243).expr = "(::)": tests(2243).expectedErrContains = "unexpected token" ' [syntax]
+  tests(2244).expr = "(1:vv)": tests(2244).expectedErrContains = "time literal: empty segment between colons" ' [time]
+  tests(2245).expr = "hcol(x)=(uu:vv)": tests(2245).expectedErrContains = "unexpected colon" ' [udf] grouped colon in body
+  tests(2246).expr = "colu=1; colv=2; fcol=(colu:colv); fcol(9)": tests(2246).expected = "2" ' [lambda] wrapped definition (params:body)
+  tests(2247).expr = "len((uu:vv))": tests(2247).expectedErrContains = "unexpected colon" ' [syntax]
+  tests(2248).expr = "cola=(1,2,3,4,5,6,7,8); colu=1; colv=4; colz=2; (cola[colu:colv:colz])": tests(2248).expected = "(2, 4)" ' [slice] grouped slice stays a slice
+  tests(2249).expr = "iif(0, uu:vv, 9)": tests(2249).expectedErrContains = "unexpected colon" ' [iif] unselected arm is still syntax-checked
 
   dim uniqueTotal as Integer
   dim duplicateTotal as Integer

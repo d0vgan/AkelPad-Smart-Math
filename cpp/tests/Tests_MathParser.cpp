@@ -6446,6 +6446,32 @@ static const ParityBasicCase kParityBasicFromSmokeCases[] = {
 #endif
     {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[1.5]", "array index must be an integer"} ,
     {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[:unkf()]", "unknown function: unkf"} ,
+    {ParityBasicCase::Kind::ErrorContains, "(uu:vv)", "unexpected colon"} ,
+    {ParityBasicCase::Kind::ErrorContains, "(uu:vv())", "unexpected colon"} ,
+    {ParityBasicCase::Kind::ErrorContains, "(uu():vv)", "unexpected colon"} ,
+    {ParityBasicCase::Kind::ErrorContains, "(x:y:z)", "unexpected colon"} ,
+    {ParityBasicCase::Kind::ErrorContains, "uu:vv", "unexpected colon"} ,
+    {ParityBasicCase::Kind::ErrorContains, "sin(uu:vv)", "unexpected colon"} ,
+    {ParityBasicCase::Kind::ErrorContains, "cola=(1,2,3,4,5,6,7,8); cola[(uu:vv)]", "unexpected colon"} ,
+    {ParityBasicCase::Kind::Expected, "cola=(1,2,3,4,5,6,7,8); colu=1; colv=4; colz=2; cola[colu:colv:colz]", "(2, 4)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "cola=(1,2,3,4,5,6,7,8); colu=1; colv=4; colz=2; cola[(colu:colv:colz)]", "unexpected colon"} ,
+    {ParityBasicCase::Kind::Expected, "(1:4:2)", "01:04:02"} ,
+    {ParityBasicCase::Kind::Expected, "cola=(1,2,3,4,5,6,7,8); cola[1:4:2]", "(2, 4)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(1, uu:vv, 2)", "unexpected colon"} ,
+    {ParityBasicCase::Kind::ErrorContains, "colu=5; iif(1, colu 1, 9)", "unexpected token"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(1, 10, 20 junk)", "unexpected token"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::Expected, "sortby((3,1,2), (x:x))", "(1, 2, 3)"} ,
+    {ParityBasicCase::Kind::Expected, "filter((3,1,2), (x:x))", "(3, 1, 2)"} ,
+    {ParityBasicCase::Kind::Expected, "colu=1; colv=2; fcol=(colu:colv); fcol(9)", "2"} ,
+#endif
+    {ParityBasicCase::Kind::ErrorContains, ":vv", "unexpected token"} ,
+    {ParityBasicCase::Kind::ErrorContains, "(::)", "unexpected token"} ,
+    {ParityBasicCase::Kind::ErrorContains, "(1:vv)", "time literal: empty segment between colons"} ,
+    {ParityBasicCase::Kind::ErrorContains, "hcol(x)=(uu:vv)", "unexpected colon"} ,
+    {ParityBasicCase::Kind::ErrorContains, "len((uu:vv))", "unexpected colon"} ,
+    {ParityBasicCase::Kind::Expected, "cola=(1,2,3,4,5,6,7,8); colu=1; colv=4; colz=2; (cola[colu:colv:colz])", "(2, 4)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(0, uu:vv, 9)", "unexpected colon"} ,
 };
 
 static const ParityBasicCase kParityTimeFromSmokeCases[] = {
@@ -6734,12 +6760,8 @@ std::vector<TestCase> buildTimeValuesSupportOptionCases() {
                  }
                  std::string el = p.getError();
                  std::transform(el.begin(), el.end(), el.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                 const bool okParse =
-                     el.find("unexpected token") != std::string::npos ||
-                     el.find("unexpected characters") != std::string::npos ||
-                     el.find("invalid numeric") != std::string::npos ||
-                     el.find("invalid segment") != std::string::npos;
-                 if (!okParse) {
+                 // Time support off skips colon-time parsing; leftover ':' after the number is unexpected colon.
+                 if (el.find("unexpected colon") == std::string::npos) {
                    why = std::string("unexpected error for colon literal: ") + p.getError();
                    return false;
                  }

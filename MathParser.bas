@@ -268,6 +268,7 @@ const FB_STR_ARGUMENT as string = " argument"
 const FB_STR_ARGUMENTS as string = " arguments"
 const FB_STR_MISSING_OPENING_BRACKET as string = "missing opening bracket"
 const FB_STR_UNEXPECTED_COMMA as string = "unexpected comma"
+const FB_STR_UNEXPECTED_COLON as string = "unexpected colon"
 const FB_STR_MISMATCHED_CLOSING_BRACKET as string = "mismatched closing bracket"
 const FB_STR_MISSING_CLOSING_PARENTHESIS as string = "missing closing parenthesis"
 const FB_STR_NUMERIC_ERROR_IN as string = "numeric error in "
@@ -615,6 +616,7 @@ enum ParseErrorId
   PARSE_ERR_UNEXPECTED_TOKEN
   PARSE_ERR_UNEXPECTED_INPUT
   PARSE_ERR_CANNOT_ASSIGN_TO_AN_ARRAY_SLICE
+  PARSE_ERR_UNEXPECTED_COLON
   PARSE_ERR_COUNT
 end enum
 
@@ -973,6 +975,9 @@ type ParserSession
   '' When TRUE, SetParseError may attach at-col using rootInputExpr even if the stream is not
   '' inside that string's buffer (FB string assignment copies; multi-stmt uses Mid copies).
   rootErrorLocationEnabled as Boolean
+  '' ROOT NestRun body buffer; EXPR flyweight spans map columns back onto this text.
+  rootEvalStart as ZString ptr
+  rootEvalLen as Integer
   unaryFuncParseErrorCol as Integer
   unaryFuncBodyParseErrorCol as Integer
   unaryLambdaEvalBodyErrorCol as Integer
@@ -1407,6 +1412,7 @@ private function ParseErrorTextById(byval id as ParseErrorId) as String
     case PARSE_ERR_UNEXPECTED_TOKEN: return FB_STR_UNEXPECTED_TOKEN
     case PARSE_ERR_UNEXPECTED_INPUT: return FB_STR_UNEXPECTED_INPUT
     case PARSE_ERR_CANNOT_ASSIGN_TO_AN_ARRAY_SLICE: return FB_STR_CANNOT_ASSIGN_TO_AN_ARRAY_SLICE
+    case PARSE_ERR_UNEXPECTED_COLON: return FB_STR_UNEXPECTED_COLON
     case else: return ""
   end select
 end function
@@ -3629,6 +3635,9 @@ private function TryConsumeClosingParenOrSetError() as Boolean
     SetParseErrorById(PARSE_ERR_MISSING_CLOSING_PARENTHESIS)
   elseif gSession.pStream[0] = CHAR_RBRACE then
     SetParseErrorById(PARSE_ERR_MISMATCHED_CLOSING_BRACE)
+  elseif gSession.pStream[0] = CHAR_COLON then
+    '' ``(uu:vv)`` is a grouped expression, not a slice ``a[uu:vv]`` and not a time literal.
+    SetParseErrorById(PARSE_ERR_UNEXPECTED_COLON)
   elseif IsIdentStartChar(asc(gSession.pStream[0])) orelse IsNumericLiteralStartChar(asc(gSession.pStream[0])) then
     '' e.g. ``(2+3x)``: ``x`` cannot close the group; treat as stray input (parity with C++ ``setMissingClosingParenLikeError``).
     SetParseErrorById(PARSE_ERR_UNEXPECTED_TOKEN)
@@ -3643,8 +3652,19 @@ private sub SetMismatchedBracketBraceOrUnexpectedToken(byval ch as Integer)
     SetParseErrorById(PARSE_ERR_MISMATCHED_CLOSING_BRACKET)
   elseif ch = CHAR_RBRACE then
     SetParseErrorById(PARSE_ERR_MISMATCHED_CLOSING_BRACE)
+  elseif ch = CHAR_COLON then
+    SetParseErrorById(PARSE_ERR_UNEXPECTED_COLON)
   else
     SetParseErrorById(PARSE_ERR_UNEXPECTED_TOKEN)
+  end if
+end sub
+
+'' Leftover after a complete expression in an isolated span (iif arm, nested EXPR, UDF body).
+private sub SetLeftoverAfterExpressionError()
+  if gSession.pStream[0] = CHAR_COLON then
+    SetParseErrorById(PARSE_ERR_UNEXPECTED_COLON)
+  else
+    SetParseErrorById(PARSE_ERR_UNEXPECTED_INPUT)
   end if
 end sub
 
@@ -5912,6 +5932,8 @@ private function NestRunTrampoline(byref outV as EvalValue) as Boolean
       dim rf as NestRootFrame ptr = cast(NestRootFrame ptr, frBase)
       gSession.pStream = StrPtr(rf->bodyText)
       if gSession.pStream = 0 then gSession.pStream = NestStableEmptyZString()
+      gSession.rootEvalStart = gSession.pStream
+      gSession.rootEvalLen = len(rf->bodyText)
       suppressTail = rf->suppressTailHint
       captureLamCol = rf->captureLambdaCol
     elseif frBase->kind = NEST_KIND_UDF then
@@ -5931,6 +5953,16 @@ private function NestRunTrampoline(byref outV as EvalValue) as Boolean
       gSession.errorBaseCol = savedBaseCol
       gSession.rootErrorLocationEnabled = savedRootLoc
       if savedRootLoc = FALSE then gSession.rootErrorLocationEnabled = TRUE
+    elseif frBase->kind = NEST_KIND_EXPR andalso gSession.rootEvalStart <> 0 andalso gSession.exprStart <> 0 then
+      '' Flyweight span of the ROOT buffer: keep the root column instead of dropping ``at col``.
+      if gSession.exprStart >= gSession.rootEvalStart andalso _
+         gSession.exprStart <= gSession.rootEvalStart + gSession.rootEvalLen then
+        gSession.errorBaseCol = savedBaseCol + CInt(gSession.exprStart - gSession.rootEvalStart)
+        gSession.rootErrorLocationEnabled = TRUE
+      else
+        gSession.errorBaseCol = 1
+        gSession.rootErrorLocationEnabled = FALSE
+      end if
     else
       gSession.errorBaseCol = 1
       gSession.rootErrorLocationEnabled = FALSE
@@ -5970,7 +6002,7 @@ private function NestRunTrampoline(byref outV as EvalValue) as Boolean
           SetMismatchedBracketBraceOrUnexpectedToken(asc(gSession.pStream[0]))
         end if
       else
-        SetParseErrorById(PARSE_ERR_UNEXPECTED_INPUT)
+        SetLeftoverAfterExpressionError()
       end if
     end if
     '' Restore before pop/clear so ancestor text stays intact for siblings / re-calls.
@@ -9584,7 +9616,7 @@ private function ParseSyntaxCheckedBody(byref body as String, byref errText as S
     dummy = NestParseFrameBody()
     SkipSpaces()
     if NestParseStopped() = FALSE andalso gSession.pStream[0] <> CHAR_NUL then
-      SetParseErrorById(PARSE_ERR_UNEXPECTED_INPUT)
+      SetLeftoverAfterExpressionError()
     end if
     gSession.nestAllowYield = savedAllow
     runErr = gSession.parseError
@@ -9878,14 +9910,11 @@ private function TryParseUnaryLambdaOrFunctionRef(byref outV as EvalValue, byref
   dim fnParams() as string
   dim body as string = ""
   if gSession.pStream[0] = CHAR_LPAREN then
-    dim inner as ZString ptr = gSession.pStream + 1
-    if PeekRhsMayBeLambdaSyntaxAt(inner) then
-      gSession.pStream += 1
-      if TryParseLambdaInnerSuffix(fnParams(), body, LAMBDA_BODY_UNTIL_RPAREN, 0) then
-        SkipSpaces()
-        if gSession.pStream[0] = CHAR_COMMA orelse gSession.pStream[0] = CHAR_RPAREN orelse gSession.pStream[0] = CHAR_NUL then
-          return TryFinalizeUnaryInlineLambda(fnParams(), body, outV, expectsUnary, (gSession.pStream[0] <> CHAR_NUL))
-        end if
+    '' Same wrapped form as assignment ``f=(x:body)``: consume the wrapper ``)``.
+    if TryParseWrappedParenLambdaSuffix(fnParams(), body, LAMBDA_BODY_UNTIL_RPAREN) then
+      SkipSpaces()
+      if gSession.pStream[0] = CHAR_COMMA orelse gSession.pStream[0] = CHAR_RPAREN orelse gSession.pStream[0] = CHAR_NUL then
+        return TryFinalizeUnaryInlineLambda(fnParams(), body, outV, expectsUnary, (gSession.pStream[0] <> CHAR_NUL))
       end if
     end if
   end if
@@ -11803,7 +11832,7 @@ private function ParseIifArgSpans(spanStart() as ZString ptr, byref spanCount as
       end if
       SkipSpaces()
       if gSession.pStream[0] <> CHAR_NUL then
-        SetParseErrorById(PARSE_ERR_UNEXPECTED_INPUT)
+        SetLeftoverAfterExpressionError()
         armEnd[0] = savedByte
         gSession.pStream = savedStream
         gSession.exprStart = savedExprStart
@@ -11883,6 +11912,20 @@ private function ParseCallInIifSyntaxCheck(byref fnName as String) as EvalValue
   return outV
 end function
 
+'' After an iif arm expression, the cursor must sit on the arm delimiter (``,`` or ``)``).
+private function TryConsumeIifArmEnd() as Boolean
+  SkipSpaces()
+  if gSession.pStream[0] = CHAR_COMMA orelse gSession.pStream[0] = CHAR_RPAREN then return TRUE
+  if gSession.pStream[0] = CHAR_COLON then
+    SetParseErrorById(PARSE_ERR_UNEXPECTED_COLON)
+  elseif gSession.pStream[0] = CHAR_NUL then
+    SetParseErrorById(PARSE_ERR_MISSING_CLOSING_PARENTHESIS)
+  else
+    SetParseErrorById(PARSE_ERR_UNEXPECTED_TOKEN)
+  end if
+  return FALSE
+end function
+
 '' iif(condition, expr_if_true, expr_if_false). Both branches are syntax-checked.
 '' Only the selected branch is evaluated.
 private function ParseIifCall() as EvalValue
@@ -11918,8 +11961,15 @@ private function ParseIifCall() as EvalValue
 
   gSession.pStream = spanStart(0)
   dim cond as EvalValue = NestEval()
+  if NestParseStopped() then
+    gSession.pStream = endPtr
+    return cond
+  end if
+  if TryConsumeIifArmEnd() = FALSE then
+    gSession.pStream = endPtr
+    return outV
+  end if
   gSession.pStream = endPtr
-  if NestParseStopped() then return cond
 
   dim takeTrue as Boolean = EvalValueIsTruthy(cond)
   dim otherIdx as Integer = 2
@@ -11932,13 +11982,22 @@ private function ParseIifCall() as EvalValue
   gSession.syntaxCheckDepth += 1
   gSession.pStream = spanStart(otherIdx)
   NestEval()
+  dim otherOk as Boolean = (NestParseStopped() = FALSE)
+  if otherOk then otherOk = TryConsumeIifArmEnd()
   gSession.syntaxCheckDepth -= 1
   gSession.pStream = endPtr
-  if NestParseStopped() then return outV
+  if otherOk = FALSE then return outV
 
   gSession.pStream = spanStart(selectedIdx)
   dim branch as EvalValue = NestEval()
-  if NestParseStopped() then return branch
+  if NestParseStopped() then
+    gSession.pStream = endPtr
+    return branch
+  end if
+  if TryConsumeIifArmEnd() = FALSE then
+    gSession.pStream = endPtr
+    return outV
+  end if
   gSession.pStream = endPtr
   return branch
 end function
@@ -12911,6 +12970,8 @@ private sub ResetTopLevelEvaluationState(byref exprInput as String)
   gSession.errorBaseCol = 1
   gSession.rootInputExpr = exprInput
   gSession.rootErrorLocationEnabled = FALSE
+  gSession.rootEvalStart = 0
+  gSession.rootEvalLen = 0
   gSession.parseError = FALSE
   gSession.pStream = 0
   gSession.exprStart = 0

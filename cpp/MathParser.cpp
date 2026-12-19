@@ -719,6 +719,7 @@ constexpr const char* STR_PREFIX_OCT = "0o";
 constexpr const char* STR_PREFIX_BIN = "0b";
 constexpr const char* STR_EMPTY_STATEMENT = "empty statement";
 constexpr const char* STR_UNEXPECTED_COMMA = "unexpected comma";
+constexpr const char* STR_UNEXPECTED_COLON = "unexpected colon";
 constexpr const char* STR_MISSING_CLOSING_PARENTHESIS = "missing closing parenthesis";
 constexpr const char* STR_INVALID_HEX_LITERAL = "invalid hex literal";
 constexpr const char* STR_INVALID_BINARY_LITERAL = "invalid binary literal";
@@ -6793,6 +6794,7 @@ void EvalContext::fail(ParseErrorId id) {
       STR_UNEXPECTED_TOKEN,
       STR_UNEXPECTED_INPUT,
       STR_CANNOT_ASSIGN_TO_AN_ARRAY_SLICE,
+      STR_UNEXPECTED_COLON,
   };
   fail(texts[static_cast<std::size_t>(id)]);
 }
@@ -6881,7 +6883,10 @@ void EvalContext::failMaxEvaluationDepthAtParsePosition() {
 
 void EvalContext::failMissingClosingParenLike() {
   const unsigned char c = static_cast<unsigned char>(*p);
-  if (localIsIdentStart(*p) || std::isdigit(c) || *p == '.') {
+  if (*p == ':') {
+    // ``(uu:vv)`` is a grouped expression, not a slice ``a[uu:vv]`` and not a time literal.
+    fail(ParseErrorId::UnexpectedColon);
+  } else if (localIsIdentStart(*p) || std::isdigit(c) || *p == '.') {
     fail(ParseErrorId::UnexpectedToken);
   } else {
     fail(ParseErrorId::MissingClosingParenthesis);
@@ -6903,6 +6908,8 @@ void EvalContext::failLeftoverAfterExpression(ParseErrorId fallback) {
     fail(ParseErrorId::MismatchedClosingBracket);
   } else if (*p == ')') {
     fail(ParseErrorId::UnexpectedTokenAfterExpression);
+  } else if (*p == ':') {
+    fail(ParseErrorId::UnexpectedColon);
   } else {
     fail(fallback);
   }
@@ -7217,7 +7224,11 @@ bool MathParser::tryCompileExprToProgram(
   skipSpaces(parseCtx.p);
   if (*parseCtx.p != '\0') {
     parentCtx.unaryLambdaEvalBodyErrorCol = parseCtx.currentParseErrorColumn();
-    parentCtx.fail(ParseErrorId::UnexpectedInput);
+    if (*parseCtx.p == ':') {
+      parentCtx.fail(ParseErrorId::UnexpectedColon);
+    } else {
+      parentCtx.fail(ParseErrorId::UnexpectedInput);
+    }
     return false;
   }
   outProgram.clear();
@@ -7369,7 +7380,11 @@ bool MathParser::tryParseSyntaxCheckedExpression(
   }
   skipSpaces(bodyCtx.p);
   if (*bodyCtx.p != '\0') {
-    bodyCtx.fail(ParseErrorId::UnexpectedInput);
+    if (*bodyCtx.p == ':') {
+      bodyCtx.fail(ParseErrorId::UnexpectedColon);
+    } else {
+      bodyCtx.fail(ParseErrorId::UnexpectedInput);
+    }
     return false;
   }
   if (!checkCallShapes) {
