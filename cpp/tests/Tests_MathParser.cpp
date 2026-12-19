@@ -4038,6 +4038,98 @@ std::vector<TestCase> buildRegressionCases() {
                   return false;
                 return expectEvalErrorContains(p, "a=(10,20,30); a[-", "unexpected token", why);
               }});
+  t.push_back({"regression/nested paren groups evaluate the inner expression", [](std::string& why) {
+                MathParser p;
+                if (!expectEval(p, "((1+2))", "3", why)) return false;
+                if (!expectEval(p, "(((1+2)))", "3", why)) return false;
+                if (!expectEval(p, "( ( 1 + 2 ) )", "3", why)) return false;
+                return expectEval(p, "(-((1+2)))", "-3", why);
+              }});
+  t.push_back({"regression/inner infix stays inside its group", [](std::string& why) {
+                MathParser p;
+                if (!expectEval(p, "(abs(1+2))", "3", why)) return false;
+                if (!expectEval(p, "(abs(abs(1+2)))", "3", why)) return false;
+                if (!expectEval(p, "a=(10,20,30); (a[(1+1)])", "30", why)) return false;
+                return expectEval(p, "(iif(1,(2+3),4))", "5", why);
+              }});
+  t.push_back({"regression/top-level infix stays ordinary grouping", [](std::string& why) {
+                MathParser p;
+                if (!expectEval(p, "(1+(2))", "3", why)) return false;
+                if (!expectEval(p, "((1+2)+(3+4))", "10", why)) return false;
+                return expectEval(p, "a=(10,20,30); ((a[0])+(a[1]))", "30", why);
+              }});
+  t.push_back({"regression/nested mixed parens brackets and empty groups", [](std::string& why) {
+                MathParser p;
+                if (!expectEval(p, "a=(10,20,30); ((a[1]))", "20", why)) return false;
+                if (!expectEval(p, "a=(10,20,30); (abs(a[1]))", "20", why)) return false;
+                if (!expectEval(p, "a=(0,1); (a[a[1]])", "1", why)) return false;
+                if (!expectEval(p, "a=(10,20,30); (a[1:2])", "(20)", why)) return false;
+                if (!expectEval(p, "((1,2))", "(1, 2)", why)) return false;
+                if (!expectEval(p, "()", "()", why)) return false;
+                if (!expectEval(p, "(())", "()", why)) return false;
+                return expectEval(p, "((()))", "()", why);
+              }});
+  t.push_back({"regression/unary and postfix forms inside groups", [](std::string& why) {
+                MathParser p;
+                if (!expectEval(p, "(!(0))", "1", why)) return false;
+                if (!expectEval(p, "(~(1))", "-2", why)) return false;
+                if (!expectEval(p, "(-abs(1+2))", "-3", why)) return false;
+                return expectEval(p, "(abs(4)%)", "0.04", why);
+              }});
+  t.push_back({"regression/incomplete nested paren and index forms stay errors", [](std::string& why) {
+                MathParser p;
+                if (!expectEvalErrorContains(p, "((1+2)", "missing closing parenthesis", why))
+                  return false;
+                if (!expectEvalErrorContains(p, "(abs(1+2)", "missing closing parenthesis", why))
+                  return false;
+                if (!expectEvalErrorContains(p, "((1)+(2)", "missing closing parenthesis", why))
+                  return false;
+                if (!expectEvalErrorContains(
+                        p, "a=(10,20,30); ((a[1])", "missing closing parenthesis", why))
+                  return false;
+                if (!expectEvalErrorContains(
+                        p, "a=(10,20,30); (a[(1)]", "missing closing parenthesis", why))
+                  return false;
+                if (!expectEvalErrorContains(p, "((1]", "missing closing parenthesis", why))
+                  return false;
+                if (!expectEvalErrorContains(p, "([1)", "unexpected token", why)) return false;
+                return expectEvalErrorContains(p, "(1+)", "unexpected token", why);
+              }});
+  t.push_back({"regression/96 paren wrappers and a wide leaf stay within depth", [](std::string& why) {
+                MathParser p;
+                std::string nested = "1";
+                for (int i = 0; i < 96; ++i) {
+                  nested = "(" + nested + ")";
+                }
+                if (!expectEval(p, nested, "1", why)) return false;
+                std::string wide = "(1+0)";
+                for (int i = 0; i < 95; ++i) {
+                  wide = "(" + wide + ")";
+                }
+                if (!expectEval(p, wide, "1", why)) return false;
+                std::string unmatched(96, '(');
+                unmatched += "1+2";
+                return expectEvalErrorContains(p, unmatched, "missing closing parenthesis", why);
+              }});
+  t.push_back({"regression/parenthesized not and incomplete mixed index closers", [](std::string& why) {
+                MathParser p;
+                if (!expectEval(p, "(not (0))", "1", why)) return false;
+                if (!expectEval(p, "(not abs(-1))", "0", why)) return false;
+                if (!expectEval(p, "not (0)", "1", why)) return false;
+                if (!expectEvalErrorContains(p, "(a[1]", "missing closing parenthesis", why))
+                  return false;
+                if (!expectEvalErrorContains(
+                        p, "a=(10,20,30); (a[1+2]", "missing closing parenthesis", why))
+                  return false;
+                if (!expectEvalErrorContains(
+                        p, "a=(10,20,30); (a[3]", "missing closing parenthesis", why))
+                  return false;
+                if (!expectEvalErrorContains(
+                        p, "a=(10,20,30); (a[3])", "array index is out of range", why))
+                  return false;
+                return expectEvalErrorContains(
+                    p, "a=(10,20,30); (a[1", "missing closing bracket", why);
+              }});
   t.push_back({"regression/95 nested iif within max evaluation depth", [](std::string& why) {
                 MathParser p;
                 std::string expr = "1";

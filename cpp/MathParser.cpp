@@ -408,18 +408,47 @@ bool peekIdentFollowedByChar(const char* p, char ch) {
 }
 
 // A parenthesized primary still needs the heap tower when the group is
-// unmatched, or when its interior itself contains '(' or '['. The first
-// interior nest character decides immediately; parseNestTower still owns
-// the nest-limit error.
+// unmatched, or when it wraps a nested call/index/group and has no top-level
+// infix or comma. ``((a) + (b))`` is ordinary recursive descent; parseNestTower
+// still owns the nest-limit error.
 bool parenGroupMayStartNestTower(const char* openParen) {
   const char* p = openParen + 1;
+  int depth = 0;
+  bool sawInnerNest = false;
+  bool sawAtom = false;
   while (*p != '\0') {
     const char c = *p;
-    if (c == '(' || c == '[') {
-      return true;
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+      ++p;
+      continue;
     }
-    if (c == ')') {
+    if (c == '(' || c == '[') {
+      sawInnerNest = true;
+      ++depth;
+      sawAtom = true;
+      ++p;
+      continue;
+    }
+    if (c == ')' || c == ']') {
+      if (depth == 0) {
+        return sawInnerNest;
+      }
+      --depth;
+      ++p;
+      continue;
+    }
+    if (depth == 0 && (c == '+' || c == '-' || c == '~') && !sawAtom) {
+      ++p;
+      continue;
+    }
+    if (depth == 0 && sawAtom &&
+        (c == ',' || c == '+' || c == '-' || c == '*' || c == '/' || c == '%' ||
+         c == '&' || c == '|' || c == '^' || c == '<' || c == '>' || c == '=' ||
+         c == '!' || c == '~')) {
       return false;
+    }
+    if (depth == 0) {
+      sawAtom = true;
     }
     ++p;
   }
@@ -9298,6 +9327,11 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
       }
       std::string ident;
       assignLowerIdentFromRange(ident, identStart, identEnd);
+      // ``not`` / ``and`` / ``or`` are operators, not calls: ``(not (0))`` is logical not.
+      if (*after == '(' &&
+          (isOpKeyword(ident, OperatorNameId::Not) || isLogicalBinaryOperatorKeyword(ident))) {
+        break;
+      }
       if (*after == '(' && (ident == STR_SORTBY || ident == STR_FILTER || ident == STR_ISINSTANCE)) {
         break;
       }
@@ -9398,6 +9432,13 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
   {
     const char* const leafStart = ctx.p;
     std::unique_ptr<Expr> simple;
+    // The innermost wrapper is already counted in parseDepth. A wide leaf
+    // (``1+0``, ``1+2``) must parse at that depth so 96 wrappers still succeed
+    // and a missing closer is reported before the nest cap.
+    const auto parseTowerLeaf = [&]() -> std::unique_ptr<Expr> {
+      skipSpaces(ctx.p);
+      return parsePrecedence(ctx, kPrecOr, kModeExpr);
+    };
     if (parseSimpleAtom(simple)) {
       skipSpaces(ctx.p);
       if (closerAfterAtom(*ctx.p)) {
@@ -9407,14 +9448,14 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
         if (ctx.parseError) {
           return abandonAsOrdinaryParse();
         }
-        leaf = parseExpression(ctx);
+        leaf = parseTowerLeaf();
       }
     } else {
       ctx.p = leafStart;
       if (ctx.parseError) {
         return abandonAsOrdinaryParse();
       }
-      leaf = parseExpression(ctx);
+      leaf = parseTowerLeaf();
     }
   }
   if (ctx.parseError || !leaf) {
@@ -10222,7 +10263,6 @@ std::unique_ptr<MathParser::Expr> MathParser::parsePrecedence(EvalContext& ctx, 
 
   if (operandMode == kModeUnary) {
     std::vector<char> ops;
-    ops.reserve(8);
     for (;;) {
       skipSpaces(ctx.p);
       if (ctx.p == nullptr) {
@@ -15222,7 +15262,7 @@ bool MathParser::compile(const std::string& mathExpression) {
     return false;
   }
   compiled_.program = std::move(program);
-  compiled_.rootSourceExpr = ctx.sourceExpr;
+  compiled_.rootSourceExpr = std::move(ctx.sourceExpr);
   compiled_.hasAssignments = std::any_of(
       compiled_.program.begin(),
       compiled_.program.end(),

@@ -944,6 +944,8 @@ type ParserSession
   lastRawResult as RawResult
   unknownVarsText as String
   unknownFuncsText as String
+  '' Index/unknown eval errors wait until the surrounding syntax, including ``)``, is complete.
+  deferredEvalErrorText as String
 #ifdef __FB_FUNC_VARS_OVERRIDE_GLOBALS__
   functionVariableNames(any) as String
   functionVariableCount as Integer
@@ -4069,6 +4071,54 @@ private sub ApplyUnknownNameErrors()
   end if
 end sub
 
+private function UnknownNamesPending() as Boolean
+  return (gSession.unknownVarsText <> "") orelse (gSession.unknownFuncsText <> "")
+end function
+
+private sub DeferCurrentEvalError()
+  if gSession.parseError = FALSE then exit sub
+  if gSession.deferredEvalErrorText = "" then
+    gSession.deferredEvalErrorText = gSession.lastErrorText
+  end if
+  gSession.lastErrorText = ""
+  gSession.parseError = FALSE
+end sub
+
+private sub ApplyDeferredEvalError()
+  if gSession.parseError then exit sub
+  if gSession.deferredEvalErrorText = "" then exit sub
+  gSession.parseError = TRUE
+  gSession.lastErrorText = gSession.deferredEvalErrorText
+end sub
+
+'' Syntax and closer errors win over a deferred index/range error. A later eval
+'' error does not: ``a[3]+1/0`` still reports the earlier out-of-range index.
+private function ParseErrorKeepsPriorityOverDeferredEval() as Boolean
+  if gSession.parseError = FALSE then return FALSE
+  dim errText as String = lcase(StripErrorLocationSuffix(gSession.lastErrorText))
+  if instr(errText, "missing ") > 0 then return TRUE
+  if instr(errText, "mismatched ") > 0 then return TRUE
+  if instr(errText, "unexpected ") > 0 then return TRUE
+  if instr(errText, FB_STR_MAX_EVALUATION_DEPTH_REACHED) > 0 then return TRUE
+  if instr(errText, FB_STR_EXPRESSION_IS_TOO_LONG) > 0 then return TRUE
+  if instr(errText, FB_STR_EMPTY_STATEMENT) > 0 then return TRUE
+  if left(errText, len(FB_STR_HINT_PREFIX)) = FB_STR_HINT_PREFIX then return TRUE
+  return FALSE
+end function
+
+private sub FinalizeDeferredEvalErrors()
+  if gSession.parseError then
+    if gSession.deferredEvalErrorText <> "" andalso ParseErrorKeepsPriorityOverDeferredEval() = FALSE then
+      gSession.lastErrorText = gSession.deferredEvalErrorText
+      gSession.parseError = TRUE
+    end if
+    exit sub
+  end if
+  ApplyUnknownNameErrors()
+  if gSession.parseError then exit sub
+  ApplyDeferredEvalError()
+end sub
+
 private function SkipAsciiSpacesPtr(byval p as ZString ptr) as ZString ptr
   if p = 0 then return NestStableEmptyZString()
   while p[0] = CHAR_SPACE orelse p[0] = CHAR_TAB
@@ -5073,8 +5123,11 @@ private function TryApplyArrayIndex(byref baseValue as EvalValue, byref idxValue
     ValueSetSmInt(outValue, 0)
     return TRUE
   end if
-  ApplyUnknownNameErrors()
-  if gSession.parseError then return FALSE
+  '' Keep parsing so a missing ``)`` wins over unknown-name / range errors.
+  if UnknownNamesPending() then
+    ValueSetSmInt(outValue, 0)
+    return TRUE
+  end if
   dim idxInt as SmInt
   if TryGetArrayIndexIntFromEvalValue(idxValue, idxInt, FALSE) = FALSE then
     TryGetArrayIndexIntFromEvalValue(idxValue, idxInt, TRUE)
@@ -5083,12 +5136,18 @@ private function TryApplyArrayIndex(byref baseValue as EvalValue, byref idxValue
 
   if baseValue.kind <> VK_ARRAY then
     SetParseErrorById(PARSE_ERR_INDEXING_REQUIRES_ARRAY)
-    return FALSE
+    DeferCurrentEvalError()
+    ValueSetSmInt(outValue, 0)
+    return TRUE
   end if
 
   dim arrLen as Integer = ValueArrayLen(baseValue)
   dim resolved as SmInt
-  if TryResolveArrayIndex(SmCInt(arrLen), idxInt, resolved) = FALSE then return FALSE
+  if TryResolveArrayIndex(SmCInt(arrLen), idxInt, resolved) = FALSE then
+    DeferCurrentEvalError()
+    ValueSetSmInt(outValue, 0)
+    return TRUE
+  end if
 
   dim rawIdx as Integer = lbound(baseValue.arr) + CInt(resolved)
   ValueGetArrayElemAsScalar(baseValue, rawIdx, outValue)
@@ -5107,8 +5166,14 @@ private function TryApplyArraySlice( _
     ValueSetSmInt(outValue, 0)
     return TRUE
   end if
-  ApplyUnknownNameErrors()
-  if gSession.parseError then return FALSE
+  if UnknownNamesPending() then
+    if materialize then
+      ValueSetSmInt(outValue, 0)
+      return TRUE
+    end if
+    ApplyUnknownNameErrors()
+    if gSession.parseError then return FALSE
+  end if
 
   dim startIdx as SmInt = 0
   dim stopIdx as SmInt = 0
@@ -5129,6 +5194,11 @@ private function TryApplyArraySlice( _
 
   if baseValue.kind <> VK_ARRAY then
     SetParseErrorById(PARSE_ERR_INDEXING_REQUIRES_ARRAY)
+    if materialize then
+      DeferCurrentEvalError()
+      ValueSetSmInt(outValue, 0)
+      return TRUE
+    end if
     return FALSE
   end if
   '' Slice assignment only needs the bound checks above. Skip the element copy.
@@ -12951,6 +13021,7 @@ private sub ResetTopLevelEvaluationState(byref exprInput as String)
   gSession.lastErrorText = ""
   gSession.unknownVarsText = ""
   gSession.unknownFuncsText = ""
+  gSession.deferredEvalErrorText = ""
   gSession.udfCallStackSp = 0
   gSession.nativeExprDepth = 0
   '' Clear leftover frames before applying the seed so dispose cannot undercut it.
@@ -13575,8 +13646,11 @@ private function TryEvaluateElementAssignStatement(byref result as SmFloat, byre
   end if
   gSession.pStream += 1
   dim rhs as EvalValue
-  if NestRunFromStreamToEnd(rhs) orelse NestParseStopped() then return FALSE
-  ApplyUnknownNameErrors()
+  if NestRunFromStreamToEnd(rhs) orelse NestParseStopped() then
+    FinalizeDeferredEvalErrors()
+    return FALSE
+  end if
+  FinalizeDeferredEvalErrors()
   if NestParseStopped() then return FALSE
   if ElementAssignRejectsTimeMix(baseV, rhs) then return FALSE
   dim newV as EvalValue
@@ -13680,10 +13754,11 @@ private function TryEvaluateStatementCore(byref exprInput as String, byref resul
         gSession.pStream = afterEq
         dim exprV as EvalValue
         if NestRunFromStreamToEnd(exprV) orelse NestParseStopped() then
+          FinalizeDeferredEvalErrors()
           gSession.suppressBareFunctionTailHint = savedSuppressTailHint
           return FALSE
         end if
-        ApplyUnknownNameErrors()
+        FinalizeDeferredEvalErrors()
         if gSession.parseError = FALSE then
           RemoveUserFunctionByName(varName)
           SetVariable(varName, exprV)
@@ -13742,13 +13817,9 @@ private function TryEvaluateStatementCore(byref exprInput as String, byref resul
   dim bodyOff as Integer = CInt(gSession.pStream - StrPtr(exprInput))
   dim bodyText as String = Mid(exprInput, bodyOff + 1)
   dim nestErr as Boolean = NestRun(bodyText, outV)
-  if nestErr orelse NestParseStopped() then
-    gSession.suppressBareFunctionTailHint = savedSuppressTailHint
-    return FALSE
-  end if
-  '' NestRun evaluates the full remaining body; no trailing-stream walk needed.
-  ApplyUnknownNameErrors()
-  if gSession.parseError = TRUE then
+  '' Missing closers win; otherwise a deferred index error still beats a later eval error.
+  FinalizeDeferredEvalErrors()
+  if nestErr orelse NestParseStopped() orelse gSession.parseError then
     gSession.suppressBareFunctionTailHint = savedSuppressTailHint
     return FALSE
   end if

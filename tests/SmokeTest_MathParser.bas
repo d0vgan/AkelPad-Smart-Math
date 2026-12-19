@@ -4623,6 +4623,8 @@ private sub RunNestCheapRejectTests()
   dim ia as Boolean
   dim unary95 as String
   dim nested94 as String
+  dim nested96 as String
+  dim wide96 as String
   dim i as Integer
 
   ExpectCheapRejectValue("a=(10,20,30,40,50,60,70); a[1]", "20", subPass, subFail)
@@ -4723,6 +4725,65 @@ private sub RunNestCheapRejectTests()
   ExpectCheapRejectError("(1+(-2)", "missing closing parenthesis", subPass, subFail)
   ExpectCheapRejectError("(-abs(1)", "missing closing parenthesis", subPass, subFail)
   ExpectCheapRejectError("a=(10,20,30); a[-", "unexpected token", subPass, subFail)
+
+  '' Nested grouping still evaluates the inner expression.
+  ExpectCheapRejectValue("((1+2))", "3", subPass, subFail)
+  ExpectCheapRejectValue("(((1+2)))", "3", subPass, subFail)
+  ExpectCheapRejectValue("( ( 1 + 2 ) )", "3", subPass, subFail)
+  ExpectCheapRejectValue("(-((1+2)))", "-3", subPass, subFail)
+
+  '' An inner infix operator stays inside its group.
+  ExpectCheapRejectValue("(abs(1+2))", "3", subPass, subFail)
+  ExpectCheapRejectValue("(abs(abs(1+2)))", "3", subPass, subFail)
+  ExpectCheapRejectValue("a=(10,20,30); (a[(1+1)])", "30", subPass, subFail)
+  ExpectCheapRejectValue("(iif(1,(2+3),4))", "5", subPass, subFail)
+
+  '' A top-level infix operator is ordinary grouping.
+  ExpectCheapRejectValue("(1+(2))", "3", subPass, subFail)
+  ExpectCheapRejectValue("((1+2)+(3+4))", "10", subPass, subFail)
+  ExpectCheapRejectValue("a=(10,20,30); ((a[0])+(a[1]))", "30", subPass, subFail)
+
+  ExpectCheapRejectValue("a=(10,20,30); ((a[1]))", "20", subPass, subFail)
+  ExpectCheapRejectValue("a=(10,20,30); (abs(a[1]))", "20", subPass, subFail)
+  ExpectCheapRejectValue("a=(0,1); (a[a[1]])", "1", subPass, subFail)
+  ExpectCheapRejectValue("a=(10,20,30); (a[1:2])", "(20)", subPass, subFail)
+  ExpectCheapRejectValue("((1,2))", "(1, 2)", subPass, subFail)
+  ExpectCheapRejectValue("()", "()", subPass, subFail)
+  ExpectCheapRejectValue("(())", "()", subPass, subFail)
+  ExpectCheapRejectValue("((()))", "()", subPass, subFail)
+
+  ExpectCheapRejectValue("(!(0))", "1", subPass, subFail)
+  ExpectCheapRejectValue("(~(1))", "-2", subPass, subFail)
+  ExpectCheapRejectValue("(-abs(1+2))", "-3", subPass, subFail)
+  ExpectCheapRejectValue("(abs(4)%)", "0.04", subPass, subFail)
+
+  ExpectCheapRejectError("((1+2)", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("(abs(1+2)", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("((1)+(2)", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("a=(10,20,30); ((a[1])", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("a=(10,20,30); (a[(1)]", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("((1]", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("([1)", "unexpected token", subPass, subFail)
+  ExpectCheapRejectError("(1+)", "unexpected token", subPass, subFail)
+
+  '' 96 paren wrappers of 1, and 95 extra wrappers around the wide leaf (1+0).
+  nested96 = string(96, asc("(")) & "1" & string(96, asc(")"))
+  ExpectCheapRejectValue(nested96, "1", subPass, subFail)
+  wide96 = "(1+0)"
+  for i = 1 to 95
+    wide96 = "(" & wide96 & ")"
+  next i
+  ExpectCheapRejectValue(wide96, "1", subPass, subFail)
+  ExpectCheapRejectError(string(96, asc("(")) & "1+2", "missing closing parenthesis", subPass, subFail)
+
+  ExpectCheapRejectValue("(not (0))", "1", subPass, subFail)
+  ExpectCheapRejectValue("(not abs(-1))", "0", subPass, subFail)
+  ExpectCheapRejectValue("not (0)", "1", subPass, subFail)
+  ExpectCheapRejectError("(a[1]", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("a=(10,20,30); (a[1+2]", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("a=(10,20,30); (a[3]", "missing closing parenthesis", subPass, subFail)
+  ExpectCheapRejectError("a=(10,20,30); (a[3])", "array index is out of range", subPass, subFail)
+  ExpectCheapRejectError("a=(10,20,30); (a[1", "missing closing bracket", subPass, subFail)
 
   g_passed += subPass
   g_failed += subFail
