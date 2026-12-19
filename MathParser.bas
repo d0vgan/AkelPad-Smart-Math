@@ -1694,6 +1694,7 @@ private function HashLowerIdent(byref s as String) as UInteger
   dim n as Integer = len(s)
   if n = 0 then return h
   dim p as UByte ptr = cast(UByte ptr, StrPtr(s))
+  if p = 0 then return h
   dim i as Integer
   for i = 0 to n - 1
     h xor= p[i]
@@ -1795,9 +1796,25 @@ private sub EnsureBuiltinConstLookup()
   BuiltinConstLookupInitialized = TRUE
 end sub
 
+private function IdentHasUpperAscii(byref n as String) as Boolean
+  dim nlen as Integer = Len(n)
+  if nlen <= 0 then return FALSE
+  dim p as UByte ptr = cast(UByte ptr, StrPtr(n))
+  if p = 0 then return FALSE
+  dim i as Integer
+  for i = 0 to nlen - 1
+    if p[i] >= CHAR_A andalso p[i] <= CHAR_Z then return TRUE
+  next i
+  return FALSE
+end function
+
 private function TryFindBuiltinConstId(byref n as String) as Integer
   EnsureBuiltinConstLookup()
-  return NameLookupFind(BuiltinConstLookupKeys(), BuiltinConstLookupIds(), lcase(n))
+  if IdentHasUpperAscii(n) then
+    dim lowConst as String = lcase(n)
+    return NameLookupFind(BuiltinConstLookupKeys(), BuiltinConstLookupIds(), lowConst)
+  end if
+  return NameLookupFind(BuiltinConstLookupKeys(), BuiltinConstLookupIds(), n)
 end function
 
 private function GetFunctionName(byval id as BuiltinFunctionId) as String
@@ -1812,7 +1829,11 @@ end function
 
 private function TryFindBuiltinFunctionId(byref nameText as String) as Integer
   EnsureBuiltinFunctionLookup()
-  return NameLookupFind(BuiltinFnLookupKeys(), BuiltinFnLookupIds(), lcase(nameText))
+  if IdentHasUpperAscii(nameText) then
+    dim lowFn as String = lcase(nameText)
+    return NameLookupFind(BuiltinFnLookupKeys(), BuiltinFnLookupIds(), lowFn)
+  end if
+  return NameLookupFind(BuiltinFnLookupKeys(), BuiltinFnLookupIds(), nameText)
 end function
 
 private function IsOpKeyword(byref nameText as String, byval id as OperatorNameId) as Boolean
@@ -3534,21 +3555,33 @@ private function ToLowerCaseChar(byval c as UByte) as UByte
   return c
 end function
 
+'' Copy [pStart, pEnd) into one FB string. Reject NULL ends and a reversed span.
+private function CopyIdentFromPtrs(byval pStart as ZString ptr, byval pEnd as ZString ptr) as String
+  if pStart = 0 orelse pEnd = 0 then return ""
+  if pEnd < pStart then return ""
+  dim n as Integer = CInt(pEnd - pStart)
+  if n <= 0 then return ""
+  dim buf as String = Space(n)
+  dim dst as UByte ptr = cast(UByte ptr, StrPtr(buf))
+  dim src as UByte ptr = cast(UByte ptr, pStart)
+  if dst = 0 orelse src = 0 then return ""
+  dim i as Integer
+  for i = 0 to n - 1
+    dst[i] = src[i]
+  next i
+  return buf
+end function
+
 private function ConsumeIdentTokenFromStream() as String
+  if gSession.pStream = 0 then return ""
   if IsIdentStartChar(asc(gSession.pStream[0])) = FALSE then return ""
   dim pStart as ZString ptr = gSession.pStream
   dim firstB as UByte = gSession.pStream[0]
   gSession.pStream += 1
-  while IsIdentChar(asc(gSession.pStream[0]))
+  while gSession.pStream <> 0 andalso IsIdentChar(asc(gSession.pStream[0]))
     gSession.pStream += 1
   wend
-  dim buf as String = ""
-  dim pu as UByte ptr = cast(UByte ptr, pStart)
-  dim qu as UByte ptr = cast(UByte ptr, gSession.pStream)
-  while pu < qu
-    buf &= String(1, CInt(pu[0]))
-    pu += 1
-  wend
+  dim buf as String = CopyIdentFromPtrs(pStart, gSession.pStream)
   if len(buf) = 0 andalso (firstB = CHAR_LC_I orelse firstB = CHAR_I) then
     return FB_STR_I
   end if
@@ -3600,20 +3633,24 @@ private function PeekMatchKeywordOperatorNoConsume(byref kw as String) as Boolea
   return IsIdentChar(p[kwLen]) = FALSE
 end function
 
-private function StripLineComment(byref s as String) as String
-  dim n as Integer = len(s)
-  if n <= 0 then return s
+'' 0-based comment start, or Len(s) when the text has no line comment.
+private function FindLineCommentCut(byref s as String) as Integer
+  dim n as Integer = Len(s)
+  if n <= 0 then return 0
   dim p as UByte ptr = cast(UByte ptr, StrPtr(s))
+  if p = 0 then return n
   dim i as Integer
   for i = 0 to n - 1
     dim ch as UByte = p[i]
-    if ch = CHAR_HASH then
-      return left(s, i)
-    end if
-    if ch = CHAR_DIVIDE andalso i + 1 < n andalso p[i + 1] = CHAR_DIVIDE then
-      return left(s, i)
-    end if
+    if ch = CHAR_HASH then return i
+    if ch = CHAR_DIVIDE andalso i + 1 < n andalso p[i + 1] = CHAR_DIVIDE then return i
   next i
+  return n
+end function
+
+private function StripLineComment(byref s as String) as String
+  dim cut as Integer = FindLineCommentCut(s)
+  if cut < Len(s) then return Left(s, cut)
   return s
 end function
 
@@ -4265,21 +4302,34 @@ private function TrimmedStmtIsBareBuiltinOrUdfName(byref stmt as String) as Bool
   return FALSE
 end function
 
+'' Last byte of a non-empty FB string. FALSE if the string is empty or StrPtr is NULL.
+private function TryLastStringByte(byref s as String, byref outB as UByte) as Boolean
+  outB = 0
+  dim n as Integer = Len(s)
+  if n <= 0 then return FALSE
+  dim p as UByte ptr = cast(UByte ptr, StrPtr(s))
+  if p = 0 then return FALSE
+  outB = p[n - 1]
+  return TRUE
+end function
+
 private sub NormalizeTrailingStatementSemicolons(byref s as string, byref outStrippedSuppressTailHint as Boolean)
   outStrippedSuppressTailHint = FALSE
   dim progressing as Boolean = TRUE
   while progressing <> FALSE
     progressing = FALSE
     while Len(s) > 0
-      dim lastCp as Integer = Asc(Mid(s, Len(s), 1))
-      if lastCp = CHAR_SPACE orelse lastCp = CHAR_TAB orelse lastCp = CHAR_LF orelse lastCp = CHAR_CR then
+      dim lastB as UByte
+      if TryLastStringByte(s, lastB) = FALSE then exit while
+      if lastB = CHAR_SPACE orelse lastB = CHAR_TAB orelse lastB = CHAR_LF orelse lastB = CHAR_CR then
         s = Left(s, Len(s) - 1)
         progressing = TRUE
       else
         exit while
       end if
     wend
-    if Len(s) > 0 andalso Asc(Mid(s, Len(s), 1)) = CHAR_SEMICOLON then
+    dim semiB as UByte
+    if Len(s) > 0 andalso TryLastStringByte(s, semiB) andalso semiB = CHAR_SEMICOLON then
       dim beforeSemi as String = trim(left(s, Len(s) - 1))
       if TrimmedStmtIsBareBuiltinOrUdfName(beforeSemi) then
         exit sub
@@ -6164,6 +6214,35 @@ private function NestRun(byref bodyText as String, byref outV as EvalValue) as B
   dim emptyParams() as String
   dim emptyArgs() as EvalValue
   return NestRunBound(bodyText, emptyParams(), 0, emptyArgs(), 0, 0, FALSE, FALSE, outV)
+end function
+
+'' Run the already-skipped tail of exprInput. Reuse the owned buffer when the tail
+'' starts at offset 0; otherwise copy only the remaining suffix. Pointers must stay
+'' inside [StrPtr(exprInput), StrPtr(exprInput) + Len(exprInput)].
+private function NestRunOwnedExprTail(byref exprInput as String, byref outV as EvalValue) as Boolean
+  dim n as Integer = Len(exprInput)
+  dim p0 as ZString ptr = StrPtr(exprInput)
+  if p0 = 0 orelse n <= 0 then
+    dim emptyBody as String = ""
+    return NestRun(emptyBody, outV)
+  end if
+  if gSession.pStream = 0 then
+    gSession.pStream = NestStableEmptyZString()
+  end if
+  dim pEnd as ZString ptr = p0 + n
+  if gSession.pStream < p0 orelse gSession.pStream > pEnd then
+    return NestRun(exprInput, outV)
+  end if
+  dim bodyOff as Integer = CInt(gSession.pStream - p0)
+  if bodyOff <= 0 then
+    return NestRun(exprInput, outV)
+  end if
+  if bodyOff >= n then
+    dim emptyTail as String = ""
+    return NestRun(emptyTail, outV)
+  end if
+  dim bodyText as String = Mid(exprInput, bodyOff + 1)
+  return NestRun(bodyText, outV)
 end function
 
 '' Evaluate from gSession.pStream through end of gSession.rootInputExpr via NestRun; advance gSession.pStream to end on return.
@@ -9021,7 +9100,7 @@ declare function TryParseUnaryFunctionCallArguments(args() as EvalValue, byref a
 declare function TryParseUnaryFunctionRef(byref outV as EvalValue, byref expectsOne as String, byref expectsUnary as String) as Boolean
 declare function TryBuiltinFilter(byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
 declare function TryDispatchBuiltinCall(byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
-declare function TryEvaluateStatementCore(byref exprInput as String, byref result as SmFloat, byref resultText as String, byref isArray as Boolean, byval suppressTailHint as Boolean) as Boolean
+declare function TryEvaluateStatementCore(byref exprInput as String, byref result as SmFloat, byref resultText as String, byref isArray as Boolean, byval suppressTailHint as Boolean, byval needResultText as Boolean) as Boolean
 declare function IsStmtUdfDefinitionAt(byref stmt as String) as Boolean
 declare function TrySingleArgPassthroughOrCollect(args() as EvalValue, byref fnName as String, byval reverseSingleArray as Boolean, byref outV as EvalValue, vals() as ScalarValue, byref c as Integer) as Integer
 
@@ -13314,12 +13393,14 @@ function Parser_TryEvaluate(byref sExpr as String, byref result as SmFloat) as B
   return Parser_TryEvaluateEx(sExpr, result, textResult, isArray)
 end function
 
+declare function Parser_TryEvaluateExCore(byref sExpr as String, byref result as SmFloat, byref resultText as String, byref isArray as Boolean, byval needResultText as Boolean) as Boolean
+
 function Parser_TryEvaluateExRaw(byref sExpr as String, byref rawOut as RawResult) as Boolean
   dim result as SmFloat
   dim resultText as String
   dim isArray as Boolean
   RawResultClear(rawOut)
-  if Parser_TryEvaluateEx(sExpr, result, resultText, isArray) = FALSE then
+  if Parser_TryEvaluateExCore(sExpr, result, resultText, isArray, FALSE) = FALSE then
     return FALSE
   end if
   if Parser_GetLastRawResult(rawOut) = FALSE then
@@ -13383,7 +13464,7 @@ private function IsStmtUdfDefinitionAt(byref stmt as String) as Boolean
   return isUdfDef
 end function
 
-private function TryEvaluateTopLevelStatements(byref exprInput as String, byref result as SmFloat, byref resultText as String, byref isArray as Boolean, byref handled as Boolean) as Boolean
+private function TryEvaluateTopLevelStatements(byref exprInput as String, byref result as SmFloat, byref resultText as String, byref isArray as Boolean, byref handled as Boolean, byval needResultText as Boolean) as Boolean
   handled = FALSE
   if instr(exprInput, ";") <= 0 then return TRUE
 
@@ -13392,6 +13473,7 @@ private function TryEvaluateTopLevelStatements(byref exprInput as String, byref 
   dim scanBracket as Integer = 0
   dim scanBrace as Integer = 0
   dim scanP as ZString ptr = StrPtr(exprInput)
+  if scanP = 0 then return TRUE
   while scanP[0] <> CHAR_NUL
     dim sch as UByte = scanP[0]
     if IsTopLevelStatementSeparatorChar(sch, scanParen, scanBracket, scanBrace) then
@@ -13480,7 +13562,7 @@ private function TryEvaluateTopLevelStatements(byref exprInput as String, byref 
           stmtSuppress = TRUE
         end if
       end if
-      if TryEvaluateStatementCore(stmtParse, result, resultText, isArray, stmtSuppress) = FALSE then
+      if TryEvaluateStatementCore(stmtParse, result, resultText, isArray, stmtSuppress, needResultText) = FALSE then
         gSession.errorBaseCol = savedBaseCol
         return FALSE
       end if
@@ -13613,7 +13695,7 @@ private sub BuildElementAssignedArray(byref baseV as EvalValue, byval resolved a
   ValueSetArrayFromScalarValues(outV, vals())
 end sub
 
-private function TryEvaluateElementAssignStatement(byref result as SmFloat, byref resultText as String, byref isArray as Boolean) as Boolean
+private function TryEvaluateElementAssignStatement(byref result as SmFloat, byref resultText as String, byref isArray as Boolean, byval needResultText as Boolean) as Boolean
   dim varName as String = ConsumeIdentTokenFromStream()
   dim assignNameErr as String
   if TryValidateAssignmentTargetName(varName, assignNameErr) = FALSE then
@@ -13669,7 +13751,7 @@ private function TryEvaluateElementAssignStatement(byref result as SmFloat, byre
     SetVariable(varName, newV)
   end if
   SetAnsValue(newV)
-  resultText = ValueToString(newV)
+  if needResultText then resultText = ValueToString(newV)
   isArray = TRUE
   result = 0
   CommitLastRawResult(newV)
@@ -13677,34 +13759,36 @@ private function TryEvaluateElementAssignStatement(byref result as SmFloat, byre
 end function
 
 '' Validate, store, and publish ``defined f(...)``. Empty-body rejection stays in the validation.
-private function TryCommitDefinedUserFunction(byref fnName as String, fnParams() as String, byref body as String, byref result as SmFloat, byref resultText as String, byref isArray as Boolean) as Boolean
+private function TryCommitDefinedUserFunction(byref fnName as String, fnParams() as String, byref body as String, byref result as SmFloat, byref resultText as String, byref isArray as Boolean, byval needResultText as Boolean) as Boolean
   dim errText as String = ""
   if TryValidateUserFunctionDefinition(fnName, fnParams(), body, errText) = FALSE then
     SetValidationError(errText)
     return FALSE
   end if
   SetUserFunction(fnName, fnParams(), body)
-  resultText = FB_STR_DEFINED & FormatFunctionSignatureText(fnName, fnParams())
+  if needResultText then resultText = FB_STR_DEFINED & FormatFunctionSignatureText(fnName, fnParams())
   isArray = FALSE
   result = 0
   InvalidateLastRawResult()
   return TRUE
 end function
 
-private function TryEvaluateStatementCore(byref exprInput as String, byref result as SmFloat, byref resultText as String, byref isArray as Boolean, byval suppressTailHint as Boolean) as Boolean
+private function TryEvaluateStatementCore(byref exprInput as String, byref result as SmFloat, byref resultText as String, byref isArray as Boolean, byval suppressTailHint as Boolean, byval needResultText as Boolean) as Boolean
   dim savedSuppressTailHint as Boolean = gSession.suppressBareFunctionTailHint
   gSession.suppressBareFunctionTailHint = suppressTailHint
   dim i as Integer, hasNonSpace as Boolean = FALSE
   dim en as Integer = Len(exprInput)
   if en > 0 then
     dim ep as UByte ptr = cast(UByte ptr, StrPtr(exprInput))
-    for i = 0 to en - 1
-      dim c as Integer = ep[i]
-      if not (c = CHAR_SPACE orelse c = CHAR_TAB orelse c = CHAR_LF orelse c = CHAR_CR) then
-        hasNonSpace = TRUE
-        exit for
-      end if
-    next i
+    if ep <> 0 then
+      for i = 0 to en - 1
+        dim c as Integer = ep[i]
+        if not (c = CHAR_SPACE orelse c = CHAR_TAB orelse c = CHAR_LF orelse c = CHAR_CR) then
+          hasNonSpace = TRUE
+          exit for
+        end if
+      next i
+    end if
   end if
   if hasNonSpace = FALSE then
     gSession.suppressBareFunctionTailHint = savedSuppressTailHint
@@ -13712,6 +13796,7 @@ private function TryEvaluateStatementCore(byref exprInput as String, byref resul
   end if
 
   gSession.pStream = StrPtr(exprInput)
+  if gSession.pStream = 0 then gSession.pStream = NestStableEmptyZString()
   SkipSpaces()
   gSession.exprStart = gSession.pStream
   gSession.parseError = FALSE
@@ -13739,7 +13824,7 @@ private function TryEvaluateStatementCore(byref exprInput as String, byref resul
           dim lamP() as string
           dim lamB as string = ""
           if PeekRhsMayBeLambdaSyntaxAt(afterEq) andalso TryParseLambdaAssignmentRhs(lamP(), lamB) then
-            if TryCommitDefinedUserFunction(varName, lamP(), lamB, result, resultText, isArray) = FALSE then
+            if TryCommitDefinedUserFunction(varName, lamP(), lamB, result, resultText, isArray, needResultText) = FALSE then
               gSession.suppressBareFunctionTailHint = savedSuppressTailHint
               return FALSE
             end if
@@ -13763,7 +13848,7 @@ private function TryEvaluateStatementCore(byref exprInput as String, byref resul
           RemoveUserFunctionByName(varName)
           SetVariable(varName, exprV)
           SetAnsValue(exprV)
-          resultText = ValueToString(exprV)
+          if needResultText then resultText = ValueToString(exprV)
           isArray = (exprV.kind = VK_ARRAY)
           if exprV.kind = VK_SCALAR then result = exprV.scalar
           CommitLastRawResult(exprV)
@@ -13777,7 +13862,7 @@ private function TryEvaluateStatementCore(byref exprInput as String, byref resul
     end if
     if PeekIdentFollowedByIndexThenAssignEquals(stmtStart) then
       gSession.pStream = stmtStart
-      if TryEvaluateElementAssignStatement(result, resultText, isArray) = FALSE then
+      if TryEvaluateElementAssignStatement(result, resultText, isArray, needResultText) = FALSE then
         gSession.suppressBareFunctionTailHint = savedSuppressTailHint
         return FALSE
       end if
@@ -13796,7 +13881,7 @@ private function TryEvaluateStatementCore(byref exprInput as String, byref resul
             gSession.pStream += 1
             SkipSpaces()
             dim body as String = *gSession.pStream
-            if TryCommitDefinedUserFunction(varName, fnParams(), body, result, resultText, isArray) = FALSE then
+            if TryCommitDefinedUserFunction(varName, fnParams(), body, result, resultText, isArray, needResultText) = FALSE then
               gSession.suppressBareFunctionTailHint = savedSuppressTailHint
               return FALSE
             end if
@@ -13810,20 +13895,19 @@ private function TryEvaluateStatementCore(byref exprInput as String, byref resul
   end if
 
   gSession.pStream = StrPtr(exprInput)
+  if gSession.pStream = 0 then gSession.pStream = NestStableEmptyZString()
   SkipSpaces()
   gSession.exprStart = gSession.pStream
   gSession.parseError = FALSE
   dim outV as EvalValue
-  dim bodyOff as Integer = CInt(gSession.pStream - StrPtr(exprInput))
-  dim bodyText as String = Mid(exprInput, bodyOff + 1)
-  dim nestErr as Boolean = NestRun(bodyText, outV)
+  dim nestErr as Boolean = NestRunOwnedExprTail(exprInput, outV)
   '' Missing closers win; otherwise a deferred index error still beats a later eval error.
   FinalizeDeferredEvalErrors()
   if nestErr orelse NestParseStopped() orelse gSession.parseError then
     gSession.suppressBareFunctionTailHint = savedSuppressTailHint
     return FALSE
   end if
-  resultText = ValueToString(outV)
+  if needResultText then resultText = ValueToString(outV)
   isArray = (outV.kind = VK_ARRAY)
   if outV.kind = VK_SCALAR then result = outV.scalar
   SetAnsValue(outV)
@@ -13833,12 +13917,22 @@ private function TryEvaluateStatementCore(byref exprInput as String, byref resul
 end function
 
 function Parser_TryEvaluateEx(byref sExpr as String, byref result as SmFloat, byref resultText as String, byref isArray as Boolean) as Boolean
-  dim exprAfterLineComment as String = StripLineComment(sExpr)
-  dim exprInput as String = exprAfterLineComment
+  return Parser_TryEvaluateExCore(sExpr, result, resultText, isArray, TRUE)
+end function
+
+function Parser_TryEvaluateExCore(byref sExpr as String, byref result as SmFloat, byref resultText as String, byref isArray as Boolean, byval needResultText as Boolean) as Boolean
+  dim commentCut as Integer = FindLineCommentCut(sExpr)
+  dim exprInput as String
+  if commentCut < Len(sExpr) then
+    exprInput = Left(sExpr, commentCut)
+  else
+    exprInput = sExpr
+  end if
+  dim nonemptyAfterComment as Boolean = (Len(exprInput) > 0)
   const PARSER_MAX_EXPR_LEN as Integer = 32760
   gSession.evalDepth += 1
   if gSession.evalDepth = 1 then
-    ResetTopLevelEvaluationState(exprAfterLineComment)
+    ResetTopLevelEvaluationState(exprInput)
   end if
   dim stripSuppressTailHint as Boolean = FALSE
   NormalizeTrailingStatementSemicolons(exprInput, stripSuppressTailHint)
@@ -13849,7 +13943,7 @@ function Parser_TryEvaluateEx(byref sExpr as String, byref result as SmFloat, by
     gSession.rootErrorLocationEnabled = TRUE
   end if
   if Len(exprInput) = 0 then
-    if Len(exprAfterLineComment) > 0 then
+    if nonemptyAfterComment then
       SetEmptyStatementError()
     end if
     return FinishParserEvaluateEx(FALSE)
@@ -13860,14 +13954,14 @@ function Parser_TryEvaluateEx(byref sExpr as String, byref result as SmFloat, by
   end if
 
   dim handledTopLevel as Boolean = FALSE
-  if TryEvaluateTopLevelStatements(exprInput, result, resultText, isArray, handledTopLevel) = FALSE then
+  if TryEvaluateTopLevelStatements(exprInput, result, resultText, isArray, handledTopLevel, needResultText) = FALSE then
     return FinishParserEvaluateEx(FALSE)
   end if
   if handledTopLevel then
     return FinishParserEvaluateEx(TRUE)
   end if
 
-  if TryEvaluateStatementCore(exprInput, result, resultText, isArray, stripSuppressTailHint) = FALSE then
+  if TryEvaluateStatementCore(exprInput, result, resultText, isArray, stripSuppressTailHint, needResultText) = FALSE then
     return FinishParserEvaluateEx(FALSE)
   end if
   return FinishParserEvaluateEx(TRUE)
