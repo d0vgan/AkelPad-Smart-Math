@@ -6414,6 +6414,38 @@ static const ParityBasicCase kParityBasicFromSmokeCases[] = {
     {ParityBasicCase::Kind::Expected, "isinstance(random(5,5), int)", "1"} ,
     {ParityBasicCase::Kind::Expected, "isinstance(random(2**30,2**30), int)", "0"} ,
     {ParityBasicCase::Kind::Expected, "isinstance(sqr(sqrt(67108865)), int)", "0"} ,
+    {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[r(5)]", "unknown function: r"} ,
+    {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[unkf(0)]", "unknown function: unkf"} ,
+    {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[unkv]", "unknown variable: unkv"} ,
+    {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[:unkv]", "unknown variable: unkv"} ,
+    {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[unkf(0):]", "unknown function: unkf"} ,
+    {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[unkk:unkn]", "unknown variable: unkk"} ,
+    {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[unkk:unkf()]", "unknown variable: unkk"} ,
+    {ParityBasicCase::Kind::Expected, "r=range(1,11); r[min(1,2):]", "(2, 3, 4, 5, 6, 7, 8, 9, 10)"} ,
+    {ParityBasicCase::Kind::Expected, "r=range(1,11); r[1:max(3,4)]", "(2, 3, 4)"} ,
+    {ParityBasicCase::Kind::Expected, "r=range(1,11); r[len(r):]", "()"} ,
+    {ParityBasicCase::Kind::Expected, "r=range(1,11); r[(1+2):]", "(4, 5, 6, 7, 8, 9, 10)"} ,
+    {ParityBasicCase::Kind::Expected, "r=range(1,11); r[r[0]:]", "(2, 3, 4, 5, 6, 7, 8, 9, 10)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "emptyarr=(); emptyarr[unkv]", "unknown variable: unkv"} ,
+    {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[::unkv]", "unknown variable: unkv"} ,
+    {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); z=1.5; r[z+unkv]", "unknown variable: unkv"} ,
+    {ParityBasicCase::Kind::ErrorContains, "5[unkv]", "unknown variable: unkv"} ,
+    {ParityBasicCase::Kind::ErrorContains, "unkv[0]", "unknown variable: unkv"} ,
+    {ParityBasicCase::Kind::ErrorContains, "unkv[unkf(0)]", "unknown variable: unkv"} ,
+    {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[unkv]=9", "unknown variable: unkv"} ,
+    {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[unkv:]=9", "unknown variable: unkv"} ,
+    {ParityBasicCase::Kind::Expected, "r=range(1,11); iif(0, r[unkv], 7)", "7"} ,
+    {ParityBasicCase::Kind::Expected, "r=range(1,11); iif(1, r[min(1,2):], 7)", "(2, 3, 4, 5, 6, 7, 8, 9, 10)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); unkh(x)=r[unkv]; unkh(0)", "unknown variable: unkv"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); unkh=x:r[unkv]; unkh(0)", "unknown variable: unkv"} ,
+#endif
+    {ParityBasicCase::Kind::Expected, "r=range(1,11); unkq(x)=r[min(1,2):]; unkq(0)", "(2, 3, 4, 5, 6, 7, 8, 9, 10)"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::Expected, "r=range(1,11); unkq=x:r[min(1,2):]; unkq(0)", "(2, 3, 4, 5, 6, 7, 8, 9, 10)"} ,
+#endif
+    {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[1.5]", "array index must be an integer"} ,
+    {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[:unkf()]", "unknown function: unkf"} ,
 };
 
 static const ParityBasicCase kParityTimeFromSmokeCases[] = {
@@ -6597,6 +6629,8 @@ static const ParityBasicCase kParityTimeFromSmokeCases[] = {
     {ParityBasicCase::Kind::Expected, "isnTime=x:isinstance(x, time); isnTime(1:30)", "1"} ,
     {ParityBasicCase::Kind::Expected, "isnTime=x:isinstance(x, time); isnTime(4)", "0"} ,
 #endif
+    {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[(1:2)]", "array index must be an integer"} ,
+    {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[:(1:2)]", "array index must be an integer"} ,
 #include "../../tools/smoke_parity_append_generated.cpp.inc"
 };
 

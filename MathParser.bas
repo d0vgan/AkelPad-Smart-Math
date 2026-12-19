@@ -4019,6 +4019,7 @@ end sub
 
 declare function NestParseFrameBody() as EvalValue
 declare function NestEval() as EvalValue
+declare function NestEvalSliceBound() as EvalValue
 declare function NestRun(byref bodyText as String, byref outV as EvalValue) as Boolean
 declare function NestParseStopped() as Boolean
 declare function BoundEvalDepthMaxEffective() as Integer
@@ -4308,7 +4309,8 @@ private function TryHandleUnknownIdentifier(byref nam as String, byref outV as E
   end if
   if gSession.syntaxCheckDepth = 0 then AppendUniqueName(gSession.unknownVarsText, nam)
   ValueSetSmInt(outV, 0)
-  canIndex = FALSE
+  '' Keep parsing ``[...]`` so ``u[0]`` reports the unknown name, not leftover ``[``.
+  canIndex = TRUE
   return TRUE
 end function
 
@@ -5051,6 +5053,8 @@ private function TryApplyArrayIndex(byref baseValue as EvalValue, byref idxValue
     ValueSetSmInt(outValue, 0)
     return TRUE
   end if
+  ApplyUnknownNameErrors()
+  if gSession.parseError then return FALSE
   dim idxInt as SmInt
   if TryGetArrayIndexIntFromEvalValue(idxValue, idxInt, FALSE) = FALSE then
     TryGetArrayIndexIntFromEvalValue(idxValue, idxInt, TRUE)
@@ -5083,6 +5087,8 @@ private function TryApplyArraySlice( _
     ValueSetSmInt(outValue, 0)
     return TRUE
   end if
+  ApplyUnknownNameErrors()
+  if gSession.parseError then return FALSE
 
   dim startIdx as SmInt = 0
   dim stopIdx as SmInt = 0
@@ -5136,7 +5142,7 @@ private function TryParseSliceStepAfterColon(byref hasStep as Boolean, byref ste
     hasStep = FALSE
     return TRUE
   end if
-  stepValue = NestEval()
+  stepValue = NestEvalSliceBound()
   if NestParseStopped() then
     gSession.arrayIndexBracketDepth -= 1
     return FALSE
@@ -5176,7 +5182,7 @@ private function TryParseOpenedBracket( _
     hasStart = FALSE
     gSession.pStream += 1
   else
-    startValue = NestEval()
+    startValue = NestEvalSliceBound()
     if NestParseStopped() then
       gSession.arrayIndexBracketDepth -= 1
       return FALSE
@@ -5208,7 +5214,7 @@ private function TryParseOpenedBracket( _
     gSession.pStream += 1
     if TryParseSliceStepAfterColon(hasStep, stepValue) = FALSE then return FALSE
   else
-    stopValue = NestEval()
+    stopValue = NestEvalSliceBound()
     if NestParseStopped() then
       gSession.arrayIndexBracketDepth -= 1
       return FALSE
@@ -5743,8 +5749,10 @@ private function NestTryPushExprSpan(byval startPtr as ZString ptr, byval waitOf
   return TRUE
 end function
 
-'' Bracket-scan one expression span at depth 0 until ',', ')', ']', or NUL. Advances gSession.pStream; no alloc.
-private sub NestAdvanceExprSpan(byref fragLen as Integer)
+'' Bracket-scan one expression span at depth 0 until ',', ')', ']', or NUL.
+'' Slice bounds also stop at a depth-0 ':' so ``r[min(1,2):]`` does not swallow the colon.
+'' Advances gSession.pStream; no alloc.
+private sub NestAdvanceExprSpan(byref fragLen as Integer, byval stopAtSliceColon as Boolean = FALSE)
   dim startPtr as ZString ptr = gSession.pStream
   dim depth as Integer = 0
   do while gSession.pStream[0] <> CHAR_NUL
@@ -5756,6 +5764,8 @@ private sub NestAdvanceExprSpan(byref fragLen as Integer)
       depth -= 1
     elseif c = CHAR_COMMA andalso depth = 0 then
       exit do
+    elseif stopAtSliceColon andalso c = CHAR_COLON andalso depth = 0 then
+      exit do
     end if
     gSession.pStream += 1
   loop
@@ -5766,7 +5776,7 @@ end sub
 '' memo/reparse supplies the real child result. Call only from parse sites that
 '' the trampoline restarts. Yield-off (iif shape-check) keeps OS recursion but
 '' charges nestEvalSlotCount so deep unselected arms still hit the soft-cap (1A).
-private function NestEval() as EvalValue
+private function NestEvalEx(byval stopAtSliceColon as Boolean) as EvalValue
   dim outV as EvalValue
   ValueSetSmInt(outV, 0)
 
@@ -5780,7 +5790,7 @@ private function NestEval() as EvalValue
     end if
     dim fragLen as Integer = 0
     dim startPtr as ZString ptr = gSession.pStream
-    NestAdvanceExprSpan(fragLen)
+    NestAdvanceExprSpan(fragLen, stopAtSliceColon)
     dim needsNest as Boolean = FALSE
     dim si as Integer
     for si = 0 to fragLen - 1
@@ -5804,7 +5814,7 @@ private function NestEval() as EvalValue
   '' Yield-off: recursive parse with soft-cap slot charge for nested structure.
   dim fragLenOff as Integer = 0
   dim startOff as ZString ptr = gSession.pStream
-  NestAdvanceExprSpan(fragLenOff)
+  NestAdvanceExprSpan(fragLenOff, stopAtSliceColon)
   dim needsNestOff as Boolean = FALSE
   dim sj as Integer
   for sj = 0 to fragLenOff - 1
@@ -5822,6 +5832,14 @@ private function NestEval() as EvalValue
   outV = NestParseFrameBody()
   if gSession.nestEvalSlotCount > 0 then gSession.nestEvalSlotCount -= 1
   return outV
+end function
+
+private function NestEval() as EvalValue
+  return NestEvalEx(FALSE)
+end function
+
+private function NestEvalSliceBound() as EvalValue
+  return NestEvalEx(TRUE)
 end function
 
 '' Restore an EXPR flyweight temp-NUL punch into an ancestor buffer.

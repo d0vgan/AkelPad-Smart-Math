@@ -1042,6 +1042,32 @@ namespace smartmath_internal {
     std::vector<DeferredLambdaSyntaxCheck>* deferredLambdaSyntaxQueue = nullptr;
     /** Nesting depth of ``[...]`` while parsing; suppresses colon-time literals so ``a[1:30]`` is a slice. */
     int arrayIndexBracketDepth = 0;
+    /** Nesting depth of ``(...)`` and call parentheses. */
+    int parenGroupDepth = 0;
+    /** ``parenGroupDepth`` at each open ``[``; parentheses outside that ``[`` do not reopen time. */
+    std::vector<int> parenGroupDepthAtBracketOpen;
+    void enterArrayIndexBracket() {
+      parenGroupDepthAtBracketOpen.push_back(parenGroupDepth);
+      ++arrayIndexBracketDepth;
+    }
+    void leaveArrayIndexBracket() {
+      if (arrayIndexBracketDepth > 0) {
+        --arrayIndexBracketDepth;
+      }
+      if (!parenGroupDepthAtBracketOpen.empty()) {
+        parenGroupDepthAtBracketOpen.pop_back();
+      }
+    }
+    /** True when ``:`` is slice syntax: inside ``[...]`` and not inside a ``(`` opened after that ``[``. */
+    bool colonIsSliceSyntax() const {
+      if (arrayIndexBracketDepth <= 0) {
+        return false;
+      }
+      if (parenGroupDepthAtBracketOpen.empty()) {
+        return parenGroupDepth == 0;
+      }
+      return parenGroupDepth <= parenGroupDepthAtBracketOpen.back();
+    }
     /** Collected like FreeBASIC (non-fatal until end of eval). */
     std::string unknownVarsText;
     std::string unknownFuncsText;

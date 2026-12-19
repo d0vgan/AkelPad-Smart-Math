@@ -2460,6 +2460,10 @@ void appendUnknownFunctionErrorText(std::string& errorText, const std::string& u
   errorText += STR_SEMICOLON_UNKNOWN_FUNCTION_COLON + unknownFuncsText;
 }
 
+bool evalHasUnknownNames(const EvalContext& ctx) {
+  return !ctx.unknownVarsText.empty() || !ctx.unknownFuncsText.empty();
+}
+
 std::string buildUnknownNameErrorText(
     const std::string& unknownVarsText,
     const std::string& unknownFuncsText) {
@@ -3421,7 +3425,9 @@ const char* advancePastOptionalFraction(const char* q) {
   return q;
 }
 
-NumericLiteralRoute classifyNumericLiteralRoute(const char* p, int arrayIndexBracketDepth = 0) {
+NumericLiteralRoute classifyNumericLiteralRoute(
+    const char* p,
+    bool colonIsSliceSyntax = false) {
   if (*p < '0' || *p > '9') {
     return NumericLiteralRoute::Plain;
   }
@@ -3454,8 +3460,9 @@ NumericLiteralRoute classifyNumericLiteralRoute(const char* p, int arrayIndexBra
 #endif
     return NumericLiteralRoute::Plain;
   }
-  // Inside ``[...]``, top-level ``:`` is slice syntax, not a time literal.
-  if (arrayIndexBracketDepth > 0) {
+  // Inside ``[...]``, a ``:`` is slice syntax unless a ``(`` opened after that ``[``.
+  // ``(a[1:30])`` stays a slice; ``a[(1:30)]`` still parses ``1:30`` as time.
+  if (colonIsSliceSyntax) {
     return NumericLiteralRoute::Plain;
   }
 #if SMARTMATH_TIME_VALUES
@@ -9145,18 +9152,24 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
   const char* const savedP = ctx.p;
   const int savedDepth = ctx.parseDepth;
   const int savedBrackets = ctx.arrayIndexBracketDepth;
+  const int savedParens = ctx.parenGroupDepth;
+  const std::vector<int> savedBracketParenDepths = ctx.parenGroupDepthAtBracketOpen;
   const bool savedParseError = ctx.parseError;
   const std::string savedErrorText = ctx.errorText;
   const auto restoreCursor = [&]() {
     ctx.p = savedP;
     ctx.parseDepth = savedDepth;
     ctx.arrayIndexBracketDepth = savedBrackets;
+    ctx.parenGroupDepth = savedParens;
+    ctx.parenGroupDepthAtBracketOpen = savedBracketParenDepths;
     ctx.parseError = savedParseError;
     ctx.errorText = savedErrorText;
   };
   const auto restoreDepth = [&]() {
     ctx.parseDepth = savedDepth;
     ctx.arrayIndexBracketDepth = savedBrackets;
+    ctx.parenGroupDepth = savedParens;
+    ctx.parenGroupDepthAtBracketOpen = savedBracketParenDepths;
   };
   const auto isMaxDepthError = [&]() -> bool {
     return ctx.parseError &&
@@ -9249,6 +9262,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
       if (frames.empty()) {
         // This '(' is the current parseExpression; its depth was already counted.
       }
+      ++ctx.parenGroupDepth;
       Frame fr;
       fr.kind = FrameKind::Paren;
       frames.push_back(std::move(fr));
@@ -9294,6 +9308,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
       }
       if (*after == '(' && ident == STR_IIF) {
         ctx.p = after + 1;
+        ++ctx.parenGroupDepth;
         std::unique_ptr<Expr> cond;
         if (!parseSimpleAtom(cond)) {
           abandonTower = true;
@@ -9323,6 +9338,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
           hardError = true;
           break;
         }
+        ++ctx.parenGroupDepth;
         Frame fr;
         fr.kind = FrameKind::Call;
         fr.name = std::move(ident);
@@ -9334,7 +9350,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
         continue;
       }
       ctx.p = after + 1;
-      ++ctx.arrayIndexBracketDepth;
+      ctx.enterArrayIndexBracket();
       if (!frames.empty() && !pushNestedDepth()) {
         hardError = true;
         break;
@@ -9410,6 +9426,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
         return NestTowerStatus::NotTower;
       }
       ++ctx.p;
+      --ctx.parenGroupDepth;
       continue;
     }
     if (fr.kind == FrameKind::Call) {
@@ -9423,6 +9440,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
         return NestTowerStatus::NotTower;
       }
       ++ctx.p;
+      --ctx.parenGroupDepth;
       auto call = std::make_unique<Expr>();
       call->tag = Expr::Tag::Call;
       call->name = std::move(fr.name);
@@ -9442,7 +9460,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
         return NestTowerStatus::NotTower;
       }
       ++ctx.p;
-      --ctx.arrayIndexBracketDepth;
+      ctx.leaveArrayIndexBracket();
       auto w = std::make_unique<Expr>();
       w->tag = Expr::Tag::Index;
       w->left = std::move(fr.base);
@@ -9471,6 +9489,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
       return NestTowerStatus::NotTower;
     }
     ++ctx.p;
+    --ctx.parenGroupDepth;
     auto call = std::make_unique<Expr>();
     call->tag = Expr::Tag::Call;
     call->name = fr.name.empty() ? std::string(STR_IIF) : std::move(fr.name);
@@ -9537,6 +9556,12 @@ std::unique_ptr<MathParser::Expr> MathParser::parsePrimary(EvalContext& ctx) {
 
 std::unique_ptr<MathParser::Expr> MathParser::parsePrimaryParenthesized(EvalContext& ctx) {
   ++ctx.p;
+  ++ctx.parenGroupDepth;
+  struct ParenDepthGuard {
+    EvalContext& ctx;
+    explicit ParenDepthGuard(EvalContext& c) : ctx(c) {}
+    ~ParenDepthGuard() { --ctx.parenGroupDepth; }
+  } parenGuard(ctx);
   skipSpaces(ctx.p);
   if (*ctx.p == ')') {
     ++ctx.p;
@@ -9567,7 +9592,7 @@ bool MathParser::tryParseScalarTimeLiteral(EvalContext& ctx, EvalValue& out) con
   if (!getSupportTimeValues()) {
     return false;
   }
-  if (ctx.arrayIndexBracketDepth > 0) {
+  if (ctx.colonIsSliceSyntax()) {
     return false;
   }
   const char* p0 = ctx.p;
@@ -9755,7 +9780,7 @@ std::unique_ptr<MathParser::Expr> MathParser::parsePrimaryNumericLiteral(EvalCon
   }
 #if SMARTMATH_TIME_VALUES
   if (getSupportTimeValues()) {
-    switch (classifyNumericLiteralRoute(ctx.p, ctx.arrayIndexBracketDepth)) {
+    switch (classifyNumericLiteralRoute(ctx.p, ctx.colonIsSliceSyntax())) {
       case NumericLiteralRoute::ColonTime: {
         EvalValue timeLit;
         if (tryParseScalarTimeLiteral(ctx, timeLit)) {
@@ -9976,6 +10001,12 @@ std::unique_ptr<MathParser::Expr> MathParser::parsePrimaryIdentifierOrCall(EvalC
   std::string ident;
   assignLowerIdentFromRange(ident, identStart, identEnd);
   ++ctx.p;
+  ++ctx.parenGroupDepth;
+  struct ParenDepthGuard {
+    EvalContext& ctx;
+    explicit ParenDepthGuard(EvalContext& c) : ctx(c) {}
+    ~ParenDepthGuard() { --ctx.parenGroupDepth; }
+  } parenGuard(ctx);
   skipSpaces(ctx.p);
   if (trySetIncompleteOpenedFunctionCallHint(ctx, ident)) {
     return nullptr;
@@ -10013,10 +10044,10 @@ std::unique_ptr<MathParser::Expr> MathParser::parsePrimaryIdentifierOrCall(EvalC
 
 std::unique_ptr<MathParser::Expr> MathParser::parseOneBracket(EvalContext& ctx, std::unique_ptr<Expr> base) {
   ++ctx.p;
-  ++ctx.arrayIndexBracketDepth;
+  ctx.enterArrayIndexBracket();
   skipSpaces(ctx.p);
   if (*ctx.p == ']') {
-    --ctx.arrayIndexBracketDepth;
+    ctx.leaveArrayIndexBracket();
     ctx.fail(ParseErrorId::MissingIndex);
     return nullptr;
   }
@@ -10036,13 +10067,13 @@ std::unique_ptr<MathParser::Expr> MathParser::parseOneBracket(EvalContext& ctx, 
     }
     stepExpr = parseExpression(ctx);
     if (ctx.parseError || !stepExpr) {
-      --ctx.arrayIndexBracketDepth;
+      ctx.leaveArrayIndexBracket();
       return false;
     }
     hasStep = true;
     skipSpaces(ctx.p);
     if (*ctx.p != ']') {
-      --ctx.arrayIndexBracketDepth;
+      ctx.leaveArrayIndexBracket();
       ctx.failMissingClosingBracketAfterIndex();
       return false;
     }
@@ -10055,7 +10086,7 @@ std::unique_ptr<MathParser::Expr> MathParser::parseOneBracket(EvalContext& ctx, 
   } else {
     startExpr = parseExpression(ctx);
     if (ctx.parseError || !startExpr) {
-      --ctx.arrayIndexBracketDepth;
+      ctx.leaveArrayIndexBracket();
       return nullptr;
     }
     hasStart = true;
@@ -10064,14 +10095,14 @@ std::unique_ptr<MathParser::Expr> MathParser::parseOneBracket(EvalContext& ctx, 
       ++ctx.p;
     } else if (*ctx.p == ']') {
       ++ctx.p;
-      --ctx.arrayIndexBracketDepth;
+      ctx.leaveArrayIndexBracket();
       auto w = std::make_unique<Expr>();
       w->tag = Expr::Tag::Index;
       w->left = std::move(base);
       w->right = std::move(startExpr);
       return w;
     } else {
-      --ctx.arrayIndexBracketDepth;
+      ctx.leaveArrayIndexBracket();
       ctx.failMissingClosingBracketAfterIndex();
       return nullptr;
     }
@@ -10091,7 +10122,7 @@ std::unique_ptr<MathParser::Expr> MathParser::parseOneBracket(EvalContext& ctx, 
   } else {
     stopExpr = parseExpression(ctx);
     if (ctx.parseError || !stopExpr) {
-      --ctx.arrayIndexBracketDepth;
+      ctx.leaveArrayIndexBracket();
       return nullptr;
     }
     hasStop = true;
@@ -10104,14 +10135,14 @@ std::unique_ptr<MathParser::Expr> MathParser::parseOneBracket(EvalContext& ctx, 
     } else if (*ctx.p == ']') {
       hasStep = false;
     } else {
-      --ctx.arrayIndexBracketDepth;
+      ctx.leaveArrayIndexBracket();
       ctx.failMissingClosingBracketAfterIndex();
       return nullptr;
     }
   }
 
   ++ctx.p;
-  --ctx.arrayIndexBracketDepth;
+  ctx.leaveArrayIndexBracket();
   auto w = std::make_unique<Expr>();
   w->tag = Expr::Tag::Slice;
   w->left = std::move(base);
@@ -11534,6 +11565,10 @@ MathParser::EvalValue MathParser::evalNestSpine(
         return baseStore;
       }
     }
+    if (evalHasUnknownNames(ctx)) {
+      restoreDepth();
+      return makeScalar(0);
+    }
     if (v.kind != ValueKind::Scalar) {
       ctx.fail(ParseErrorId::ArrayIndexMustBeScalar);
       restoreDepth();
@@ -11761,6 +11796,9 @@ MathParser::EvalValue MathParser::evalExpr(
         basePtr = &baseStore;
       }
       const EvalValue& base = *basePtr;
+      if (evalHasUnknownNames(ctx)) {
+        return makeScalar(0);
+      }
       if (idxv.kind != ValueKind::Scalar) {
         ctx.fail(ParseErrorId::ArrayIndexMustBeScalar);
         return makeScalar(0);
@@ -11790,6 +11828,9 @@ MathParser::EvalValue MathParser::evalExpr(
 
       SliceBoundValues bounds;
       if (!tryEvalSliceBounds(ctx, e, scopedVars, bounds)) {
+        return makeScalar(0);
+      }
+      if (evalHasUnknownNames(ctx)) {
         return makeScalar(0);
       }
       if (base.kind != ValueKind::Array) {
@@ -11955,6 +11996,10 @@ bool MathParser::tryEvalSliceBounds(
     if (ctx.parseError) {
       return false;
     }
+    if (evalHasUnknownNames(ctx)) {
+      outBound = 0;
+      return true;
+    }
     if (bv.kind != ValueKind::Scalar) {
       ctx.fail(ParseErrorId::ArrayIndexMustBeScalar);
       return false;
@@ -11979,6 +12024,9 @@ bool MathParser::tryEvalSliceBounds(
     return false;
   }
   if (!evalOptionalBound(2, bounds.hasStep, bounds.stepIdx) || ctx.parseError) {
+    return false;
+  }
+  if (evalHasUnknownNames(ctx)) {
     return false;
   }
   if (!bounds.hasStep) {

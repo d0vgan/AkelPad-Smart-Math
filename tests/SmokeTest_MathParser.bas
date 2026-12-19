@@ -5241,7 +5241,7 @@ end sub
 
 sub Main()
 #ifdef SM_BASELINE_WIDTHS
-  dim tests(1 to 2195) as SmokeCase
+  dim tests(1 to 2225) as SmokeCase
   ' Inline tag legend:
   ' [spec] = intended language behavior (primary contract)
   ' [regression-lock] = current behavior intentionally locked for compatibility
@@ -7519,6 +7519,39 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2193).expr = "isinstance((1:00)/(0:30), int)": tests(2193).expected = "1" ' [time] duration ratio
   tests(2194).expr = "isinstance((-seconds(0:27))**(1/3), int)": tests(2194).expected = "1" ' [maybe-exact] odd root of float base
   tests(2195).expr = "isinstance(minutes(0:45), int)": tests(2195).expected = "0" ' [time] 0.75 stays float
+
+  ' === index / slice unknown names and call bounds ===
+  ' Names unkv/unkf/unkk/unkn stay unused: the smoke table keeps parser state across cases.
+  tests(2196).expr = "r=range(1,11); r[r(5)]": tests(2196).expectedErrContains = "unknown function: r" ' [index] unknown call in index
+  tests(2197).expr = "r=range(1,11); r[unkf(0)]": tests(2197).expectedErrContains = "unknown function: unkf" ' [index]
+  tests(2198).expr = "r=range(1,11); r[unkv]": tests(2198).expectedErrContains = "unknown variable: unkv" ' [index]
+  tests(2199).expr = "r=range(1,11); r[:unkv]": tests(2199).expectedErrContains = "unknown variable: unkv" ' [slice]
+  tests(2200).expr = "r=range(1,11); r[unkf(0):]": tests(2200).expectedErrContains = "unknown function: unkf" ' [slice] call bound before colon
+  tests(2201).expr = "r=range(1,11); r[unkk:unkn]": tests(2201).expectedErrContains = "unknown variable: unkk" ' [slice]
+  tests(2202).expr = "r=range(1,11); r[unkk:unkf()]": tests(2202).expectedErrContains = "unknown variable: unkk" ' [slice] both names; C++ also lists unkf
+  tests(2203).expr = "r=range(1,11); r[min(1,2):]": tests(2203).expected = "(2, 3, 4, 5, 6, 7, 8, 9, 10)" ' [slice] call start bound
+  tests(2204).expr = "r=range(1,11); r[1:max(3,4)]": tests(2204).expected = "(2, 3, 4)" ' [slice] call stop bound
+  tests(2205).expr = "r=range(1,11); r[len(r):]": tests(2205).expected = "()" ' [slice] call start at length
+  tests(2206).expr = "r=range(1,11); r[(1+2):]": tests(2206).expected = "(4, 5, 6, 7, 8, 9, 10)" ' [slice] parenthesized start
+  tests(2207).expr = "r=range(1,11); r[r[0]:]": tests(2207).expected = "(2, 3, 4, 5, 6, 7, 8, 9, 10)" ' [slice] nested index start
+  tests(2208).expr = "emptyarr=(); emptyarr[unkv]": tests(2208).expectedErrContains = "unknown variable: unkv" ' [index] unknown beats out of range
+  tests(2209).expr = "r=range(1,11); r[::unkv]": tests(2209).expectedErrContains = "unknown variable: unkv" ' [slice] unknown beats step 0
+  tests(2210).expr = "r=range(1,11); z=1.5; r[z+unkv]": tests(2210).expectedErrContains = "unknown variable: unkv" ' [index] unknown beats non-integer
+  tests(2211).expr = "5[unkv]": tests(2211).expectedErrContains = "unknown variable: unkv" ' [index] unknown beats non-array base
+  tests(2212).expr = "unkv[0]": tests(2212).expectedErrContains = "unknown variable: unkv" ' [index] unknown base
+  tests(2213).expr = "unkv[unkf(0)]": tests(2213).expectedErrContains = "unknown variable: unkv" ' [index] unknown base and call
+  tests(2214).expr = "r=range(1,11); r[(1:2)]": tests(2214).expectedErrContains = "array index must be an integer" ' [index] parenthesized time
+  tests(2215).expr = "r=range(1,11); r[:(1:2)]": tests(2215).expectedErrContains = "array index must be an integer" ' [slice] parenthesized time stop
+  tests(2216).expr = "r=range(1,11); r[unkv]=9": tests(2216).expectedErrContains = "unknown variable: unkv" ' [assign]
+  tests(2217).expr = "r=range(1,11); r[unkv:]=9": tests(2217).expectedErrContains = "unknown variable: unkv" ' [assign] slice
+  tests(2218).expr = "r=range(1,11); iif(0, r[unkv], 7)": tests(2218).expected = "7" ' [iif] unselected unknown index
+  tests(2219).expr = "r=range(1,11); iif(1, r[min(1,2):], 7)": tests(2219).expected = "(2, 3, 4, 5, 6, 7, 8, 9, 10)" ' [iif] selected call slice
+  tests(2220).expr = "r=range(1,11); unkh(x)=r[unkv]; unkh(0)": tests(2220).expectedErrContains = "unknown variable: unkv" ' [udf] late-bound unknown in body
+  tests(2221).expr = "r=range(1,11); unkh=x:r[unkv]; unkh(0)": tests(2221).expectedErrContains = "unknown variable: unkv" ' [lambda] late-bound unknown in body
+  tests(2222).expr = "r=range(1,11); unkq(x)=r[min(1,2):]; unkq(0)": tests(2222).expected = "(2, 3, 4, 5, 6, 7, 8, 9, 10)" ' [udf] call slice bound in body
+  tests(2223).expr = "r=range(1,11); unkq=x:r[min(1,2):]; unkq(0)": tests(2223).expected = "(2, 3, 4, 5, 6, 7, 8, 9, 10)" ' [lambda] call slice bound in body
+  tests(2224).expr = "r=range(1,11); r[1.5]": tests(2224).expectedErrContains = "array index must be an integer" ' [index] known non-integer stays
+  tests(2225).expr = "r=range(1,11); r[:unkf()]": tests(2225).expectedErrContains = "unknown function: unkf" ' [slice] unknown call stop bound
 
   dim uniqueTotal as Integer
   dim duplicateTotal as Integer
