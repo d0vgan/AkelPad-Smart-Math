@@ -39,7 +39,7 @@ function RawCartesianIsZero(byref c as RawCartesianScalar) as Boolean
     return c.intValue = 0
   case RSK_SMUINT
     return c.uintValue = 0
-  case RSK_RATIONAL
+  case RSK_RATIONAL, RSK_INT_POWER
     return c.ratNum = 0
   case RSK_TIME
     return c.intValue = 0

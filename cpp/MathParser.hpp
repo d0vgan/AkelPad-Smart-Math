@@ -185,7 +185,6 @@ private:
       EvalContext& ctx,
       std::string& ownedParseBuffer,
       bool& strippedTrailingSemicolon);
-  bool tryConsumeCommaArgSeparator(EvalContext& ctx, bool& hasComma) const;
   bool parseParenthesizedExprList(
       EvalContext& ctx,
       std::vector<std::unique_ptr<Expr>>& outValues);

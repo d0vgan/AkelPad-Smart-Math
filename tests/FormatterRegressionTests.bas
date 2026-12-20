@@ -668,6 +668,23 @@ private sub RunFactorintFormatterTests(byref failCount as Integer)
   if FormatterTryEvaluateAndFormat("factorint(-12)", fmt, raw) then
     AssertRawFactorintIntPowerTerm("parser-fmt/factorint/-12/raw", raw, 0, -2, 2, failCount)
   end if
+  if FormatterTryEvaluateAndFormat("factorint(40)", fmt, raw) then
+    AssertRawFactorintIntPowerTerm("parser-fmt/factorint/40/raw", raw, 0, 2, 3, failCount)
+    if raw.kind = RRK_ARRAY then
+      if RawCartesianIsZero(raw.arr(0).real) then
+        print !"[FAIL] parser-fmt/factorint/40/raw - 2**3 reported zero"
+        failCount += 1
+      else
+        print !"[PASS] parser-fmt/factorint/40/raw isZero(2**3)=false"
+      end if
+      if RawCartesianIsZero(raw.arr(1).real) then
+        print !"[FAIL] parser-fmt/factorint/40/raw - 5 reported zero"
+        failCount += 1
+      else
+        print !"[PASS] parser-fmt/factorint/40/raw isZero(5)=false"
+      end if
+    end if
+  end if
 end sub
 
 private sub RunParserFormatterIntegrationTests(byref failCount as Integer)

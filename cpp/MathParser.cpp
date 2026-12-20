@@ -2133,14 +2133,14 @@ EvalValue mapUnaryEvalValue(const EvalValue& in, ScalarFn&& applyScalar) {
 }
 
 template <typename Visitor>
-std::size_t forEachCallArgScalarValues(const std::vector<EvalValue>& args, Visitor&& visit) {
+std::size_t forEachCallArgScalarValuesPtr(const EvalValue* args, std::size_t argc, Visitor&& visit) {
   std::size_t count = 0;
-  for (const auto& a : args) {
-    if (a.kind == ValueKind::Scalar) {
-      visit(a.scalarValue);
+  for (std::size_t i = 0; i < argc; ++i) {
+    if (args[i].kind == ValueKind::Scalar) {
+      visit(args[i].scalarValue);
       ++count;
     } else {
-      for (const auto& item : a.arr) {
+      for (const auto& item : args[i].arr) {
         visit(item);
         ++count;
       }
@@ -2149,16 +2149,27 @@ std::size_t forEachCallArgScalarValues(const std::vector<EvalValue>& args, Visit
   return count;
 }
 
+template <typename Visitor>
+std::size_t forEachCallArgScalarValues(const std::vector<EvalValue>& args, Visitor&& visit) {
+  return forEachCallArgScalarValuesPtr(args.data(), args.size(), std::forward<Visitor>(visit));
+}
+
 std::size_t countFlattenedScalars(const std::vector<EvalValue>& args) {
   return forEachCallArgScalarValues(args, [](const EvalValue::ScalarValue&) {});
 }
 
 std::size_t countFlattenedScalarCapacity(const EvalValue* args, std::size_t argc) {
-  std::size_t total = 0;
-  for (std::size_t i = 0; i < argc; ++i) {
-    total += (args[i].kind == ValueKind::Scalar) ? 1u : args[i].arr.size();
+  return forEachCallArgScalarValuesPtr(args, argc, [](const EvalValue::ScalarValue&) {});
+}
+
+void appendFlattenedEvalValue(const EvalValue& a, std::vector<EvalValue>& out) {
+  if (a.kind == ValueKind::Scalar) {
+    out.emplace_back(a);
+    return;
   }
-  return total;
+  for (const auto& item : a.arr) {
+    out.emplace_back(scalarFromScalarValue(item));
+  }
 }
 
 // Flattens argc values starting at args without copying them into a temporary vector first.
@@ -2166,27 +2177,17 @@ bool flattenArgsToScalars(const EvalValue* args, std::size_t argc, std::vector<E
   out.clear();
   out.reserve(countFlattenedScalarCapacity(args, argc));
   for (std::size_t i = 0; i < argc; ++i) {
-    if (args[i].kind == ValueKind::Scalar) {
-      out.emplace_back(args[i]);
-    } else {
-      for (const auto& item : args[i].arr) {
-        out.emplace_back(scalarFromScalarValue(item));
-      }
-    }
+    appendFlattenedEvalValue(args[i], out);
   }
   return !out.empty();
 }
 
 void copyArgToFlatEvalValues(const EvalValue& a, std::vector<EvalValue>& out) {
   out.clear();
-  if (a.kind == ValueKind::Scalar) {
-    out.emplace_back(a);
-    return;
+  if (a.kind == ValueKind::Array) {
+    out.reserve(a.arr.size());
   }
-  out.reserve(a.arr.size());
-  for (const auto& item : a.arr) {
-    out.emplace_back(scalarFromScalarValue(item));
-  }
+  appendFlattenedEvalValue(a, out);
 }
 
 bool flattenArgsToScalars(const std::vector<EvalValue>& args, std::vector<EvalValue>& out) {
@@ -2196,15 +2197,7 @@ bool flattenArgsToScalars(const std::vector<EvalValue>& args, std::vector<EvalVa
 bool flattenArgsToScalarValues(const EvalValue* args, std::size_t argc, std::vector<EvalValue::ScalarValue>& out) {
   out.clear();
   out.reserve(countFlattenedScalarCapacity(args, argc));
-  for (std::size_t i = 0; i < argc; ++i) {
-    if (args[i].kind == ValueKind::Scalar) {
-      out.push_back(args[i].scalarValue);
-    } else {
-      for (const auto& item : args[i].arr) {
-        out.push_back(item);
-      }
-    }
-  }
+  forEachCallArgScalarValuesPtr(args, argc, [&](const EvalValue::ScalarValue& s) { out.push_back(s); });
   return !out.empty();
 }
 
@@ -3571,24 +3564,6 @@ SmFloat floatMidpoint(SmFloat lower, SmFloat upper) {
   return lower + (upper - lower) / static_cast<SmFloat>(2);
 }
 
-// A NaN makes the comparison order undefined (nth_element would be UB), and the median of a NaN-containing set is NaN.
-SmFloat medianFromFloatFlatInPlace(std::vector<SmFloat>& flat) {
-  const std::size_t n = flat.size();
-  for (const SmFloat v : flat) {
-    if (std::isnan(v)) {
-      return v;
-    }
-  }
-  const std::size_t mid = n / 2U;
-  std::nth_element(flat.begin(), flat.begin() + static_cast<std::ptrdiff_t>(mid), flat.end());
-  const SmFloat upper = flat[mid];
-  if (n % 2U == 1U) {
-    return upper;
-  }
-  const SmFloat lower = *std::max_element(flat.begin(), flat.begin() + static_cast<std::ptrdiff_t>(mid));
-  return floatMidpoint(lower, upper);
-}
-
 inline SmFloat ratioApproxAbsNumerator(SmFloat v, SmInt p, SmUInt q) {
   return std::fabs(v * static_cast<SmFloat>(q) - static_cast<SmFloat>(p));
 }
@@ -4255,8 +4230,7 @@ bool uniqueIsNanBearing(const UniqueEvalValue& ev) {
 
 SmUInt uniqueHashKeyFromScalarValue(
     const UniqueScalarValue& sv,
-    bool useComplex,
-    bool supportTime) {
+    bool useComplex) {
 #if SMARTMATH_COMPLEX_NUMBERS
   if (useComplex) {
     return uniqueHashKeyMix(uniqueHashKeyFromRealScalar(sv), uniqueHashKeyFromImagScalar(sv));
@@ -4264,13 +4238,6 @@ SmUInt uniqueHashKeyFromScalarValue(
 #else
   (void)useComplex;
 #endif
-  if (scalarValueIsTime(sv, supportTime)) {
-#if SMARTMATH_TIME_VALUES
-    return uniqueHashKeyFromFloat(static_cast<SmFloat>(timeTotalMsFromScalarValue(sv)));
-#else
-    return uniqueHashKeyFromFloat(sv.scalar);
-#endif
-  }
   return uniqueHashKeyFromRealScalar(sv);
 }
 
@@ -4403,7 +4370,7 @@ void dedupUniqueInPlace(
       values, supportTime, !useTimeDedup,
       [useTimeDedup, supportTime](const UniqueEvalValue& ev) {
         return useTimeDedup ? uniqueHashKeyForTimeDomain(ev.scalarValue, supportTime)
-                            : uniqueHashKeyFromScalarValue(ev.scalarValue, false, supportTime);
+                            : uniqueHashKeyFromScalarValue(ev.scalarValue, false);
       },
       cmpScalar);
 }
@@ -5677,14 +5644,29 @@ void scalarClearImaginary(EvalValue::ScalarValue& s) {
 #if SMARTMATH_COMPLEX_NUMBERS
 void scalarApplyExactSmIntPart(EvalValue::ScalarValue& s, bool imagPart, SmInt n) {
   if (imagPart) {
+    s.imag = static_cast<SmFloat>(n);
     s.imagExactInt = n;
     s.setImagExactSmIntValid(true);
-    s.setImagExactSmUIntValid(false);
+    if (n >= 0) {
+      s.setImagExactSmUIntValid(true);
+      s.imagExactUInt = static_cast<SmUInt>(n);
+    } else {
+      s.setImagExactSmUIntValid(false);
+      s.imagExactUInt = 0;
+    }
     s.setImagRenderRational(false);
   } else {
+    s.scalar = static_cast<SmFloat>(n);
+    s.scalarKind = ScalarKind::SmInt;
     s.exactInt = n;
     s.setExactSmIntValid(true);
-    s.setExactSmUIntValid(false);
+    if (n >= 0) {
+      s.setExactSmUIntValid(true);
+      s.exactUInt = static_cast<SmUInt>(n);
+    } else {
+      s.setExactSmUIntValid(false);
+      s.exactUInt = 0;
+    }
     s.setRenderRational(false);
   }
 }
@@ -5707,12 +5689,21 @@ void scalarApplyReducedRationalPart(EvalValue::ScalarValue& s, bool imagPart, Sm
   }
 #if SMARTMATH_COMPLEX_NUMBERS
   if (imagPart) {
-    s.imagExactInt = n;
-    s.setImagExactSmIntValid(true);
     if (d == 1u) {
-      s.setImagExactSmUIntValid(false);
+      s.imag = static_cast<SmFloat>(n);
+      s.imagExactInt = n;
+      s.setImagExactSmIntValid(true);
+      if (n >= 0) {
+        s.setImagExactSmUIntValid(true);
+        s.imagExactUInt = static_cast<SmUInt>(n);
+      } else {
+        s.setImagExactSmUIntValid(false);
+        s.imagExactUInt = 0;
+      }
       s.setImagRenderRational(false);
     } else {
+      s.imagExactInt = n;
+      s.setImagExactSmIntValid(true);
       s.imagExactUInt = d;
       s.setImagExactSmUIntValid(true);
       s.setImagRenderRational(true);
@@ -5722,12 +5713,22 @@ void scalarApplyReducedRationalPart(EvalValue::ScalarValue& s, bool imagPart, Sm
 #else
   (void)imagPart;
 #endif
-  s.exactInt = n;
-  s.setExactSmIntValid(true);
   if (d == 1u) {
-    s.setExactSmUIntValid(false);
+    s.scalar = static_cast<SmFloat>(n);
+    s.scalarKind = ScalarKind::SmInt;
+    s.exactInt = n;
+    s.setExactSmIntValid(true);
+    if (n >= 0) {
+      s.setExactSmUIntValid(true);
+      s.exactUInt = static_cast<SmUInt>(n);
+    } else {
+      s.setExactSmUIntValid(false);
+      s.exactUInt = 0;
+    }
     s.setRenderRational(false);
   } else {
+    s.exactInt = n;
+    s.setExactSmIntValid(true);
     s.exactUInt = d;
     s.setExactSmUIntValid(true);
     s.setRenderRational(true);
@@ -7819,7 +7820,7 @@ bool acceptProducedItemCount(EvalContext& ctx, const std::string& fnName, SmUInt
   return true;
 }
 
-bool MathParser::tryConsumeCommaArgSeparator(EvalContext& ctx, bool& hasComma) const {
+bool tryConsumeCommaArgSeparator(smartmath_internal::EvalContext& ctx, bool& hasComma) {
   hasComma = false;
   if (*ctx.p != ',') {
     return true;
@@ -11199,37 +11200,19 @@ MathParser::EvalValue MathParser::evalExprScalar(
             return makeScalar(0);
           }
 
-#if SMARTMATH_COMPLEX_NUMBERS
-          if (getSupportComplexNumbers() &&
-              (scalarHasNonzeroImaginaryPart(l.scalarValue) ||
-               scalarHasNonzeroImaginaryPart(r.scalarValue))) {
-            return evalMappedBinaryOp(ctx, e.binaryOp, l, r);
-          }
-#endif
-
-          if (!e.rhsIsDirectPostfixPercent &&
-              (e.binaryOp == Expr::BinaryOp::Mul || e.binaryOp == Expr::BinaryOp::Add ||
-               e.binaryOp == Expr::BinaryOp::Sub)) {
+          if (l.kind == ValueKind::Scalar && r.kind == ValueKind::Scalar) {
             const char opCh = (e.binaryOp == Expr::BinaryOp::Mul) ? '*' :
+                              (e.binaryOp == Expr::BinaryOp::Div) ? '/' :
                               (e.binaryOp == Expr::BinaryOp::Add) ? '+' : '-';
-            SmInt li = 0;
-            SmInt ri = 0;
-            if (tryGetBothExactSignedIntNoSmUIntWrapFromScalars(l.scalarValue, r.scalarValue, li, ri)) {
-              EvalValue exactOut;
-              if (tryApplyCheckedAddSubMulOrSignedSmUIntPromote(opCh, li, ri, exactOut)) {
-                return exactOut;
-              }
+            EvalValue combined;
+            if (tryCombineBinaryScalars(ctx, opCh, l.scalarValue, r.scalarValue, combined)) {
+              return combined;
             }
-            SmUInt lu = 0;
-            SmUInt ru = 0;
-            if (tryGetBothExactNonNegativeSmUIntFromScalars(l.scalarValue, r.scalarValue, lu, ru)) {
-              EvalValue exactOut;
-              if (tryApplySmUIntAddOrMul(opCh, lu, ru, exactOut)) {
-                return exactOut;
-              }
+            if (!ctx.parseError) {
+              ctx.fail(ParseErrorId::NumericErrorInExpression);
             }
+            return makeScalar(0);
           }
-
           return evalMappedBinaryOp(ctx, e.binaryOp, l, r);
         }
         default:

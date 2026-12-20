@@ -41,6 +41,22 @@ enum LibUnaryLibmKind
   LIBM_COS
 end enum
 
+private function LibmEnsureResolved( _
+  byref fn as function cdecl(byval as double) as double, _
+  byref failed as Boolean, _
+  byref symbol as string _
+) as Boolean
+  if fn = 0 andalso failed = FALSE then
+    fn = ResolveCdeclLibm(symbol)
+    if fn = 0 then failed = TRUE
+  end if
+  if fn = 0 then
+    FailCrtLibmResolve()
+    return FALSE
+  end if
+  return TRUE
+end function
+
 private function LibUnaryLibm(byval x as SmFloat, byval which as LibUnaryLibmKind) as SmFloat
   static fnSin as function cdecl(byval as double) as double = 0
   static fnCos as function cdecl(byval as double) as double = 0
@@ -48,24 +64,10 @@ private function LibUnaryLibm(byval x as SmFloat, byval which as LibUnaryLibmKin
   static cosFailed as Boolean = FALSE
   select case which
   case LIBM_SIN
-    if fnSin = 0 andalso sinFailed = FALSE then
-      fnSin = ResolveCdeclLibm("sin")
-      if fnSin = 0 then sinFailed = TRUE
-    end if
-    if fnSin = 0 then
-      FailCrtLibmResolve()
-      return MakeNaN()
-    end if
+    if LibmEnsureResolved(fnSin, sinFailed, "sin") = FALSE then return MakeNaN()
     return fnSin(x)
   case LIBM_COS
-    if fnCos = 0 andalso cosFailed = FALSE then
-      fnCos = ResolveCdeclLibm("cos")
-      if fnCos = 0 then cosFailed = TRUE
-    end if
-    if fnCos = 0 then
-      FailCrtLibmResolve()
-      return MakeNaN()
-    end if
+    if LibmEnsureResolved(fnCos, cosFailed, "cos") = FALSE then return MakeNaN()
     return fnCos(x)
   end select
   FailCrtLibmResolve()
@@ -2577,19 +2579,6 @@ private sub ValueSetImagUnit(byref v as EvalValue)
   v.scalarValue.imag = 1.0
 end sub
 
-private function TryGetExactSmInt(byref v as EvalValue, byref outV as SmInt) as Boolean
-  if v.kind <> VK_SCALAR then return FALSE
-  if v.exactIntValid then
-    outV = v.exactInt
-    return TRUE
-  end if
-  if v.exactUIntValid then
-    outV = SmCInt(v.exactUInt)
-    return TRUE
-  end if
-  return TryGetExactSmIntFromFloat(v.scalar, outV)
-end function
-
 private function TryGetExactSmIntScalar(byref s as ScalarValue, byref outV as SmInt) as Boolean
   ScalarRepairExactMetadata(s)
   if ScalarExactSmIntValid(s) then
@@ -2734,9 +2723,6 @@ private function UniqueHashKeyFromScalarValue(byref sv as ScalarValue, byval use
   if useComplex then
     return UniqueHashKeyMix(UniqueHashKeyFromRealScalar(sv), UniqueHashKeyFromImagScalar(sv))
   end if
-  if ScalarIsTime(sv) then
-    return UniqueHashKeyFromFloat(SmCFloat(TimeTotalMsFromScalarValue(sv)))
-  end if
   return UniqueHashKeyFromRealScalar(sv)
 end function
 
@@ -2762,12 +2748,6 @@ private function NextPow2AtLeast(byval n as Integer) as Integer
   wend
   return cap
 end function
-
-private sub SwapFloat(byref a as SmFloat, byref b as SmFloat)
-  dim t as SmFloat = a
-  a = b
-  b = t
-end sub
 
 private function TryAddSmInt(byval a as SmInt, byval b as SmInt, byref outV as SmInt) as Boolean
   '' Post-hoc wrap test: SM_INT_MAX/MIN +/- b pre-checks miscompile under -gen gcc -O2.
@@ -6529,11 +6509,28 @@ private const MAP_UNARY_KIND_CLAMP as Integer = 2
 private const MAP_UNARY_KIND_TIME as Integer = 3
 private const MAP_UNARY_KIND_FACTORIAL as Integer = 4
 
-declare function MapUnaryOverValue(byval mapKind as Integer, byval fnId as Integer, byref inV as EvalValue, byref minSv as ScalarValue, byref maxSv as ScalarValue, byref fnName as String, byref outV as EvalValue) as Boolean
+private type MapUnaryCtx
+  mapKind as Integer
+  fnId as Integer
+  minSv as ScalarValue
+  maxSv as ScalarValue
+  fnName as String
+end type
+
+declare function MapUnaryOverValue(byref ctx as MapUnaryCtx, byref inV as EvalValue, byref outV as EvalValue) as Boolean
+
+private sub MapUnaryCtxInit(byref ctx as MapUnaryCtx, byval mapKind as Integer, byval fnId as Integer)
+  ctx.mapKind = mapKind
+  ctx.fnId = fnId
+  ctx.fnName = ""
+end sub
 
 private function MapClampOverValue(byref valueV as EvalValue, byref minSv as ScalarValue, byref maxSv as ScalarValue, byref outV as EvalValue) as Boolean
-  dim unusedName as String = ""
-  return MapUnaryOverValue(MAP_UNARY_KIND_CLAMP, 0, valueV, minSv, maxSv, unusedName, outV)
+  dim ctx as MapUnaryCtx
+  MapUnaryCtxInit(ctx, MAP_UNARY_KIND_CLAMP, 0)
+  ctx.minSv = minSv
+  ctx.maxSv = maxSv
+  return MapUnaryOverValue(ctx, valueV, outV)
 end function
 
 private function ApplyClamp(byref valueV as EvalValue, byref minV as EvalValue, byref maxV as EvalValue, byref outV as EvalValue) as Boolean
@@ -6570,14 +6567,21 @@ end sub
 
 private sub ScalarApplyExactSmIntPart(byref sv as ScalarValue, byval imagPart as Boolean, byval n as SmInt)
   if imagPart then
-    sv.imagExactInt = n
-    ScalarSetImagExactSmIntValid(sv, TRUE)
-    ScalarSetImagExactSmUIntValid(sv, FALSE)
+    if n = SM_INT_MIN then
+      sv.imag = SM_FLOAT_SMINT_MIN
+    else
+      sv.imag = SmCFloat(n)
+    end if
+    ScalarSyncImagExactSmIntWithSmUIntMirror(sv, n)
     sv.flags = sv.flags and not SVF_IMAG_RENDER_RATIONAL
   else
-    sv.exactInt = n
-    ScalarSetExactSmIntValid(sv, TRUE)
-    ScalarSetExactSmUIntValid(sv, FALSE)
+    if n = SM_INT_MIN then
+      sv.scalar = SM_FLOAT_SMINT_MIN
+    else
+      sv.scalar = SmCFloat(n)
+    end if
+    sv.scalarStorageKind = SSK_SMINT
+    ScalarSyncExactSmIntWithSmUIntMirror(sv, n)
     sv.flags = sv.flags and not SVF_RENDER_RATIONAL
   end if
 end sub
@@ -6601,23 +6605,34 @@ private sub ScalarApplyReducedRationalPart(byref sv as ScalarValue, byval imagPa
     end if
   end if
   if imagPart then
-    sv.imagExactInt = n
-    ScalarSetImagExactSmIntValid(sv, TRUE)
     if d = SmCUInt(1) then
-      ScalarSetImagExactSmUIntValid(sv, FALSE)
+      if n = SM_INT_MIN then
+        sv.imag = SM_FLOAT_SMINT_MIN
+      else
+        sv.imag = SmCFloat(n)
+      end if
+      ScalarSyncImagExactSmIntWithSmUIntMirror(sv, n)
       sv.flags = sv.flags and not SVF_IMAG_RENDER_RATIONAL
     else
+      sv.imagExactInt = n
+      ScalarSetImagExactSmIntValid(sv, TRUE)
       sv.imagExactUInt = d
       ScalarSetImagExactSmUIntValid(sv, TRUE)
       sv.flags = sv.flags or SVF_IMAG_RENDER_RATIONAL
     end if
   else
-    sv.exactInt = n
-    ScalarSetExactSmIntValid(sv, TRUE)
     if d = SmCUInt(1) then
-      ScalarSetExactSmUIntValid(sv, FALSE)
+      if n = SM_INT_MIN then
+        sv.scalar = SM_FLOAT_SMINT_MIN
+      else
+        sv.scalar = SmCFloat(n)
+      end if
+      sv.scalarStorageKind = SSK_SMINT
+      ScalarSyncExactSmIntWithSmUIntMirror(sv, n)
       sv.flags = sv.flags and not SVF_RENDER_RATIONAL
     else
+      sv.exactInt = n
+      ScalarSetExactSmIntValid(sv, TRUE)
       sv.exactUInt = d
       ScalarSetExactSmUIntValid(sv, TRUE)
       sv.flags = sv.flags or SVF_RENDER_RATIONAL
@@ -7402,18 +7417,18 @@ private function TryApplyUnaryRealByKind(byval fnId as Integer, byref scalarV as
   return TRUE
 end function
 
-private function ApplyUnaryMapScalar(byval mapKind as Integer, byval fnId as Integer, byref sv as ScalarValue, byref minSv as ScalarValue, byref maxSv as ScalarValue, byref fnName as String, byref outV as EvalValue) as Boolean
-  select case mapKind
+private function ApplyUnaryMapScalar(byref ctx as MapUnaryCtx, byref sv as ScalarValue, byref outV as EvalValue) as Boolean
+  select case ctx.mapKind
     case MAP_UNARY_KIND_BUILTIN
-      return ApplyUnaryBuiltin(fnId, sv, outV)
+      return ApplyUnaryBuiltin(ctx.fnId, sv, outV)
     case MAP_UNARY_KIND_CLAMP
-      return ApplyClampScalar(sv, minSv, maxSv, outV)
+      return ApplyClampScalar(sv, ctx.minSv, ctx.maxSv, outV)
     case MAP_UNARY_KIND_TIME
       if ScalarIsTime(sv) = FALSE then
-        SetParseError(fnName & FB_STR_TIME_EXPECTS_TIME_ARG)
+        SetParseError(ctx.fnName & FB_STR_TIME_EXPECTS_TIME_ARG)
         return FALSE
       end if
-      ValueFromTimeMs(TimeTotalMsFromScalarValue(sv), fnId, outV)
+      ValueFromTimeMs(TimeTotalMsFromScalarValue(sv), ctx.fnId, outV)
       return TRUE
     case MAP_UNARY_KIND_FACTORIAL
       dim elem as EvalValue
@@ -7423,26 +7438,25 @@ private function ApplyUnaryMapScalar(byval mapKind as Integer, byval fnId as Int
   return FALSE
 end function
 
-private function MapUnaryOverValue(byval mapKind as Integer, byval fnId as Integer, byref inV as EvalValue, byref minSv as ScalarValue, byref maxSv as ScalarValue, byref fnName as String, byref outV as EvalValue) as Boolean
+private function MapUnaryOverValue(byref ctx as MapUnaryCtx, byref inV as EvalValue, byref outV as EvalValue) as Boolean
   if inV.kind = VK_SCALAR then
-    return ApplyUnaryMapScalar(mapKind, fnId, inV.scalarValue, minSv, maxSv, fnName, outV)
+    return ApplyUnaryMapScalar(ctx, inV.scalarValue, outV)
   end if
   ValueInitArrayLike(outV, lbound(inV.arr), ubound(inV.arr))
   if ubound(inV.arr) < lbound(inV.arr) then return TRUE
   dim i as Integer
   for i = lbound(inV.arr) to ubound(inV.arr)
     dim tmpOut as EvalValue
-    if ApplyUnaryMapScalar(mapKind, fnId, inV.arr(i), minSv, maxSv, fnName, tmpOut) = FALSE then return FALSE
+    if ApplyUnaryMapScalar(ctx, inV.arr(i), tmpOut) = FALSE then return FALSE
     ValueSetArrayElemFromScalar(outV, i, tmpOut)
   next i
   return TRUE
 end function
 
 private function MapUnaryEvalValueById(byval fnId as Integer, byref inV as EvalValue, byref outV as EvalValue) as Boolean
-  dim unusedMin as ScalarValue
-  dim unusedMax as ScalarValue
-  dim unusedName as String = ""
-  return MapUnaryOverValue(MAP_UNARY_KIND_BUILTIN, fnId, inV, unusedMin, unusedMax, unusedName, outV)
+  dim ctx as MapUnaryCtx
+  MapUnaryCtxInit(ctx, MAP_UNARY_KIND_BUILTIN, fnId)
+  return MapUnaryOverValue(ctx, inV, outV)
 end function
 
 private sub ValueFromTimeMs(byval ms as SmInt, byval fnId as Integer, byref outV as EvalValue)
@@ -7461,9 +7475,10 @@ private sub ValueFromTimeMs(byval ms as SmInt, byval fnId as Integer, byref outV
 end sub
 
 private function MapTimeUnitOverArray(byref fnName as String, byref arrV as EvalValue, byval fnId as Integer, byref outV as EvalValue) as Boolean
-  dim unusedMin as ScalarValue
-  dim unusedMax as ScalarValue
-  return MapUnaryOverValue(MAP_UNARY_KIND_TIME, fnId, arrV, unusedMin, unusedMax, fnName, outV)
+  dim ctx as MapUnaryCtx
+  MapUnaryCtxInit(ctx, MAP_UNARY_KIND_TIME, fnId)
+  ctx.fnName = fnName
+  return MapUnaryOverValue(ctx, arrV, outV)
 end function
 
 private function TryNormalizeUnaryScalarInput(byref inV as EvalValue, byref outScalarV as EvalValue) as Boolean
@@ -11199,10 +11214,9 @@ private function TryApplyFactorial(byref v as EvalValue, byref outV as EvalValue
 end function
 
 private function TryMapFactorialIntegerArray(byref arrV as EvalValue, byref outV as EvalValue) as Boolean
-  dim unusedMin as ScalarValue
-  dim unusedMax as ScalarValue
-  dim unusedName as String = ""
-  return MapUnaryOverValue(MAP_UNARY_KIND_FACTORIAL, FUNC_FACT, arrV, unusedMin, unusedMax, unusedName, outV)
+  dim ctx as MapUnaryCtx
+  MapUnaryCtxInit(ctx, MAP_UNARY_KIND_FACTORIAL, FUNC_FACT)
+  return MapUnaryOverValue(ctx, arrV, outV)
 end function
 
 ' Returns: 1 if outV has final passthrough result; 0 if vals()/c are collected; -1 on error (gSession.parseError set).
@@ -11316,52 +11330,6 @@ end function
 private function FloatMidpoint(byval lower as SmFloat, byval upper as SmFloat) as SmFloat
   if (lower < 0) <> (upper < 0) then return (lower + upper) / 2
   return lower + (upper - lower) / 2
-end function
-
-'' A NaN breaks the pivot scans below (they would run off the array), and the median of a set containing NaN is NaN.
-private function MedianFromFloatFlatInPlace(a() as SmFloat, byval c as Integer) as SmFloat
-  dim midIdx as Integer = c \ 2
-  dim leftIdx as Integer = 0
-  dim rightIdx as Integer = c - 1
-  dim kIdx as Integer = midIdx
-  dim i as Integer
-  for i = 0 to c - 1
-    if IsNaNValue(a(i)) then return a(i)
-  next i
-  do while leftIdx < rightIdx
-    dim pivot as SmFloat = a((leftIdx + rightIdx) \ 2)
-    i = leftIdx
-    dim j as Integer = rightIdx
-    do
-      while a(i) < pivot
-        i += 1
-      wend
-      while a(j) > pivot
-        j -= 1
-      wend
-      if i <= j then
-        SwapFloat(a(i), a(j))
-        i += 1
-        j -= 1
-      end if
-    loop while i <= j
-    if kIdx <= j then
-      rightIdx = j
-    elseif kIdx >= i then
-      leftIdx = i
-    else
-      exit do
-    end if
-  loop
-  dim upper as SmFloat = a(kIdx)
-  if (c and 1) = 1 then
-    return upper
-  end if
-  dim lower as SmFloat = a(0)
-  for i = 1 to midIdx - 1
-    if a(i) > lower then lower = a(i)
-  next i
-  return FloatMidpoint(lower, upper)
 end function
 
 private function CountAggregateScalarValueItems(args() as EvalValue) as Integer
@@ -11815,13 +11783,13 @@ end function
 
 private function TryBuiltinDispatchWithTime(byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
   if Parser_SupportTimeValues = FALSE then
-    if (fnId = FUNC_MILLISECONDS) orelse (fnId = FUNC_SECONDS) orelse (fnId = FUNC_MINUTES) orelse (fnId = FUNC_HOURS) orelse (fnId = FUNC_DAYS) then
+    if GetBuiltinCategory(fnId) = BC_TIME_UNIT then
       SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
       return TRUE
     end if
     return FALSE
   end if
-  if (fnId = FUNC_MILLISECONDS) orelse (fnId = FUNC_SECONDS) orelse (fnId = FUNC_MINUTES) orelse (fnId = FUNC_HOURS) orelse (fnId = FUNC_DAYS) then
+  if GetBuiltinCategory(fnId) = BC_TIME_UNIT then
     if args(0).kind = VK_SCALAR then
       if ScalarIsTime(args(0).scalarValue) = FALSE then
         SetParseError(fnName & FB_STR_TIME_EXPECTS_TIME_ARG)
@@ -11842,11 +11810,6 @@ private function TryBuiltinDispatchWithTime(byval fnId as Integer, byref fnName 
 
   if IsBuiltinAggregateFnId(fnId) then return FALSE
 
-  if fnId = FUNC_PRODUCT then
-    SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
-    return TRUE
-  end if
-
   select case fnId
     case FUNC_SORT
       dim argIdxSort as Integer = lbound(args)
@@ -11861,9 +11824,6 @@ private function TryBuiltinDispatchWithTime(byval fnId as Integer, byref fnName 
       return FALSE
     case FUNC_REVERSE, FUNC_UNPACK, FUNC_UNIQUE, FUNC_FLAT, FUNC_REPEAT, FUNC_RANGE, FUNC_LEN
       return FALSE
-    case FUNC_VARIANCE, FUNC_STDDEV
-      SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
-      return TRUE
     case else
       ' User-defined and unknown names are handled later; only reject time args on known builtins here.
       if fnId < 0 then return FALSE
@@ -12033,7 +11993,22 @@ private function TryHandleBuiltinScalarBinary(byval fnId as Integer, byref fnNam
         SetBinaryBuiltinBroadcastFailure(fnName, args(0), args(1), 2)
       end if
       return TRUE
+    case FUNC_RANDOM
+      if args(0).kind <> VK_SCALAR orelse args(1).kind <> VK_SCALAR then
+        SetScalarValuesError(fnName)
+        return TRUE
+      end if
+      ValueSetScalarMaybeExact(outV, args(0).scalar + (args(1).scalar - args(0).scalar) * rnd)
+      return TRUE
+    case FUNC_CLAMP
+      if args(1).kind <> VK_SCALAR orelse args(2).kind <> VK_SCALAR then
+        SetScalarMinMaxError(fnName)
+        return TRUE
+      end if
+      if ApplyClamp(args(0), args(1), args(2), outV) = FALSE then SetNumericErrorInFunction(fnName)
+      return TRUE
     case else
+      if TryApplyScalarBinaryIntegerBuiltin(fnId, fnName, args(), outV) then return TRUE
       return FALSE
   end select
 end function
@@ -12102,22 +12077,7 @@ private function TryHandleBuiltinSpecialScalars(byval fnId as Integer, byref fn 
     case FUNC_RAND
       ValueSetScalar(outV, rnd)
       return TRUE
-    case FUNC_RANDOM
-      if args(0).kind <> VK_SCALAR orelse args(1).kind <> VK_SCALAR then
-        SetScalarValuesError(fnName)
-        return TRUE
-      end if
-      ValueSetScalarMaybeExact(outV, args(0).scalar + (args(1).scalar - args(0).scalar) * rnd)
-      return TRUE
-    case FUNC_CLAMP
-      if args(1).kind <> VK_SCALAR orelse args(2).kind <> VK_SCALAR then
-        SetScalarMinMaxError(fnName)
-        return TRUE
-      end if
-      if ApplyClamp(args(0), args(1), args(2), outV) = FALSE then SetNumericErrorInFunction(fnName)
-      return TRUE
     case else
-      if TryApplyScalarBinaryIntegerBuiltin(fnId, fnName, args(), outV) then return TRUE
       return FALSE
   end select
 end function
@@ -12180,8 +12140,7 @@ private function TryDispatchBuiltinCall(byval fnId as Integer, byref fnName as S
     case BC_POW, BC_LOG, BC_MOD
       return TryHandleBuiltinScalarBinary(fnId, fnName, args(), outV)
     case BC_SCALAR_BINARY
-      if TryHandleBuiltinScalarBinary(fnId, fnName, args(), outV) then return TRUE
-      return TryHandleBuiltinSpecialScalars(fnId, fn, fnName, args(), outV)
+      return TryHandleBuiltinScalarBinary(fnId, fnName, args(), outV)
     case BC_FACTORIAL, BC_FACTORINT, BC_RAND
       return TryHandleBuiltinSpecialScalars(fnId, fn, fnName, args(), outV)
     case BC_BASE_FORMAT

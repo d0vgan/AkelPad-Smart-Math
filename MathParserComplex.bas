@@ -237,35 +237,34 @@ private function ApplyUnaryComplexTrigById(byval fnId as Integer, byval ar as Sm
   end if
 
   select case fnId
-    case FUNC_SIN
-      outR = CalcSin(ar) * cosh(ai)
-      outI = CalcCos(ar) * sinh(ai)
-    case FUNC_COS
-      outR = CalcCos(ar) * cosh(ai)
-      outI = -CalcSin(ar) * sinh(ai)
-    case FUNC_SINH
-      outR = sinh(ar) * CalcCos(ai)
-      outI = cosh(ar) * CalcSin(ai)
-    case FUNC_COSH
-      outR = cosh(ar) * CalcCos(ai)
-      outI = sinh(ar) * CalcSin(ai)
-    case FUNC_TAN, FUNC_TANH
-      dim numR as SmFloat
-      dim numI as SmFloat
-      dim denR as SmFloat
-      dim denI as SmFloat
-      if fnId = FUNC_TAN then
-        numR = CalcSin(ar) * cosh(ai)
-        numI = CalcCos(ar) * sinh(ai)
-        denR = CalcCos(ar) * cosh(ai)
-        denI = -CalcSin(ar) * sinh(ai)
+    case FUNC_SIN, FUNC_COS, FUNC_TAN
+      dim sinAr as SmFloat = CalcSin(ar)
+      dim cosAr as SmFloat = CalcCos(ar)
+      dim sinhAi as SmFloat = sinh(ai)
+      dim coshAi as SmFloat = cosh(ai)
+      if fnId = FUNC_SIN then
+        outR = sinAr * coshAi
+        outI = cosAr * sinhAi
+      elseif fnId = FUNC_COS then
+        outR = cosAr * coshAi
+        outI = -sinAr * sinhAi
       else
-        numR = sinh(ar) * CalcCos(ai)
-        numI = cosh(ar) * CalcSin(ai)
-        denR = cosh(ar) * CalcCos(ai)
-        denI = sinh(ar) * CalcSin(ai)
+        ScalarComplexDivide(sinAr * coshAi, cosAr * sinhAi, cosAr * coshAi, -sinAr * sinhAi, outR, outI)
       end if
-      ScalarComplexDivide(numR, numI, denR, denI, outR, outI)
+    case FUNC_SINH, FUNC_COSH, FUNC_TANH
+      dim sinhAr as SmFloat = sinh(ar)
+      dim coshAr as SmFloat = cosh(ar)
+      dim sinAi as SmFloat = CalcSin(ai)
+      dim cosAi as SmFloat = CalcCos(ai)
+      if fnId = FUNC_SINH then
+        outR = sinhAr * cosAi
+        outI = coshAr * sinAi
+      elseif fnId = FUNC_COSH then
+        outR = coshAr * cosAi
+        outI = sinhAr * sinAi
+      else
+        ScalarComplexDivide(sinhAr * cosAi, coshAr * sinAi, coshAr * cosAi, sinhAr * sinAi, outR, outI)
+      end if
     case FUNC_ASINH
       dim z2r as SmFloat = ar * ar - ai * ai
       dim z2i as SmFloat = 2.0 * ar * ai
@@ -1036,7 +1035,7 @@ private function ApplyUnaryComplexSupportScalars(byval fnId as Integer, byref sc
           ValueSetScalarComplexFromFloats(outV, ar, ai)
         end if
       else
-        ValueSetScalar(outV, ar)
+        ValueSetScalarMaybeExact(outV, ar)
         ScalarClearImag(outV.scalarValue)
       end if
     case FUNC_CONJ
@@ -1058,7 +1057,7 @@ private function ApplyUnaryComplexSupportScalars(byval fnId as Integer, byref sc
           ValueSetScalarComplexFromFloats(outV, ar, -ai)
         end if
       else
-        ValueSetScalar(outV, ar)
+        ValueSetScalarMaybeExact(outV, ar)
         ScalarClearImag(outV.scalarValue)
       end if
     case FUNC_INT, FUNC_TRUNC, FUNC_FLOOR, FUNC_CEIL, FUNC_ROUND

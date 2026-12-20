@@ -763,7 +763,7 @@ std::vector<TestCase> buildUnitCases() {
                    return false;
                  }
 
-                p.parseAndEvaluate("ratio(-9223372036854775808/9223372036854775808)");
+                 p.parseAndEvaluate("ratio(-9223372036854775808/9223372036854775808)");
                 if (!p.getError().empty()) {
                   why = p.getError();
                   return false;
@@ -773,8 +773,73 @@ std::vector<TestCase> buildUnitCases() {
                   why = "expected reduced scalar -1 for ratio(-INT_MIN/2^63)";
                   return false;
                 }
+
+                 p.parseAndEvaluate("cart(5)");
+                 if (!p.getError().empty()) {
+                   why = p.getError();
+                   return false;
+                 }
+                 r = p.getRawResult();
+                 if (!r.isScalar() || !r.scalar.isSmInt() || r.scalar.real.intValue != 5LL) {
+                   why = "cart(5) with complex off expected exact int 5";
+                   return false;
+                 }
+                 p.parseAndEvaluate("conj(5)");
+                 if (!p.getError().empty()) {
+                   why = p.getError();
+                   return false;
+                 }
+                 r = p.getRawResult();
+                 if (!r.isScalar() || !r.scalar.isSmInt() || r.scalar.real.intValue != 5LL) {
+                   why = "conj(5) with complex off expected exact int 5";
+                   return false;
+                 }
                  return true;
                }});
+#if SMARTMATH_FACTORINT
+  t.push_back({"unit/getRawResult factorint int-power isZero",
+               [](std::string& why) {
+                 MathParser p;
+                 p.parseAndEvaluate("factorint(40)");
+                 if (!p.getError().empty()) {
+                   why = p.getError();
+                   return false;
+                 }
+                 MathParser::RawResult r = p.getRawResult();
+                 if (!r.isArray() || r.array.size() != 2U || !r.array[0].real.isIntPower() ||
+                     r.array[0].real.rational.numerator != 2LL ||
+                     r.array[0].real.rational.denominator != 3ULL) {
+                   why = "factorint(40) first term expected 2**3";
+                   return false;
+                 }
+                 if (r.array[0].real.isZero() || r.array[1].real.isZero()) {
+                   why = "2**3 and 5 are not zero";
+                   return false;
+                 }
+                 p.parseAndEvaluate("factorint(-12)");
+                 if (!p.getError().empty()) {
+                   why = p.getError();
+                   return false;
+                 }
+                 r = p.getRawResult();
+                 if (!r.isArray() || !r.array[0].real.isIntPower() ||
+                     r.array[0].real.rational.numerator != -2LL || r.array[0].real.isZero()) {
+                   why = "(-2)**2 is not zero";
+                   return false;
+                 }
+                 p.parseAndEvaluate("factorint(0)");
+                 if (!p.getError().empty()) {
+                   why = p.getError();
+                   return false;
+                 }
+                 r = p.getRawResult();
+                 if (!r.isArray() || !r.array[0].real.isZero()) {
+                   why = "factorint(0) term is zero";
+                   return false;
+                 }
+                 return true;
+               }});
+#endif
   t.push_back({"unit/RawResult clear and cartesian isZero", [](std::string& why) {
                  using Cart = MathParser::RawResult::CartesianScalar;
                  using Kind = MathParser::RawResult::ScalarKind;
@@ -6850,6 +6915,16 @@ static const ParityBasicCase kParityTimeFromSmokeCases[] = {
 #endif
     {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[(1:2)]", "array index must be an integer"} ,
     {ParityBasicCase::Kind::ErrorContains, "r=range(1,11); r[:(1:2)]", "array index must be an integer"} ,
+    {ParityBasicCase::Kind::Expected, "cart(5)", "5"} ,
+    {ParityBasicCase::Kind::Expected, "conj(5)", "5"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(cart(5), int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(conj(5), int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "cart(1.5)", "1.5"} ,
+    {ParityBasicCase::Kind::Expected, "cart(67108863)", "67108863"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(cart(67108863), int)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "cart(67108864)", "67108864.0"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(cart(67108864), int)", "0"} ,
+    {ParityBasicCase::Kind::Expected, "hex(cart(5))", "0x5"} ,
 #include "../../tools/smoke_parity_append_generated.cpp.inc"
 };
 
@@ -7817,6 +7892,11 @@ std::vector<TestCase> buildComplexNumberSupportOptionCases() {
                      {"real(5)", "5"},
                      {"cart(polar(2))", "2"},
                      {"cart((5,0))", "5"},
+                     {"cart(5)", "5"},
+                     {"conj(5)", "5"},
+                     {"cart(1.5)", "1.5"},
+                     {"cart(67108863)", "67108863"},
+                     {"cart(67108864)", "67108864.0"},
                  };
                  for (const auto& row : kRows) {
                    p.parseAndEvaluate(row.expr);
@@ -8194,6 +8274,14 @@ std::vector<TestCase> buildComplexNumberSupportOptionCases() {
                      {"ratio(3i/2)", "3/2*i"},
                      {"ratio(1/2+3i/4)", "1/2+3/4*i"},
                      {"3+ratio(0.2)i", "3+0.2i"},
+                     {"ratio((((2**40)+0.25)-0.25)+1*i)", "1099511627776+i"},
+                     {"real(ratio((((2**40)+0.25)-0.25)+1*i))", "1099511627776"},
+                     {"isinstance(real(ratio((((2**40)+0.25)-0.25)+1*i)), int)", "1"},
+                     {"hex(real(ratio((((2**40)+0.25)-0.25)+1*i)))", "0x10000000000"},
+                     {"real(ratio((((2**26)+0.25)-0.25)+1*i))", "67108864"},
+                     {"isinstance(real(ratio((((2**26)+0.25)-0.25)+1*i)), int)", "1"},
+                     {"real(ratio(5+1*i))", "5"},
+                     {"isinstance(real(ratio(5+1*i)), int)", "1"},
 #if SMARTMATH_LAMBDA_FUNCTIONS
                      {"sortby((3+2i, 2+3i, 2-3i, 3-2i), x: x)", "(2-3i, 2+3i, 3-2i, 3+2i)"}
 #endif

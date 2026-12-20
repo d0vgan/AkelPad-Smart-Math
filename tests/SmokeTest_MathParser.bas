@@ -471,6 +471,70 @@ private sub RunRawResultApiTests()
     subPass += 1
   end if
 
+  if Parser_TryEvaluateEx("cart(5)", r, rt, ia) = FALSE then
+    print "[raw] FAIL: cart(5) eval"
+    subFail += 1
+  elseif Parser_GetLastRawResult(raw) = FALSE orelse raw.kind <> RRK_SCALAR orelse raw.scalar.real.kind <> RSK_SMINT orelse raw.scalar.real.intValue <> 5 then
+    print "[raw] FAIL: cart(5) with complex off must stay exact int 5"
+    subFail += 1
+  else
+    print "[raw] PASS: cart(5) -> exact int 5"
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("conj(5)", r, rt, ia) = FALSE then
+    print "[raw] FAIL: conj(5) eval"
+    subFail += 1
+  elseif Parser_GetLastRawResult(raw) = FALSE orelse raw.kind <> RRK_SCALAR orelse raw.scalar.real.kind <> RSK_SMINT orelse raw.scalar.real.intValue <> 5 then
+    print "[raw] FAIL: conj(5) with complex off must stay exact int 5"
+    subFail += 1
+  else
+    print "[raw] PASS: conj(5) -> exact int 5"
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateExRaw("factorint(40)", raw) = FALSE then
+    print "[raw] FAIL: factorint(40) raw"
+    subFail += 1
+  elseif raw.kind <> RRK_ARRAY orelse raw.arr(0).real.kind <> RSK_INT_POWER orelse raw.arr(0).real.ratNum <> 2 orelse raw.arr(0).real.ratDen <> 3 then
+    print "[raw] FAIL: factorint(40) first term expected 2**3"
+    subFail += 1
+  elseif RawCartesianIsZero(raw.arr(0).real) then
+    print "[raw] FAIL: RawCartesianIsZero(2**3) must be false"
+    subFail += 1
+  elseif RawCartesianIsZero(raw.arr(1).real) then
+    print "[raw] FAIL: RawCartesianIsZero(5) must be false"
+    subFail += 1
+  else
+    print "[raw] PASS: RawCartesianIsZero is false for 2**3 and 5"
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateExRaw("factorint(-12)", raw) = FALSE then
+    print "[raw] FAIL: factorint(-12) raw"
+    subFail += 1
+  elseif raw.kind <> RRK_ARRAY orelse raw.arr(0).real.kind <> RSK_INT_POWER orelse raw.arr(0).real.ratNum <> -2 then
+    print "[raw] FAIL: factorint(-12) first term expected (-2)**2"
+    subFail += 1
+  elseif RawCartesianIsZero(raw.arr(0).real) then
+    print "[raw] FAIL: RawCartesianIsZero((-2)**2) must be false"
+    subFail += 1
+  else
+    print "[raw] PASS: RawCartesianIsZero is false for (-2)**2"
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateExRaw("factorint(0)", raw) = FALSE then
+    print "[raw] FAIL: factorint(0) raw"
+    subFail += 1
+  elseif raw.kind <> RRK_ARRAY orelse RawCartesianIsZero(raw.arr(0).real) = FALSE then
+    print "[raw] FAIL: RawCartesianIsZero(factorint(0) term) must be true"
+    subFail += 1
+  else
+    print "[raw] PASS: RawCartesianIsZero is true for factorint(0)"
+    subPass += 1
+  end if
+
   if Parser_TryEvaluateExRaw("f(x)=2", raw) = FALSE then
     print "[raw] FAIL: Parser_TryEvaluateExRaw UDF defined should succeed"
     subFail += 1
@@ -1968,6 +2032,28 @@ private sub RunComplexNumberSupportOptionTests()
     end if
   next sri
 
+  dim cxRatioExactOk(1 to 8) as String
+  dim cxRatioExactExpect(1 to 8) as String
+  cxRatioExactOk(1) = "ratio((((2**40)+0.25)-0.25)+1*i)": cxRatioExactExpect(1) = "1099511627776+i"
+  cxRatioExactOk(2) = "real(ratio((((2**40)+0.25)-0.25)+1*i))": cxRatioExactExpect(2) = "1099511627776"
+  cxRatioExactOk(3) = "isinstance(real(ratio((((2**40)+0.25)-0.25)+1*i)), int)": cxRatioExactExpect(3) = "1"
+  cxRatioExactOk(4) = "hex(real(ratio((((2**40)+0.25)-0.25)+1*i)))": cxRatioExactExpect(4) = "0x10000000000"
+  cxRatioExactOk(5) = "real(ratio((((2**26)+0.25)-0.25)+1*i))": cxRatioExactExpect(5) = "67108864"
+  cxRatioExactOk(6) = "isinstance(real(ratio((((2**26)+0.25)-0.25)+1*i)), int)": cxRatioExactExpect(6) = "1"
+  cxRatioExactOk(7) = "real(ratio(5+1*i))": cxRatioExactExpect(7) = "5"
+  cxRatioExactOk(8) = "isinstance(real(ratio(5+1*i)), int)": cxRatioExactExpect(8) = "1"
+  dim rxi as Integer
+  for rxi = 1 to 8
+    if Parser_TryEvaluateEx(cxRatioExactOk(rxi), r, rt, ia) = FALSE orelse rt <> cxRatioExactExpect(rxi) then
+      print "[complex-opt] FAIL: """ & cxRatioExactOk(rxi) & """ -> """ & rt & """ err=" & Parser_GetLastError()
+      print "[complex-opt]      want: """ & cxRatioExactExpect(rxi) & """"
+      subFail += 1
+    else
+      print "[complex-opt] PASS: """ & cxRatioExactOk(rxi) & """ -> """ & rt & """"
+      subPass += 1
+    end if
+  next rxi
+
   dim cxFilterOk(1 to 3) as String
   dim cxFilterExpect(1 to 3) as String
   cxFilterOk(1) = "filter((1+2i, 0, 3-i), x: x)": cxFilterExpect(1) = "(1+2i, 3-i)"
@@ -2398,13 +2484,18 @@ private sub RunComplexNumberSupportOptionTests()
     subPass += 1
   end if
 
-  dim cxRealOffOk(1 to 3) as String
-  dim cxRealOffExpect(1 to 3) as String
+  dim cxRealOffOk(1 to 8) as String
+  dim cxRealOffExpect(1 to 8) as String
   cxRealOffOk(1) = "real(5)": cxRealOffExpect(1) = "5"
   cxRealOffOk(2) = "cart(polar(2))": cxRealOffExpect(2) = "2"
   cxRealOffOk(3) = "cart((5,0))": cxRealOffExpect(3) = "5"
+  cxRealOffOk(4) = "cart(5)": cxRealOffExpect(4) = "5"
+  cxRealOffOk(5) = "conj(5)": cxRealOffExpect(5) = "5"
+  cxRealOffOk(6) = "cart(1.5)": cxRealOffExpect(6) = "1.5"
+  cxRealOffOk(7) = "cart(67108863)": cxRealOffExpect(7) = "67108863"
+  cxRealOffOk(8) = "cart(67108864)": cxRealOffExpect(8) = "67108864.0"
   dim cro as Integer
-  for cro = 1 to 3
+  for cro = 1 to 8
     if Parser_TryEvaluateEx(cxRealOffOk(cro), r, rt, ia) = FALSE orelse rt <> cxRealOffExpect(cro) then
       print "[complex-opt] FAIL: """ & cxRealOffOk(cro) & """ with support OFF -> """ & rt & """ err=" & Parser_GetLastError()
       subFail += 1
@@ -5402,7 +5493,7 @@ end sub
 
 sub Main()
 #ifdef SM_BASELINE_WIDTHS
-  dim tests(1 to 2256) as SmokeCase
+  dim tests(1 to 2266) as SmokeCase
   ' Inline tag legend:
   ' [spec] = intended language behavior (primary contract)
   ' [regression-lock] = current behavior intentionally locked for compatibility
@@ -7747,6 +7838,16 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2254).expr = "repeat((), 2**63)": tests(2254).expected = "()" ' [repeat] empty source with huge positive count
   tests(2255).expr = "repeat(1, 3)": tests(2255).expected = "(1, 1, 1)" ' [repeat] nearby small count stays
   tests(2256).expr = "fact(2**63)": tests(2256).expected = "inf" ' [fact] 2^63 is nonnegative and overflows
+  tests(2257).expr = "cart(5)": tests(2257).expected = "5" ' [cart] complex off: real identity keeps Bound-H exact int
+  tests(2258).expr = "conj(5)": tests(2258).expected = "5" ' [conj] complex off: real identity keeps Bound-H exact int
+  tests(2259).expr = "isinstance(cart(5), int)": tests(2259).expected = "1" ' [cart] exact-int metadata
+  tests(2260).expr = "isinstance(conj(5), int)": tests(2260).expected = "1" ' [conj] exact-int metadata
+  tests(2261).expr = "cart(1.5)": tests(2261).expected = "1.5" ' [cart] non-integer stays float
+  tests(2262).expr = "cart(67108863)": tests(2262).expected = "67108863" ' [cart] 2^26-1 is under Bound H
+  tests(2263).expr = "isinstance(cart(67108863), int)": tests(2263).expected = "1"
+  tests(2264).expr = "cart(67108864)": tests(2264).expected = "67108864.0" ' [cart] 2^26 is outside Bound H
+  tests(2265).expr = "isinstance(cart(67108864), int)": tests(2265).expected = "0"
+  tests(2266).expr = "hex(cart(5))": tests(2266).expected = "0x5" ' [cart] exact int is accepted by hex
 
   dim uniqueTotal as Integer
   dim duplicateTotal as Integer

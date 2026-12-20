@@ -366,39 +366,39 @@ bool complexUnaryTrigCartesian(BuiltinFunctionId id, SmFloat ar, SmFloat ai, SmF
   }
   switch (id) {
     case BuiltinFunctionId::Sin:
-      outR = calcSin(ar) * std::cosh(ai);
-      outI = calcCos(ar) * std::sinh(ai);
-      break;
     case BuiltinFunctionId::Cos:
-      outR = calcCos(ar) * std::cosh(ai);
-      outI = -calcSin(ar) * std::sinh(ai);
-      break;
-    case BuiltinFunctionId::Sinh:
-      outR = std::sinh(ar) * calcCos(ai);
-      outI = std::cosh(ar) * calcSin(ai);
-      break;
-    case BuiltinFunctionId::Cosh:
-      outR = std::cosh(ar) * calcCos(ai);
-      outI = std::sinh(ar) * calcSin(ai);
-      break;
-    case BuiltinFunctionId::Tan:
-    case BuiltinFunctionId::Tanh: {
-      SmFloat numR = 0.0;
-      SmFloat numI = 0.0;
-      SmFloat denR = 0.0;
-      SmFloat denI = 0.0;
-      if (id == BuiltinFunctionId::Tan) {
-        numR = calcSin(ar) * std::cosh(ai);
-        numI = calcCos(ar) * std::sinh(ai);
-        denR = calcCos(ar) * std::cosh(ai);
-        denI = -calcSin(ar) * std::sinh(ai);
+    case BuiltinFunctionId::Tan: {
+      const SmFloat sinAr = calcSin(ar);
+      const SmFloat cosAr = calcCos(ar);
+      const SmFloat sinhAi = std::sinh(ai);
+      const SmFloat coshAi = std::cosh(ai);
+      if (id == BuiltinFunctionId::Sin) {
+        outR = sinAr * coshAi;
+        outI = cosAr * sinhAi;
+      } else if (id == BuiltinFunctionId::Cos) {
+        outR = cosAr * coshAi;
+        outI = -sinAr * sinhAi;
       } else {
-        numR = std::sinh(ar) * calcCos(ai);
-        numI = std::cosh(ar) * calcSin(ai);
-        denR = std::cosh(ar) * calcCos(ai);
-        denI = std::sinh(ar) * calcSin(ai);
+        complexDivide(sinAr * coshAi, cosAr * sinhAi, cosAr * coshAi, -sinAr * sinhAi, outR, outI);
       }
-      complexDivide(numR, numI, denR, denI, outR, outI);
+      break;
+    }
+    case BuiltinFunctionId::Sinh:
+    case BuiltinFunctionId::Cosh:
+    case BuiltinFunctionId::Tanh: {
+      const SmFloat sinhAr = std::sinh(ar);
+      const SmFloat coshAr = std::cosh(ar);
+      const SmFloat sinAi = calcSin(ai);
+      const SmFloat cosAi = calcCos(ai);
+      if (id == BuiltinFunctionId::Sinh) {
+        outR = sinhAr * cosAi;
+        outI = coshAr * sinAi;
+      } else if (id == BuiltinFunctionId::Cosh) {
+        outR = coshAr * cosAi;
+        outI = sinhAr * sinAi;
+      } else {
+        complexDivide(sinhAr * cosAi, coshAr * sinAi, coshAr * cosAi, sinhAr * sinAi, outR, outI);
+      }
       break;
     }
     case BuiltinFunctionId::Asinh: {
