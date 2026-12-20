@@ -6926,6 +6926,28 @@ static const ParityBasicCase kParityTimeFromSmokeCases[] = {
     {ParityBasicCase::Kind::Expected, "cart(67108864)", "67108864.0"} ,
     {ParityBasicCase::Kind::Expected, "isinstance(cart(67108864), int)", "0"} ,
     {ParityBasicCase::Kind::Expected, "hex(cart(5))", "0x5"} ,
+    {ParityBasicCase::Kind::Expected, "unique(4607182418800017408, 1)", "(4607182418800017408, 1)"} ,
+    {ParityBasicCase::Kind::Expected, "unique(1, 4607182418800017408)", "(1, 4607182418800017408)"} ,
+    {ParityBasicCase::Kind::Expected, "unique(4607182418800017408, 4607182418800017408)", "(4607182418800017408)"} ,
+    {ParityBasicCase::Kind::Expected, "Ab=3; ab", "3"} ,
+    {ParityBasicCase::Kind::Expected, "f(x)=x+1; F(2)", "3"} ,
+    {ParityBasicCase::Kind::Expected, "f(x)=X+1; f(2)", "3"} ,
+    {ParityBasicCase::Kind::Expected, "F(X)=X+1; f(2)", "3"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::Expected, "f=X:X+1; f(2)", "3"} ,
+    {ParityBasicCase::Kind::Expected, "sortby((3,1), x:X)", "(1, 3)"} ,
+    {ParityBasicCase::Kind::Expected, "filter((0,2), x:X)", "(2)"} ,
+#endif
+    {ParityBasicCase::Kind::ErrorContains, "f(x,X)=x+X", "duplicate parameter name"} ,
+    {ParityBasicCase::Kind::Expected, "1+\n2", "3"} ,
+    {ParityBasicCase::Kind::ErrorContains, "1+\f2", "unexpected"} ,
+    {ParityBasicCase::Kind::ErrorContains, "1+\v2", "unexpected"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::Expected, "f=x\n:x+1; f(2)", "3"} ,
+#endif
+    {ParityBasicCase::Kind::ErrorContains, "f()=(\n)", "function body is empty"} ,
+    {ParityBasicCase::Kind::ErrorContains, "f(x)=f\n(x)", "recursive"} ,
+    {ParityBasicCase::Kind::Expected, "SIN(0)", "0"} ,
 #include "../../tools/smoke_parity_append_generated.cpp.inc"
 };
 

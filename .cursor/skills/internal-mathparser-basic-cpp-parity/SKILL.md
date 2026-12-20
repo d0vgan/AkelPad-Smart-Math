@@ -38,7 +38,7 @@ Language-specific workarounds are not mirrored when the other side has no such d
 
 Do not "fix" these unless the user asks, and do not write shared tests that require them to match. A new entry is allowed only after the user has decided to keep that rejection or limit (raise-concerns flow). Floating-point inaccuracy needs no entry; smoke-tests "Handling a test mismatch" covers it.
 
-- Unknown-name errors: C++ lowercases identifiers and lists every unknown name in the input; Basic keeps case and stops at the first.
+- Unknown-name errors: both sides lowercase identifiers; C++ lists every unknown name in the input, and Basic stops at the first.
 - Float formatting: prefer the shortest round-trip decimal (often 15 significant digits, else 16 — numeric-behavior "Float display digits"). C++ prints correctly rounded `%.16g`; Basic uses FreeBASIC `str()`, which can differ on exact decimal ties (`1e15+0.5`: Basic `1000000000000001.0`, C++ `1000000000000000.0`). Both append `.0` when that general form has no fraction and no exponent, and both use scientific form for a non-exact value with magnitude above `2^53`. The plugin auto formatter uses the same rule and then strips leading zeros in the exponent (`9.907919180215092e+15`).
 - `±2^63` **display-only** float results (accepted within the test tolerance; do not write exact-string tests that require them to match):
   - `-9223372036854775808-1` and `9223372036854775807+0.5`: C++ displays `±9.223372036854778e+018` (deliberate `DecScientificSmIntBoundHigh` display rule, not `%.16g`); Basic displays `±9.223372036854776e+018` (its `decScientificSmIntBoundHigh` property is never set). The two are adjacent doubles.

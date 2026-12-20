@@ -376,8 +376,20 @@ static_assert(
     static_cast<std::size_t>(BuiltinFunctionId::Count),
   "kUnaryScalarKind size mismatch");
 
+const char* parserSpaceEmptyPtr() {
+  static const char kEmpty[] = "";
+  return kEmpty;
+}
+
+bool isParserSpaceByte(char c) {
+  return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
 const char* skipAsciiSpacesPtr(const char* p) {
-  while (*p && std::isspace(static_cast<unsigned char>(*p))) {
+  if (p == nullptr) {
+    return parserSpaceEmptyPtr();
+  }
+  while (*p && isParserSpaceByte(*p)) {
     ++p;
   }
   return p;
@@ -392,6 +404,9 @@ bool localIsIdentChar(char c) {
 }
 
 const char* endOfIdentTokenPtr(const char* p) {
+  if (p == nullptr) {
+    return parserSpaceEmptyPtr();
+  }
   if (!localIsIdentStart(*p)) {
     return p;
   }
@@ -859,7 +874,7 @@ bool udfBodyCallsDefinedFunction(const std::string& body, const std::string& fnN
     }
     if (identAsciiEqualsLower(body, i0, i - i0, fnNameLower)) {
       std::size_t j = i;
-      while (j < n && std::isspace(static_cast<unsigned char>(body[j])) != 0) {
+      while (j < n && isParserSpaceByte(body[j])) {
         ++j;
       }
       if (j < n && body[j] == '(') {
@@ -1378,7 +1393,7 @@ bool parseSourceNeedsTrailingSemicolonStrip(const char* text, std::size_t len) {
     return false;
   }
   std::size_t end = len;
-  while (end > 0 && std::isspace(static_cast<unsigned char>(text[end - 1]))) {
+  while (end > 0 && isParserSpaceByte(text[end - 1])) {
     --end;
   }
   return end > 0 && text[end - 1] == ';';
@@ -1396,11 +1411,14 @@ bool identHasDigitOrUnderscore(const char* begin, const char* end) {
 
 void assignLowerIdentFromRange(std::string& out, const char* begin, const char* end) {
   out.clear();
+  if (begin == nullptr || end == nullptr || end < begin) {
+    return;
+  }
   out.reserve(static_cast<std::size_t>(end - begin));
   for (const char* q = begin; q < end; ++q) {
     const unsigned char c = static_cast<unsigned char>(*q);
     if (c >= 'A' && c <= 'Z') {
-      out.push_back(static_cast<char>(std::tolower(c)));
+      out.push_back(static_cast<char>(c + ('a' - 'A')));
     } else {
       out.push_back(*q);
     }
@@ -1457,10 +1475,10 @@ void mergeUnknownNameList(std::string& dest, const std::string& src) {
       ++j;
     }
     std::string token = src.substr(i, j - i);
-    while (!token.empty() && std::isspace(static_cast<unsigned char>(token.front()))) {
+    while (!token.empty() && isParserSpaceByte(token.front())) {
       token.erase(token.begin());
     }
-    while (!token.empty() && std::isspace(static_cast<unsigned char>(token.back()))) {
+    while (!token.empty() && isParserSpaceByte(token.back())) {
       token.pop_back();
     }
     if (!token.empty()) {
@@ -1746,11 +1764,11 @@ std::string toLower(std::string s) {
 
 std::string trim(const std::string& s) {
   std::size_t l = 0;
-  while (l < s.size() && std::isspace(static_cast<unsigned char>(s[l]))) {
+  while (l < s.size() && isParserSpaceByte(s[l])) {
     ++l;
   }
   std::size_t r = s.size();
-  while (r > l && std::isspace(static_cast<unsigned char>(s[r - 1]))) {
+  while (r > l && isParserSpaceByte(s[r - 1])) {
     --r;
   }
   return s.substr(l, r - l);
@@ -1761,11 +1779,11 @@ bool bodyRangeIsEffectivelyEmpty(const char* data, std::size_t size) {
     return size == 0;
   }
   std::size_t left = 0;
-  while (left < size && std::isspace(static_cast<unsigned char>(data[left]))) {
+  while (left < size && isParserSpaceByte(data[left])) {
     ++left;
   }
   std::size_t right = size;
-  while (right > left && std::isspace(static_cast<unsigned char>(data[right - 1]))) {
+  while (right > left && isParserSpaceByte(data[right - 1])) {
     --right;
   }
   if (left == right) {
@@ -1775,7 +1793,7 @@ bool bodyRangeIsEffectivelyEmpty(const char* data, std::size_t size) {
     return false;
   }
   for (std::size_t i = left + 1; i + 1 < right; ++i) {
-    if (!std::isspace(static_cast<unsigned char>(data[i]))) {
+    if (!isParserSpaceByte(data[i])) {
       return false;
     }
   }
@@ -1840,12 +1858,15 @@ void skipSpaces(const char*& p) {
   if (p == nullptr) {
     return;
   }
-  while (*p && std::isspace(static_cast<unsigned char>(*p))) {
+  while (*p && isParserSpaceByte(*p)) {
     ++p;
   }
 }
 
 std::string consumeLowerIdentToken(const char*& p) {
+  if (p == nullptr || !localIsIdentStart(*p)) {
+    return std::string();
+  }
   const char* start = p++;
   while (localIsIdentChar(*p)) {
     ++p;
@@ -3445,6 +3466,9 @@ bool scanColonTimeLiteralEnd(const char* p0, const char*& outEnd) {
 }
 
 bool peekCompactTimeSuffixAfterDigitRun(const char* digitEnd) {
+  if (digitEnd == nullptr) {
+    return false;
+  }
   const char* r = digitEnd;
   while (*r == ' ' || *r == '\t') {
     ++r;
@@ -3782,11 +3806,11 @@ bool isReservedBuiltinVariableNameForUserFunctionDefinition(const std::string& f
 }
 
 bool isPercentPostfixContext(const char* p) {
-  if (*p != '%') {
+  if (p == nullptr || *p != '%') {
     return false;
   }
   const char* q = p + 1;
-  while (*q && std::isspace(static_cast<unsigned char>(*q))) {
+  while (*q && isParserSpaceByte(*q)) {
     ++q;
   }
   if (*q == '\0') return true;
@@ -3802,7 +3826,7 @@ bool percentTailStartsPower(const char* percentPtr) {
     return false;
   }
   const char* q = percentPtr + 1;
-  while (*q && std::isspace(static_cast<unsigned char>(*q))) {
+  while (*q && isParserSpaceByte(*q)) {
     ++q;
   }
   return q[0] == '*' && q[1] == '*';
@@ -4261,12 +4285,11 @@ SmUInt uniqueHashKeyForTimeDomain(const UniqueScalarValue& sv, bool supportTime)
   return uniqueHashKeyMix(uniqueHashKeyFromRealScalar(sv), static_cast<SmUInt>(0x6a09e667u));
 }
 
-// One hashed unique walk. KeyOf picks the domain key; small real keys skip compare.
+// One hashed unique walk. KeyOf picks the domain key; hash matches confirm with compare.
 template <typename Key, typename Hash, typename KeyOf, typename Cmp>
 void dedupUniqueHashedWalk(
     std::vector<UniqueEvalValue>& values,
     bool supportTime,
-    bool allowSmallRealShortcut,
     KeyOf&& keyOf,
     Cmp&& cmpScalar) {
   bool seenNan = false;
@@ -4284,9 +4307,6 @@ void dedupUniqueHashedWalk(
       continue;
     }
     const Key key = keyOf(ev);
-    const bool smallKey =
-        allowSmallRealShortcut &&
-        std::fabs(ev.scalarValue.scalar) < smartmath::kMaxExactIntFromFloat;
     std::vector<std::size_t>& bucket = buckets[key];
     bool seen = false;
     for (const std::size_t prevIdx : bucket) {
@@ -4295,10 +4315,8 @@ void dedupUniqueHashedWalk(
           scalarValueIsTime(out[prevIdx].scalarValue, supportTime)) {
         continue;
       }
-      if (allowSmallRealShortcut && smallKey) {
-        seen = true;
-        break;
-      }
+      // Hash equality is not value equality. A small real's IEEE bit key can
+      // equal a large exact integer's magnitude key.
       int cmpDup = 0;
       if (cmpScalar(ev.scalarValue, out[prevIdx].scalarValue, cmpDup) && cmpDup == 0) {
         seen = true;
@@ -4344,7 +4362,7 @@ void dedupUniqueInPlace(
       }
     };
     dedupUniqueHashedWalk<CartesianKey, CartesianKeyHash>(
-        values, supportTime, false,
+        values, supportTime,
         [](const UniqueEvalValue& ev) {
           return CartesianKey{uniqueHashKeyFromRealScalar(ev.scalarValue),
                               uniqueHashKeyFromImagScalar(ev.scalarValue)};
@@ -4367,7 +4385,7 @@ void dedupUniqueInPlace(
   }
 #endif
   dedupUniqueHashedWalk<SmUInt, std::hash<SmUInt>>(
-      values, supportTime, !useTimeDedup,
+      values, supportTime,
       [useTimeDedup, supportTime](const UniqueEvalValue& ev) {
         return useTimeDedup ? uniqueHashKeyForTimeDomain(ev.scalarValue, supportTime)
                             : uniqueHashKeyFromScalarValue(ev.scalarValue, false);
@@ -6843,10 +6861,10 @@ int unaryBodyErrorColumn(
   const std::size_t uvPos = msg.find(STR_UNKNOWN_VARIABLE_COLON);
   if (uvPos != std::string::npos) {
     std::string uvName = msg.substr(uvPos + std::char_traits<char>::length(STR_UNKNOWN_VARIABLE_COLON));
-    while (!uvName.empty() && std::isspace(static_cast<unsigned char>(uvName.front()))) {
+    while (!uvName.empty() && isParserSpaceByte(uvName.front())) {
       uvName.erase(uvName.begin());
     }
-    while (!uvName.empty() && std::isspace(static_cast<unsigned char>(uvName.back()))) {
+    while (!uvName.empty() && isParserSpaceByte(uvName.back())) {
       uvName.pop_back();
     }
     if (!uvName.empty() && !rootExpr.empty() && bodyStartCol <= static_cast<int>(rootExpr.size())) {
@@ -7180,10 +7198,10 @@ bool MathParser::trimmedStmtIsBareFunctionOrUdfName(const std::string& stmt) con
 }
 
 bool MathParser::trimmedStmtIsBareFunctionOrUdfName(const char* begin, const char* end) const {
-  while (begin < end && std::isspace(static_cast<unsigned char>(*begin))) {
+  while (begin < end && isParserSpaceByte(*begin)) {
     ++begin;
   }
-  while (end > begin && std::isspace(static_cast<unsigned char>(end[-1]))) {
+  while (end > begin && isParserSpaceByte(end[-1])) {
     --end;
   }
   if (begin >= end || !localIsIdentStart(*begin)) {
@@ -7205,7 +7223,7 @@ bool MathParser::trimmedStmtIsBareFunctionOrUdfName(const char* begin, const cha
 bool MathParser::stripTrailingSemicolonsForTopLevelInput(std::string& s) const {
   bool strippedAny = false;
   for (;;) {
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) {
+    while (!s.empty() && isParserSpaceByte(s.back())) {
       s.pop_back();
     }
     if (!s.empty() && s.back() == ';') {
@@ -9367,7 +9385,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
       ++identEnd;
     }
     const char* after = identEnd;
-    while (*after != '\0' && std::isspace(static_cast<unsigned char>(*after))) {
+    while (*after != '\0' && isParserSpaceByte(*after)) {
       ++after;
     }
     if (*after == '(' || *after == '[') {
@@ -9423,7 +9441,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
         ++identEnd;
       }
       const char* after = identEnd;
-      while (*after != '\0' && std::isspace(static_cast<unsigned char>(*after))) {
+      while (*after != '\0' && isParserSpaceByte(*after)) {
         ++after;
       }
       if (*after != '(' && *after != '[') {
@@ -9441,7 +9459,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
       }
       if (*after == '(') {
         const char* inner = after + 1;
-        while (*inner != '\0' && std::isspace(static_cast<unsigned char>(*inner))) {
+        while (*inner != '\0' && isParserSpaceByte(*inner)) {
           ++inner;
         }
         if (*inner == ')') {
@@ -9451,7 +9469,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
       }
       if (*after == '[') {
         const char* inner = after + 1;
-        while (*inner != '\0' && std::isspace(static_cast<unsigned char>(*inner))) {
+        while (*inner != '\0' && isParserSpaceByte(*inner)) {
           ++inner;
         }
         if (*inner == ':') {
@@ -10758,7 +10776,7 @@ bool MathParser::tryAppendTrailingFormatterSugarStatement(
     return true;
   }
   const char* sugarEnd = q;
-  while (*sugarEnd != '\0' && std::isspace(static_cast<unsigned char>(*sugarEnd))) {
+  while (*sugarEnd != '\0' && isParserSpaceByte(*sugarEnd)) {
     ++sugarEnd;
   }
   bool sugarOk = false;
@@ -10766,12 +10784,12 @@ bool MathParser::tryAppendTrailingFormatterSugarStatement(
     sugarOk = true;
   } else if (*sugarEnd == '(') {
     const char* r = sugarEnd + 1;
-    while (*r != '\0' && std::isspace(static_cast<unsigned char>(*r))) {
+    while (*r != '\0' && isParserSpaceByte(*r)) {
       ++r;
     }
     if (*r == ')') {
       ++r;
-      while (*r != '\0' && std::isspace(static_cast<unsigned char>(*r))) {
+      while (*r != '\0' && isParserSpaceByte(*r)) {
         ++r;
       }
       if (*r == ';' || *r == '\0') {

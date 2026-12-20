@@ -5494,7 +5494,7 @@ end sub
 
 sub Main()
 #ifdef SM_BASELINE_WIDTHS
-  dim tests(1 to 2266) as SmokeCase
+  dim tests(1 to 2284) as SmokeCase
   ' Inline tag legend:
   ' [spec] = intended language behavior (primary contract)
   ' [regression-lock] = current behavior intentionally locked for compatibility
@@ -7849,6 +7849,24 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2264).expr = "cart(67108864)": tests(2264).expected = "67108864.0" ' [cart] 2^26 is outside Bound H
   tests(2265).expr = "isinstance(cart(67108864), int)": tests(2265).expected = "0"
   tests(2266).expr = "hex(cart(5))": tests(2266).expected = "0x5" ' [cart] exact int is accepted by hex
+  tests(2267).expr = "unique(4607182418800017408, 1)": tests(2267).expected = "(4607182418800017408, 1)" ' [unique] IEEE bits of 1.0 can collide with this exact int
+  tests(2268).expr = "unique(1, 4607182418800017408)": tests(2268).expected = "(1, 4607182418800017408)" ' [unique] reverse order keeps both distinct values
+  tests(2269).expr = "unique(4607182418800017408, 4607182418800017408)": tests(2269).expected = "(4607182418800017408)" ' [unique] equal large ints still collapse
+  tests(2270).expr = "Ab=3; ab": tests(2270).expected = "3" ' [name] user variable lookup is case-insensitive
+  tests(2271).expr = "f(x)=x+1; F(2)": tests(2271).expected = "3" ' [name] user function lookup is case-insensitive
+  tests(2272).expr = "f(x)=X+1; f(2)": tests(2272).expected = "3" ' [name] parameter lookup is case-insensitive
+  tests(2273).expr = "F(X)=X+1; f(2)": tests(2273).expected = "3" ' [name] definition and call may differ in case
+  tests(2274).expr = "f=X:X+1; f(2)": tests(2274).expected = "3" ' [name] lambda-style parameter is case-insensitive
+  tests(2275).expr = "sortby((3,1), x:X)": tests(2275).expected = "(1, 3)" ' [name] anonymous lambda parameter is case-insensitive
+  tests(2276).expr = "filter((0,2), x:X)": tests(2276).expected = "(2)" ' [name] filter lambda parameter is case-insensitive
+  tests(2277).expr = "f(x,X)=x+X": tests(2277).expectedErrContains = "duplicate parameter name" ' [name] parameter names that differ only in case
+  tests(2278).expr = "1+" & chr(10) & "2": tests(2278).expected = "3" ' [ws] LF is parser whitespace
+  tests(2279).expr = "1+" & chr(12) & "2": tests(2279).expectedErrContains = "unexpected" ' [ws] form feed is not parser whitespace
+  tests(2280).expr = "1+" & chr(11) & "2": tests(2280).expectedErrContains = "unexpected" ' [ws] vertical tab is not parser whitespace
+  tests(2281).expr = "f=x" & chr(10) & ":x+1; f(2)": tests(2281).expected = "3" ' [ws] LF before lambda colon
+  tests(2282).expr = "f()=(" & chr(10) & ")": tests(2282).expectedErrContains = "function body is empty" ' [ws] LF-only tuple body is empty
+  tests(2283).expr = "f(x)=f" & chr(10) & "(x)": tests(2283).expectedErrContains = "recursive" ' [ws] LF before a recursive call paren
+  tests(2284).expr = "SIN(0)": tests(2284).expected = "0" ' [name] builtin lookup stays case-insensitive
 
   dim uniqueTotal as Integer
   dim duplicateTotal as Integer

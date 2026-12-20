@@ -3636,6 +3636,11 @@ private function ToLowerCaseChar(byval c as UByte) as UByte
   return c
 end function
 
+'' Parser whitespace: space, tab, CR, LF. Form feed and vertical tab stay tokens.
+private function IsParserSpaceChar(byval ch as Integer) as Boolean
+  return (ch = CHAR_SPACE) orelse (ch = CHAR_TAB) orelse (ch = CHAR_LF) orelse (ch = CHAR_CR)
+end function
+
 '' Case-insensitive ident compare. Rejects NULL StrPtr on a non-empty string.
 private function IdentEqualsNoCase(byref nameText as String, byref lit as String) as Boolean
   dim n1 as Integer = Len(nameText)
@@ -3652,7 +3657,9 @@ private function IdentEqualsNoCase(byref nameText as String, byref lit as String
   return TRUE
 end function
 
-'' Copy [pStart, pEnd) into one FB string. Reject NULL ends and a reversed span.
+'' Copy [pStart, pEnd) into one FB string and lowercase ASCII A-Z in the same pass.
+'' Reject NULL ends and a reversed span so a pointer before or after the ident
+'' cannot be treated as a length. Later lookups compare the stored lowercase name.
 private function CopyIdentFromPtrs(byval pStart as ZString ptr, byval pEnd as ZString ptr) as String
   if pStart = 0 orelse pEnd = 0 then return ""
   if pEnd < pStart then return ""
@@ -3664,7 +3671,7 @@ private function CopyIdentFromPtrs(byval pStart as ZString ptr, byval pEnd as ZS
   if dst = 0 orelse src = 0 then return ""
   dim i as Integer
   for i = 0 to n - 1
-    dst[i] = src[i]
+    dst[i] = ToLowerCaseChar(src[i])
   next i
   return buf
 end function
@@ -3845,9 +3852,10 @@ private function TryValidateParameterNames(fnParams() as String, byref errText a
       errText = FB_STR_RESERVED_FUNCTION_PARAM_NAME_COLON & fnParams(iParam)
       return FALSE
     end if
+    dim leftParam as String = LowerIdentCopyIfNeeded(fnParams(iParam))
     for jParam as Integer = iParam + 1 to ubound(fnParams)
-      if fnParams(iParam) = fnParams(jParam) then
-        errText = FB_STR_DUPLICATE_PARAMETER_NAME_COLON & fnParams(iParam)
+      if leftParam = LowerIdentCopyIfNeeded(fnParams(jParam)) then
+        errText = FB_STR_DUPLICATE_PARAMETER_NAME_COLON & leftParam
         return FALSE
       end if
     next jParam
@@ -3954,14 +3962,16 @@ private sub ClearVariables()
 end sub
 
 private function FindVariableIndex(byref n as String) as Integer
-  FindNamedStorageIndex(variables, variableCount, n)
+  dim canon as String = LowerIdentCopyIfNeeded(n)
+  FindNamedStorageIndex(variables, variableCount, canon)
 end function
 
 #ifdef __FB_FUNC_VARS_OVERRIDE_GLOBALS__
 private function TryGetFunctionVariableOverride(byref n as String, byref v as EvalValue) as Boolean
+  dim canon as String = LowerIdentCopyIfNeeded(n)
   dim i as Integer
   for i = gSession.functionVariableCount - 1 to 0 step -1
-    if gSession.functionVariableNames(i) = n then
+    if gSession.functionVariableNames(i) = canon then
       ValueSetSmInt(v, 0)
       return TRUE
     end if
@@ -3986,13 +3996,14 @@ private function GetVariable(byref n as String, byref v as EvalValue) as Boolean
 end function
 
 private sub SetVariable(byref n as String, byref v as EvalValue)
-  dim i as Integer = FindVariableIndex(n)
+  dim canon as String = LowerIdentCopyIfNeeded(n)
+  dim i as Integer = FindVariableIndex(canon)
   if i >= 0 then
     ValueAssignEval(variables(i).value, v)
     exit sub
   end if
   if EnsureVariableCapacity(variableCount + 1) = FALSE then exit sub
-  variables(variableCount).name = n
+  variables(variableCount).name = canon
   ValueAssignEval(variables(variableCount).value, v)
   variableCount += 1
 end sub
@@ -4027,7 +4038,8 @@ private sub ClearUserFunctions()
 end sub
 
 private function FindFunctionIndex(byref n as String) as Integer
-  FindNamedStorageIndex(userFunctions, userFunctionCount, n)
+  dim canon as String = LowerIdentCopyIfNeeded(n)
+  FindNamedStorageIndex(userFunctions, userFunctionCount, canon)
 end function
 
 private function FormatFunctionSignatureText(byref fnName as String, params() as String) as String
@@ -4073,6 +4085,7 @@ private function UdfBodyCallsDefinedFunction(byref bodyText as String, byref fnN
   dim bn as Integer = len(bodyText)
   if bn <= 0 then return FALSE
   dim bp as UByte ptr = cast(UByte ptr, StrPtr(bodyText))
+  if bp = 0 then return FALSE
   dim ip as Integer = 0
   while ip < bn
     dim ca as Integer = bp[ip]
@@ -4083,7 +4096,7 @@ private function UdfBodyCallsDefinedFunction(byref bodyText as String, byref fnN
       wend
       if lcase(mid(bodyText, i0 + 1, ip - i0)) = lowFn then
         dim jp as Integer = ip
-        while jp < bn andalso (bp[jp] = CHAR_SPACE orelse bp[jp] = CHAR_TAB)
+        while jp < bn andalso IsParserSpaceChar(bp[jp])
           jp += 1
         wend
         if jp < bn andalso bp[jp] = CHAR_LPAREN then return TRUE
@@ -4098,23 +4111,41 @@ end function
 declare function TryValidateUserFunctionBodyExpression(byref body as String, fnParams() as String, byref errText as String) as Boolean
 declare sub SetRecursiveUserFunctionCallError(byref fnName as String)
 
+'' Trim parser spaces with string bounds. A NULL StrPtr on a non-empty string is empty.
+private function CopyParserSpaceTrimmed(byref s as String) as String
+  dim n as Integer = Len(s)
+  if n <= 0 then return ""
+  dim p as UByte ptr = cast(UByte ptr, StrPtr(s))
+  if p = 0 then return ""
+  dim t0 as Integer = 0
+  dim t1 as Integer = n
+  while t0 < t1 andalso IsParserSpaceChar(p[t0])
+    t0 += 1
+  wend
+  while t1 > t0 andalso IsParserSpaceChar(p[t1 - 1])
+    t1 -= 1
+  wend
+  if t0 >= t1 then return ""
+  return Mid(s, t0 + 1, t1 - t0)
+end function
+
 private function UdfBodyIsEmptyTupleLiteral(byref body as string) as Boolean
-  dim t as string = trim(body)
+  dim t as string = CopyParserSpaceTrimmed(body)
   dim tn as Integer = len(t)
   if tn < 2 then return FALSE
   dim tp as UByte ptr = cast(UByte ptr, StrPtr(t))
+  if tp = 0 then return FALSE
   if tp[0] <> CHAR_LPAREN orelse tp[tn - 1] <> CHAR_RPAREN then return FALSE
   dim i as Integer
   for i = 1 to tn - 2
-    dim ch as Integer = tp[i]
-    if ch <> CHAR_SPACE andalso ch <> CHAR_TAB then return FALSE
+    if IsParserSpaceChar(tp[i]) = FALSE then return FALSE
   next i
   return TRUE
 end function
 
 '' Shared empty-body rule for named defs, lambda finalize, and HO lambda push.
 private function BodyIsEffectivelyEmpty(byref body as string) as Boolean
-  return (len(trim(body)) = 0) orelse UdfBodyIsEmptyTupleLiteral(body)
+  return (len(CopyParserSpaceTrimmed(body)) = 0) orelse UdfBodyIsEmptyTupleLiteral(body)
 end function
 
 '' Empty-body reject text for named UDF definition (errText path).
@@ -4168,21 +4199,22 @@ private function TryValidateUserFunctionDefinition(byref fnName as String, fnPar
 end function
 
 private sub SetUserFunction(byref n as String, params() as String, byref expr as String)
-  RemoveVariableByName(n)
-  dim idx as Integer = FindFunctionIndex(n)
+  dim canon as String = LowerIdentCopyIfNeeded(n)
+  RemoveVariableByName(canon)
+  dim idx as Integer = FindFunctionIndex(canon)
   if idx < 0 then
     if EnsureUserFunctionCapacity(userFunctionCount + 1) = FALSE then exit sub
     idx = userFunctionCount
     userFunctionCount += 1
   end if
 
-  userFunctions(idx).name = n
+  userFunctions(idx).name = canon
   userFunctions(idx).expr = expr
   if ubound(params) >= lbound(params) then
     with userFunctions(idx)
       redim .params(lbound(params) to ubound(params))
       for i as Integer = lbound(params) to ubound(params)
-        .params(i) = params(i)
+        .params(i) = LowerIdentCopyIfNeeded(params(i))
       next i
     end with
   else
@@ -4270,19 +4302,17 @@ private sub FinalizeDeferredEvalErrors()
   ApplyDeferredEvalError()
 end sub
 
+'' Lambda peek used to skip only space/tab. Parser whitespace is the same set as SkipSpaces.
 private function SkipAsciiSpacesPtr(byval p as ZString ptr) as ZString ptr
-  if p = 0 then return NestStableEmptyZString()
-  while p[0] = CHAR_SPACE orelse p[0] = CHAR_TAB
-    p += 1
-  wend
-  return p
+  return SkipParserSpacesPtr(p)
 end function
 
 '' Space, tab, CR, and LF: the same set SkipSpaces uses. Statement recognizers must
-'' use this so a line break still sees ``=`` or ``(``.
+'' use this so a line break still sees ``=`` or ``(``. NULL becomes a durable empty
+'' string; the walk stops at NUL and never reads before the pointer.
 private function SkipParserSpacesPtr(byval p as ZString ptr) as ZString ptr
   if p = 0 then return NestStableEmptyZString()
-  while p[0] = CHAR_SPACE orelse p[0] = CHAR_TAB orelse p[0] = CHAR_LF orelse p[0] = CHAR_CR
+  while IsParserSpaceChar(asc(p[0]))
     p += 1
   wend
   return p
@@ -4959,6 +4989,7 @@ private function ScanColonTimeLiteralEnd(byval p0 as ZString ptr, byref outEnd a
 end function
 
 private function PeekCompactTimeSuffixAfterDigitRun(byval digitEnd as ZString ptr) as Boolean
+  if digitEnd = 0 then return FALSE
   dim r as ZString ptr = digitEnd
   while r[0] = CHAR_SPACE orelse r[0] = CHAR_TAB
     r += 1
@@ -9251,7 +9282,8 @@ end function
 
 private function IsPercentageTail() as Boolean
   dim p as ZString ptr = gSession.pStream
-  while (p[0] = CHAR_SPACE) orelse (p[0] = CHAR_TAB) orelse (p[0] = CHAR_LF) orelse (p[0] = CHAR_CR)
+  if p = 0 then p = NestStableEmptyZString()
+  while IsParserSpaceChar(asc(p[0]))
     p += 1
   wend
 
@@ -9945,7 +9977,7 @@ private sub BindFunctionVariableOverrides(fnParams() as String)
   dim nameBase as Integer = gSession.functionVariableCount
   redim preserve gSession.functionVariableNames(0 to nameBase + paramCount - 1)
   for iParam as Integer = 0 to paramCount - 1
-    gSession.functionVariableNames(nameBase + iParam) = fnParams(lbound(fnParams) + iParam)
+    gSession.functionVariableNames(nameBase + iParam) = LowerIdentCopyIfNeeded(fnParams(lbound(fnParams) + iParam))
   next iParam
   gSession.functionVariableCount = nameBase + paramCount
 end sub
@@ -10150,7 +10182,7 @@ private sub SyntaxCheckSetFunctionVariableNames(names() as String)
     redim gSession.functionVariableNames(0 to n - 1)
     dim i as Integer
     for i = 0 to n - 1
-      gSession.functionVariableNames(i) = names(lbound(names) + i)
+      gSession.functionVariableNames(i) = LowerIdentCopyIfNeeded(names(lbound(names) + i))
     next i
     gSession.functionVariableCount = n
   else
@@ -11924,14 +11956,12 @@ private function TryBuiltinUniqueScalars(uniqueVals() as ScalarValue, byval c as
       continue for
     end if
     dim seen as Boolean = FALSE
-    dim v as SmFloat = uniqueVals(i).scalar
     dim key as SmUInt
     if useTimeUnique then
       key = UniqueHashKeyForTimeDomain(uniqueVals(i))
     else
       key = UniqueHashKeyFromScalarValue(uniqueVals(i), useComplexUnique)
     end if
-    dim smallKey as Boolean = (useTimeUnique = FALSE) andalso (useComplexUnique = FALSE) andalso (abs(v) < SM_MAX_EXACT_INT_FROM_FLOAT)
     dim idx as Integer = CInt(key and SmCUInt(cap - 1))
     do
       if used(idx) = 0 then exit do
@@ -11941,11 +11971,8 @@ private function TryBuiltinUniqueScalars(uniqueVals() as ScalarValue, byval c as
         dim aTime as Boolean = ScalarIsTime(uniqueVals(i))
         dim bTime as Boolean = ScalarIsTime(tmp(slotOf(idx)))
         if aTime = bTime then
-          ' Same kind: a small real key is injective. Times always confirm with compare.
-          if (useTimeUnique = FALSE) andalso smallKey then
-            seen = TRUE
-            exit do
-          end if
+          ' Same kind: hash equality is not value equality. A small real's IEEE
+          ' bit key can equal a large exact integer's magnitude key.
           if ScalarValuesEqualForCompare(uniqueVals(i), tmp(slotOf(idx))) then
             seen = TRUE
             exit do
