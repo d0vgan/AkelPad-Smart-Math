@@ -6780,16 +6780,16 @@ private sub DdMulExactBinary64(byval a as Double, byval b as Double, byref hi as
   dim bf as Double = libc_frexp(abs(b), eb)
   dim ai as ULongInt = CULngInt(libc_ldexp(af, 53))
   dim bi as ULongInt = CULngInt(libc_ldexp(bf, 53))
-  dim a0 as ULongInt = ai and &hFFFFFFFF
+  dim a0 as ULongInt = ai and &hFFFFFFFFull
   dim a1 as ULongInt = ai shr 32
-  dim b0 as ULongInt = bi and &hFFFFFFFF
+  dim b0 as ULongInt = bi and &hFFFFFFFFull
   dim b1 as ULongInt = bi shr 32
   dim p00 as ULongInt = a0 * b0
   dim p01 as ULongInt = a0 * b1
   dim p10 as ULongInt = a1 * b0
   dim p11 as ULongInt = a1 * b1
-  dim midU as ULongInt = (p00 shr 32) + (p01 and &hFFFFFFFF) + (p10 and &hFFFFFFFF)
-  dim plo as ULongInt = (p00 and &hFFFFFFFF) or ((midU and &hFFFFFFFF) shl 32)
+  dim midU as ULongInt = (p00 shr 32) + (p01 and &hFFFFFFFFull) + (p10 and &hFFFFFFFFull)
+  dim plo as ULongInt = (p00 and &hFFFFFFFFull) or ((midU and &hFFFFFFFFull) shl 32)
   dim phi as ULongInt = p11 + (p01 shr 32) + (p10 shr 32) + (midU shr 32)
   dim bits as Integer
   if phi <> 0ull then bits = BitLengthU64(phi) + 64 else bits = BitLengthU64(plo)

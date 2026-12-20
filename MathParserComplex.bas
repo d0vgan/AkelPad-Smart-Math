@@ -1333,6 +1333,7 @@ private function TryFormatComplexScalarByRenderBase(byref sv as ScalarValue, byv
 end function
 
 private function TryFormatComplexRationalScalar(byref sv as ScalarValue, byref outText as String) as Boolean
+  if IsNaNValue(sv.scalar) orelse IsNaNValue(sv.imag) then return FALSE
   if (sv.flags and (SVF_RENDER_RATIONAL or SVF_IMAG_RENDER_RATIONAL)) = 0 _
      andalso ScalarImagExactSmIntValid(sv) = FALSE then
     return FALSE
