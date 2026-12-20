@@ -36,12 +36,18 @@ private function ResolveCdeclLibm(byref symbol as string) as any ptr
   return dylibsymbol(h, symbol)
 end function
 
-private function LibUnaryLibm(byval x as SmFloat, byval which as Integer) as SmFloat
+enum LibUnaryLibmKind
+  LIBM_SIN = 0
+  LIBM_COS
+end enum
+
+private function LibUnaryLibm(byval x as SmFloat, byval which as LibUnaryLibmKind) as SmFloat
   static fnSin as function cdecl(byval as double) as double = 0
   static fnCos as function cdecl(byval as double) as double = 0
   static sinFailed as Boolean = FALSE
   static cosFailed as Boolean = FALSE
-  if which = 0 then
+  select case which
+  case LIBM_SIN
     if fnSin = 0 andalso sinFailed = FALSE then
       fnSin = ResolveCdeclLibm("sin")
       if fnSin = 0 then sinFailed = TRUE
@@ -51,24 +57,27 @@ private function LibUnaryLibm(byval x as SmFloat, byval which as Integer) as SmF
       return MakeNaN()
     end if
     return fnSin(x)
-  end if
-  if fnCos = 0 andalso cosFailed = FALSE then
-    fnCos = ResolveCdeclLibm("cos")
-    if fnCos = 0 then cosFailed = TRUE
-  end if
-  if fnCos = 0 then
-    FailCrtLibmResolve()
-    return MakeNaN()
-  end if
-  return fnCos(x)
+  case LIBM_COS
+    if fnCos = 0 andalso cosFailed = FALSE then
+      fnCos = ResolveCdeclLibm("cos")
+      if fnCos = 0 then cosFailed = TRUE
+    end if
+    if fnCos = 0 then
+      FailCrtLibmResolve()
+      return MakeNaN()
+    end if
+    return fnCos(x)
+  end select
+  FailCrtLibmResolve()
+  return MakeNaN()
 end function
 
 private function LibSin(byval x as SmFloat) as SmFloat
-  return LibUnaryLibm(x, 0)
+  return LibUnaryLibm(x, LIBM_SIN)
 end function
 
 private function LibCos(byval x as SmFloat) as SmFloat
-  return LibUnaryLibm(x, 1)
+  return LibUnaryLibm(x, LIBM_COS)
 end function
 '' SM_FIXED_WIDTH_END
 
