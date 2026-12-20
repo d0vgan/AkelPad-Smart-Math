@@ -1,5 +1,5 @@
 '' Nest-stack stress: elevated soft cap (smBoundEvalDepthMaxOverride) above production 96.
-'' Run via RunStressTests.bat (not part of regular smoke).
+'' Run via RunStressTests64.bat or RunStressTests32.bat (not part of regular smoke).
 '' When override > 0, NestRunTrampoline asserts nestEvalSlotCount matches counted nest kinds.
 
 #include once "crt.bi"

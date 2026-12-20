@@ -3598,7 +3598,7 @@ private sub RunLambdaFunctionsSupportOptionTests()
 end sub
 
 '' Nest soft limit (96), mirrored from C++ kMaxEvalDepth. Heap nest stack + trampoline.
-'' Elevated soft-cap stress lives in tests/StressTest_MathParser.bas (RunStressTests.bat).
+'' Elevated soft-cap stress lives in tests/StressTest_MathParser.bas (RunStressTests64.bat / RunStressTests32.bat).
 
 private function BuildUdfChainExpr(byval depth as Integer, byval callInnermost as Boolean) as String
   dim expr as String = ""

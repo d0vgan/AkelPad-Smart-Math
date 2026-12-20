@@ -8,7 +8,7 @@ Elevated soft-cap / nest-depth **stress** cases are a separate combined suite. T
 
 | Side | Source (combined suite) | Runner | Executable |
 |---|---|---|---|
-| Basic | `tests/StressTest_MathParser.bas` | `RunStressTests.bat` (repo root) | `StressTest_MathParser.exe` |
+| Basic | `tests/StressTest_MathParser.bas` | `RunStressTests64.bat` / `RunStressTests32.bat` (repo root) | `StressTest_MathParser64.exe` / `StressTest_MathParser32.exe` |
 | C++ | `cpp/tests/StressTests_MathParser.cpp` | `cpp/RunStressTests_vc2022_x64.bat` | `StressTests_MathParser.exe` |
 
 - **Every new stress case** goes into those two sources (mirrored), not into `tests/SmokeTest_MathParser.bas` or `cpp/tests/Tests_MathParser.cpp`.
