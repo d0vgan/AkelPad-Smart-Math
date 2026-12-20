@@ -10,6 +10,7 @@ Architecture and design patterns while analyzing, planning, or editing: `.cursor
 - User-function and lambda body, parameter, and definition rules already share one helper per rule (user-functions-and-lambdas flow). Extend that helper. Do not add a second copy for the other surface.
 - **Comparison / equality / ordering / dedupe:** every scalar compare path (operators, `sort` / `sortby`, `unique` equality, `clamp`, mixed `min`/`max`, array element compares) must call the shared compare helpers (`CmpScalarValuesForCompare` / `cmpScalarValuesForCompare`, `CmpRealScalars` / `cmpRealScalars`, and the sort-order variant). Do not reimplement float `<` / `==` for scalars. `unique` hashing follows numeric-behavior (exact-int keys when metadata is present at/above `2^53`).
 - If close: extend it and migrate old and new call sites; keep it hot-path efficient.
+- Cost, memory, and the Basic/C++ hot-path map: `.cursor/skills/mathparser-add-or-fix/flows/hot-path-and-memory.md`. Keep that file current when a mapped path changes.
 - Otherwise add a **narrow** new helper (no overlapping responsibilities).
 - Reuse existing locals/state before adding temporaries.
 - Keep project indentation and clean nested blocks.
@@ -46,7 +47,7 @@ Production limit `BOUND_EVAL_DEPTH_MAX` / C++ `kMaxEvalDepth` is **96**. Dual co
 
 `NEST_KIND_ROOT` and `NEST_KIND_HO_CONT` do **not** count. Expression nests often need **N−1** heap frames for N wrappers (innermost leaf inline); Basic smoke uses `EXPR_OVER_DEPTH = 98` while some C++ nestTower/AST cases fire at 97 — document chosen overshoots in the test sources. Yield (`nestYield`) is control flow, not `parseError`; unwind with `NestParseStopped()`.
 
-iif unselected-arm shape-check keeps `syntaxCheckDepth > 0` and must **not** trampoline-yield (indexing/bitwise stay stubbed). `NestEval` still soft-caps those nested spans by charging `nestEvalSlotCount` around recursive `NestParseFrameBody`. That yield-off path is **intentional OS recursion** bounded by the soft cap (not heap-iterative); do not trampoline it without a dedicated design.
+iif unselected-arm shape-check keeps `syntaxCheckDepth > 0` so indexing/bitwise stay stubbed. Those nested spans trampoline-yield onto EXPR frames marked `syntaxCheck`; the trampoline restores `syntaxCheckDepth` on those frames and clears it before the parent iif reparses. Nested-iif arm validate and in-nest body syntax checks heap-drive a temporary frame above the live parent (`NestRunTrampolineAt`) instead of OS-recursing. Soft-cap still applies. Yield-off remains only for the idle fallback when no trampoline is live.
 
 Pending call-site wait offsets use `nestPendingCallOffsetStack` sized to `UDF_CALL_STACK_MAX`. Overflow sets `PARSE_ERR_INTERNAL_EVAL_ERROR` and must not set `pushedWait`. Idle `NestRunBound` under a live trampoline (`NestDepth() > 0`) also sets INTERNAL — never `NestClearStack` under active frames.
 
@@ -57,11 +58,11 @@ Basic owns one unified heap trampoline (`NestRunTrampoline` / `NestHoDrive`). C+
 | Shape | Parse | Eval soft-cap | Notes |
 |---|---|---|---|
 | Unary / paren / single-arg Call / iif / index towers | `parseNestTower` | `evalNestSpine` | Production soft-cap is the limit |
-| Multi-arg Call spines (`pow(pow(...),c)`) | recursive descent + `parseDepth` | `evalNestSpine` (first-arg spine; size-1 `ArrayOrParens` transparent) | Soft-cap override raises allowed **parseDepth**, so elevated towers still **OS-recurse at parse**. Default soft-cap 96 is safe under `/analyze`. Stress uses depth **350** (not 400): probe showed 350 OK / 400 SO on default 1MB with fat frames. Do **not** enlarge `/STACK` for analyze-stress (build-gates) |
+| Multi-arg Call spines (`pow(pow(...),c)`) | `parseNestTower` when extra args are simple atoms | `evalNestSpine` (first-arg spine; size-1 `ArrayOrParens` transparent) | Heap parse keeps elevated towers off the native stack. Wide extra arguments still rewind to recursive descent. Do **not** enlarge `/STACK` for analyze-stress (build-gates) |
 | UDF forwarding / `abs(g(x))` wraps | body compile | `evalUserFunctionCall` trampoline | Shared `applyUnaryOpToValue` with spine |
-| sortby / filter (lambda + UDF keys) | deferred lambda syntax queue | `evalBuiltinHoUnary` | Index-based HO frames; both surfaces |
+| sortby / filter (lambda + UDF keys) | deferred lambda syntax queue | `evalBuiltinHoUnary` | Index-based HO frames; both surfaces. C++ `Expr` / `EvalValue` teardown heap-walks unique_ptr towers and uniquely owned nested `lambdaProgram` ASTs so occupy + `/analyze` cannot overflow on destructor recursion. Empty nodes return immediately; the walk uses an 8-slot inline worklist and spills to heap only when that frontier grows. Cost and remaining ideas: hot-path-and-memory |
 | Residual Binary / bushy AST | `parseDepth` | OS-recursion ceiling (`kMaxOsEvalRecursion`) | Override does **not** raise the OS ceiling |
-| Unselected iif arm | parse of full input | `checkUnevaluatedCallShapes` depth charge | Basic parity with yield-off slot charge |
+| Unselected iif arm | parse of full input | `checkUnevaluatedCallShapes` depth charge | Basic parity: heap EXPR frames with `syntaxCheck` stubs |
 
 C++ keeps a typed enum for the same choice (`FloatModuloStatus` from `tryApplyFloatModulo`). It does not copy Basic's integer numbers. Do not add a `MathParser` member or a file-scope static to mirror a call result (cpp-class-design).
 

@@ -20,6 +20,7 @@ Elevated soft-cap / nest-depth **stress** cases are a separate combined suite. T
 - Soft-cap override for stress: Basic `smBoundEvalDepthMaxOverride`; C++ `MathParser::setMaxEvalDepthOverride`. Set the override **above** the expression depth so the soft cap does not fire before the stress depth is reached.
 - Stress gates are separate from smoke / C++ run (build-gates "Gate: Stress").
 - **C++ analyze-stress stack:** `BuildStressTestsAnalyze_vc2022_x64.bat` must keep the **default** process stack. Do not enlarge `/STACK` (or equivalent) so thick `/analyze` frames "fit". The gate exists to prove MathParser survives stress with fat frames; an analyze-only stack overflow means a path still OS-recurses too deep — fix by heap-iterating / trampolining that path (build-gates "Gate: C++ analyze stress"), not by growing the stack or silently shrinking stress depths.
+- **Host stack occupy:** smoke, regular C++ tests, and both stress suites consume 600 kB of the native stack before MathParser is invoked (`tests/HostStackConsume.bi`, `cpp/tests/HostStackConsume.hpp`). Keep the default stack size.
 
 ## Coverage in `tests/SmokeTest_MathParser.bas`
 

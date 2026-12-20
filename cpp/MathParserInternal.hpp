@@ -982,6 +982,13 @@ namespace smartmath_internal {
     /** Copied onto FunctionRef / InlineLambda EvalValues for sortby/filter remap. */
     int unaryFuncErrorCol = 0;
     int unaryFuncBodyErrorCol = 0;
+
+    Expr() = default;
+    ~Expr();
+    Expr(const Expr&) = delete;
+    Expr& operator=(const Expr&) = delete;
+    Expr(Expr&&) noexcept = default;
+    Expr& operator=(Expr&&) noexcept = default;
   };
 
   struct AstStatement {

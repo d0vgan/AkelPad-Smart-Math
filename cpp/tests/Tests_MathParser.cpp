@@ -8,6 +8,7 @@
 #endif
 
 #include "MathParser.hpp"
+#include "tests/HostStackConsume.hpp"
 
 #include <cctype>
 #include <cmath>
@@ -9605,7 +9606,7 @@ std::vector<TestCase> buildWidthGenericCases() {
 }
 }  // namespace
 
-int main(int argc, char** argv) {
+int runParserTests(int argc, char** argv) {
   if (argc >= 3 && std::string(argv[1]) == "--eval") {
     MathParser p;
     const char* expr = argv[2];
@@ -9684,5 +9685,9 @@ int main(int argc, char** argv) {
 
   std::cout << "TOTAL: " << s.total << ", PASSED: " << s.passed << ", FAILED: " << s.failed << "\n";
   return (s.failed == 0) ? 0 : 1;
+}
+
+int main(int argc, char** argv) {
+  return runAfterHostStackConsume(runParserTests, argc, argv);
 }
 

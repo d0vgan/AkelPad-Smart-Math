@@ -976,7 +976,7 @@ type ParserSession
   boundEvalDepth as Integer
   nestDriveKind as Integer
   nestYield as Boolean
-  '' Temporary yield gate within EVAL/SYNTAX (FALSE during iif arm shape-check / in-nest syntax body).
+  '' Temporary yield gate within EVAL/SYNTAX (FALSE during punched in-nest syntax spans).
   nestAllowYield as Boolean
   '' Pending call-site wait offsets (stack): nested f(g()) must not overwrite the outer key.
   nestPendingCallOffsetStack(0 to UDF_CALL_STACK_MAX - 1) as Integer
@@ -5576,6 +5576,12 @@ type NestFrameBase
   kind as Integer
   parentWaitOffset as Integer
   fragLen as Integer
+  '' TRUE on EXPR frames pushed while shape-checking an iif unselected arm.
+  '' The trampoline restores syntaxCheckDepth from this flag so indexing stays stubbed
+  '' across a yield, then drops it before the parent iif frame reparses.
+  syntaxCheck as Boolean
+  '' TRUE on a temporary syntax span: do not memo the discarded result onto the live parent.
+  skipParentMemo as Boolean
 end type
 
 type NestParamsState
@@ -5675,12 +5681,19 @@ end function
 
 private function NestCanYield() as Boolean
   if gSession.nestDriveKind = NEST_DRIVE_IDLE orelse gSession.nestAllowYield = FALSE orelse NestDepth() <= 0 then return FALSE
-  '' Runtime EVAL: no yield while shape-checking an iif unselected arm (gSession.syntaxCheckDepth > 0).
-  '' Yielding would drop syntaxCheckDepth before the child runs (indexing must stay stubbed).
-  '' SYNTAX drive: idle NestRun of a syntax-check body still heap-nests under gSession.syntaxCheckDepth.
-  if gSession.syntaxCheckDepth = 0 then return TRUE
-  return gSession.nestDriveKind = NEST_DRIVE_SYNTAX
+  '' EVAL and SYNTAX both heap-nest. Unselected iif arms yield too; child EXPR frames
+  '' carry syntaxCheck so stubs stay active until the parent iif frame reparses.
+  return TRUE
 end function
+
+'' Keep shape-check stubs on syntax-check EXPR frames; clear them on a normal EVAL reparse.
+private sub NestApplyFrameSyntaxCheck(byval frBase as NestFrameBase ptr)
+  if frBase <> 0 andalso frBase->syntaxCheck then
+    if gSession.syntaxCheckDepth = 0 then gSession.syntaxCheckDepth = 1
+  elseif gSession.nestDriveKind <> NEST_DRIVE_SYNTAX then
+    gSession.syntaxCheckDepth = 0
+  end if
+end sub
 
 '' True when parse must unwind: real error or nest trampoline yield (yield is not a parse failure).
 private function NestParseStopped() as Boolean
@@ -5810,6 +5823,8 @@ private sub NestInitBase(byval frBase as NestFrameBase ptr, byval kind as Intege
   frBase->kind = kind
   frBase->parentWaitOffset = parentWaitOffset
   frBase->fragLen = fragLen
+  frBase->syntaxCheck = FALSE
+  frBase->skipParentMemo = FALSE
 end sub
 
 private function NestNewRoot(byref bodyText as String, byval parentWaitOffset as Integer, byval fragLen as Integer) as NestRootFrame ptr
@@ -6044,6 +6059,7 @@ end function
 private function NestTryPushExprSpan(byval startPtr as ZString ptr, byval waitOff as Integer, byval fragLen as Integer, byref detail as String) as Boolean
   if NestCheckNestSlots(detail) = FALSE then return FALSE
   dim fr as NestExprFrame ptr = NestNewExpr(startPtr, waitOff, fragLen)
+  fr->hdr.syntaxCheck = (gSession.syntaxCheckDepth > 0)
   NestPushCounted(@fr->hdr)
   NestSignalYield()
   return TRUE
@@ -6093,8 +6109,8 @@ end sub
 
 '' Nested-expression gateway. On yield, returns a dummy EvalValue; the trampoline
 '' memo/reparse supplies the real child result. Call only from parse sites that
-'' the trampoline restarts. Yield-off (iif shape-check) keeps OS recursion but
-'' charges nestEvalSlotCount so deep unselected arms still hit the soft-cap (1A).
+'' the trampoline restarts. Yield-off remains for idle / yield-disabled spans and
+'' charges nestEvalSlotCount so those nested spans still hit the soft-cap.
 private function NestEvalEx(byval stopAtSliceColon as Boolean) as EvalValue
   dim outV as EvalValue
   ValueSetSmInt(outV, 0)
@@ -6154,7 +6170,16 @@ private sub NestRestoreExprTermPunch(byval exprTermPtr as ZString ptr, byval exp
   if exprTermPtr <> 0 then exprTermPtr[0] = exprSavedTerm
 end sub
 
-private function NestRunTrampoline(byref outV as EvalValue) as Boolean
+'' Drop frames above stopDepth without touching a live parent trampoline.
+private sub NestDisposeAbove(byval stopDepth as Integer)
+  do while nestStack.Depth() > stopDepth
+    dim frBase as NestFrameBase ptr = NestTopBase()
+    nestStack.Pop()
+    NestDisposeFrame(frBase)
+  loop
+end sub
+
+private function NestRunTrampolineAt(byval stopDepth as Integer, byref outV as EvalValue) as Boolean
   dim savedStream as ZString ptr = gSession.pStream
   dim savedExprStart as ZString ptr = gSession.exprStart
   dim savedParseError as Boolean = gSession.parseError
@@ -6162,14 +6187,18 @@ private function NestRunTrampoline(byref outV as EvalValue) as Boolean
   dim savedBaseCol as Integer = gSession.errorBaseCol
   dim savedRootLoc as Boolean = gSession.rootErrorLocationEnabled
   dim savedSuppress as Boolean = gSession.suppressBareFunctionTailHint
+  dim savedRootStart as ZString ptr = gSession.rootEvalStart
+  dim savedRootLen as Integer = gSession.rootEvalLen
+  dim savedAllowYield as Boolean = gSession.nestAllowYield
+  dim nested as Boolean = (stopDepth > 0)
 
   dim savedDriveKind as Integer = gSession.nestDriveKind
-  if gSession.nestDriveKind = NEST_DRIVE_IDLE then gSession.nestDriveKind = NEST_DRIVE_EVAL
+  if nested = FALSE andalso gSession.nestDriveKind = NEST_DRIVE_IDLE then gSession.nestDriveKind = NEST_DRIVE_EVAL
   dim evalError as Boolean = FALSE
   dim result as EvalValue
   ValueSetSmInt(result, 0)
 
-  do while nestStack.Depth() > 0
+  do while nestStack.Depth() > stopDepth
     dim frBase as NestFrameBase ptr = NestTopBase()
     gSession.nestYield = FALSE
     gSession.parseError = FALSE
@@ -6178,7 +6207,7 @@ private function NestRunTrampoline(byref outV as EvalValue) as Boolean
     if smBoundEvalDepthMaxOverride > 0 andalso NestAssertEvalSlotCountMatchesStack() = FALSE then
       SetParseErrorById(PARSE_ERR_INTERNAL_EVAL_ERROR)
       evalError = TRUE
-      NestClearStack()
+      if nested then NestDisposeAbove(stopDepth) else NestClearStack()
       exit do
     end if
 
@@ -6188,7 +6217,7 @@ private function NestRunTrampoline(byref outV as EvalValue) as Boolean
       if NestHoDrive(hoFr) = FALSE then
         RemapParseErrorToUnaryFuncColumn(hoFr->hoFnArg)
         evalError = TRUE
-        NestClearStack()
+        if nested then NestDisposeAbove(stopDepth) else NestClearStack()
         exit do
       end if
       if hoFr->hoFinished then
@@ -6256,10 +6285,13 @@ private function NestRunTrampoline(byref outV as EvalValue) as Boolean
     gSession.wasPercentage = FALSE
     if suppressTail then gSession.suppressBareFunctionTailHint = TRUE
     gSession.nestAllowYield = TRUE
+    NestApplyFrameSyntaxCheck(frBase)
     '' ROOT is the first materialization of user text: keep inline lambda syntax checks.
     '' Nested UDF/lambda/EXPR bodies reparse stored text already validated once.
     dim savedInlineSyn as Boolean = gSession.inlineLambdaSyntaxCheck
-    if frBase->kind <> NEST_KIND_ROOT then gSession.inlineLambdaSyntaxCheck = FALSE
+    '' Syntax-check EXPR spans are first materialization of an unselected iif arm:
+    '' keep inline-lambda body checks. Other nested frames reparse already validated text.
+    if frBase->kind <> NEST_KIND_ROOT andalso frBase->syntaxCheck = FALSE then gSession.inlineLambdaSyntaxCheck = FALSE
     dim bodyOut as EvalValue = NestParseFrameBody()
     gSession.inlineLambdaSyntaxCheck = savedInlineSyn
     gSession.nestAllowYield = FALSE
@@ -6304,6 +6336,7 @@ private function NestRunTrampoline(byref outV as EvalValue) as Boolean
 
     dim waitOff as Integer = frBase->parentWaitOffset
     dim fragLen as Integer = frBase->fragLen
+    dim skipMemo as Boolean = frBase->skipParentMemo
     nestStack.Pop()
     NestDisposeFrame(frBase)
     frBase = 0
@@ -6316,26 +6349,28 @@ private function NestRunTrampoline(byref outV as EvalValue) as Boolean
         end if
       end if
       evalError = TRUE
-      NestClearStack()
+      if nested then NestDisposeAbove(stopDepth) else NestClearStack()
       exit do
     end if
 
     result = bodyOut
-    if nestStack.Depth() > 0 then
-      dim parent as NestFrameBase ptr = NestTopBase()
-      if parent->kind = NEST_KIND_HO_CONT then
-        dim parentHo as NestHoContFrame ptr = cast(NestHoContFrame ptr, parent)
-        if NestHoAcceptChild(parentHo, result) = FALSE then
-          RemapParseErrorToUnaryFuncColumn(parentHo->hoFnArg)
-          evalError = TRUE
-          NestClearStack()
-          exit do
+    if nestStack.Depth() > stopDepth then
+      if skipMemo = FALSE then
+        dim parent as NestFrameBase ptr = NestTopBase()
+        if parent->kind = NEST_KIND_HO_CONT then
+          dim parentHo as NestHoContFrame ptr = cast(NestHoContFrame ptr, parent)
+          if NestHoAcceptChild(parentHo, result) = FALSE then
+            RemapParseErrorToUnaryFuncColumn(parentHo->hoFnArg)
+            evalError = TRUE
+            if nested then NestDisposeAbove(stopDepth) else NestClearStack()
+            exit do
+          end if
+          if parentHo->hoFinished then
+            if NestFinishHoAndMemo(parentHo, result) = FALSE then exit do
+          end if
+        else
+          NestMemoStore(NestMemoOf(parent), waitOff, fragLen, result)
         end if
-        if parentHo->hoFinished then
-          if NestFinishHoAndMemo(parentHo, result) = FALSE then exit do
-        end if
-      else
-        NestMemoStore(NestMemoOf(parent), waitOff, fragLen, result)
       end if
     else
       exit do
@@ -6348,6 +6383,9 @@ private function NestRunTrampoline(byref outV as EvalValue) as Boolean
   gSession.rootErrorLocationEnabled = savedRootLoc
   gSession.wasPercentage = savedWasPercentage
   gSession.suppressBareFunctionTailHint = savedSuppress
+  gSession.rootEvalStart = savedRootStart
+  gSession.rootEvalLen = savedRootLen
+  gSession.nestAllowYield = savedAllowYield
   gSession.nestDriveKind = savedDriveKind
   gSession.nestYield = FALSE
   if evalError then
@@ -6357,6 +6395,23 @@ private function NestRunTrampoline(byref outV as EvalValue) as Boolean
     outV = result
   end if
   return evalError
+end function
+
+private function NestRunTrampoline(byref outV as EvalValue) as Boolean
+  return NestRunTrampolineAt(0, outV)
+end function
+
+'' Heap-parse a UDF/lambda body syntax check while a parent trampoline is live.
+private function NestDriveOwnedSyntaxBody(byref body as String, byref outV as EvalValue) as Boolean
+  if NestDepth() <= 0 then return NestRun(body, outV)
+  dim stopDepth as Integer = NestDepth()
+  dim fr as NestRootFrame ptr = NestNewRoot(body, 0, len(body))
+  fr->hdr.syntaxCheck = TRUE
+  fr->hdr.skipParentMemo = TRUE
+  '' Capture the body-local column before the nested trampoline restores the parent cursor.
+  fr->captureLambdaCol = TRUE
+  NestPushCounted(@fr->hdr)
+  return NestRunTrampolineAt(stopDepth, outV)
 end function
 
 '' Bound ROOT trampoline: params + optional suppress/capture flags (UDF/lambda idle entry).
@@ -9946,19 +10001,12 @@ private function ParseSyntaxCheckedBody(byref body as String, byref errText as S
   dim runErr as Boolean = FALSE
   if gSession.nestDriveKind <> NEST_DRIVE_IDLE then
     '' Already inside a trampoline frame (e.g. inline-lambda finalize). Must not
-    '' NestClearStack via NestRun; keep yield off so body syntax cannot trampoline-yield mid finalize.
-    dim savedAllow as Boolean = gSession.nestAllowYield
-    gSession.nestAllowYield = FALSE
-    gSession.pStream = StrPtr(body)
-    if gSession.pStream = 0 then gSession.pStream = NestStableEmptyZString()
-    gSession.exprStart = gSession.pStream
-    dummy = NestParseFrameBody()
-    SkipSpaces()
-    if NestParseStopped() = FALSE andalso gSession.pStream[0] <> CHAR_NUL then
-      SetLeftoverAfterExpressionError()
-    end if
-    gSession.nestAllowYield = savedAllow
-    runErr = gSession.parseError
+    '' NestClearStack via NestRun; heap-drive the body so syntax cannot OS-recurse.
+    dim savedDrive as Integer = gSession.nestDriveKind
+    gSession.nestDriveKind = NEST_DRIVE_SYNTAX
+    gSession.unaryLambdaEvalBodyErrorCol = 0
+    runErr = NestDriveOwnedSyntaxBody(body, dummy)
+    gSession.nestDriveKind = savedDrive
   else
     '' Idle: same trampoline driver as runtime eval (heap nests + soft cap).
     dim savedDrive as Integer = gSession.nestDriveKind
@@ -9974,7 +10022,11 @@ private function ParseSyntaxCheckedBody(byref body as String, byref errText as S
     ok = FALSE
     errText = gSession.lastErrorText
     if len(errText) = 0 then errText = FB_STR_FAILED_TO_PARSE_USER_FUNCTION_BODY
-    bodyCol = CurrentParseErrorColumn()
+    if gSession.unaryLambdaEvalBodyErrorCol > 0 then
+      bodyCol = gSession.unaryLambdaEvalBodyErrorCol
+    else
+      bodyCol = CurrentParseErrorColumn()
+    end if
   end if
 
   gSession.pStream = savedStream
@@ -12184,32 +12236,57 @@ private function ParseIifArgSpans(spanStart() as ZString ptr, byref spanCount as
       if armStart = 0 orelse armEnd = 0 then return FALSE
       dim savedStream as ZString ptr = gSession.pStream
       dim savedExprStart as ZString ptr = gSession.exprStart
-      dim savedAllow as Boolean = gSession.nestAllowYield
       dim savedByte as UByte = armEnd[0]
-      '' Yield off: nested-iif arm validate must not trampoline-yield mid span extract.
-      gSession.nestAllowYield = FALSE
-      armEnd[0] = CHAR_NUL
-      gSession.pStream = armStart
-      gSession.exprStart = gSession.pStream
-      dim ignored as EvalValue = NestParseFrameBody()
-      gSession.nestAllowYield = savedAllow
-      if NestParseStopped() then
+      dim armOff as Integer = 0
+      if armStart <> 0 andalso gSession.exprStart <> 0 then armOff = CInt(armStart - gSession.exprStart)
+      dim memoVal as EvalValue
+      dim memoLen as Integer = 0
+      dim armMemoHit as Boolean = FALSE
+      if NestCanYield() andalso NestDepth() > 0 then
+        armMemoHit = NestMemoFind(NestMemoOf(NestTopBase()), armOff, memoVal, memoLen)
+      end if
+      if armMemoHit then
+        '' Arm already syntax-checked on a prior trampoline pass.
+      elseif NestCanYield() then
+        '' Yield the punched arm to the live trampoline. A nested trampoline call
+        '' would OS-recurse once per nested iif and overflow a short host stack.
+        dim detailArm as String = ""
+        if NestTryPushExprSpan(armStart, armOff, fragLen, detailArm) = FALSE then
+          armEnd[0] = savedByte
+          gSession.pStream = savedStream
+          gSession.exprStart = savedExprStart
+          return FALSE
+        end if
         armEnd[0] = savedByte
         gSession.pStream = savedStream
         gSession.exprStart = savedExprStart
         return FALSE
-      end if
-      SkipSpaces()
-      if gSession.pStream[0] <> CHAR_NUL then
-        SetLeftoverAfterExpressionError()
+      else
+        dim savedAllow as Boolean = gSession.nestAllowYield
+        gSession.nestAllowYield = FALSE
+        armEnd[0] = CHAR_NUL
+        gSession.pStream = armStart
+        gSession.exprStart = gSession.pStream
+        dim ignored as EvalValue = NestParseFrameBody()
+        gSession.nestAllowYield = savedAllow
+        if NestParseStopped() then
+          armEnd[0] = savedByte
+          gSession.pStream = savedStream
+          gSession.exprStart = savedExprStart
+          return FALSE
+        end if
+        SkipSpaces()
+        if gSession.pStream[0] <> CHAR_NUL then
+          SetLeftoverAfterExpressionError()
+          armEnd[0] = savedByte
+          gSession.pStream = savedStream
+          gSession.exprStart = savedExprStart
+          return FALSE
+        end if
         armEnd[0] = savedByte
         gSession.pStream = savedStream
         gSession.exprStart = savedExprStart
-        return FALSE
       end if
-      armEnd[0] = savedByte
-      gSession.pStream = savedStream
-      gSession.exprStart = savedExprStart
     end if
     SkipSpaces()
     dim hasComma as Boolean
@@ -13343,6 +13420,7 @@ private sub ResetTopLevelEvaluationState(byref exprInput as String)
   gSession.nestEvalSlotCount = 0
   gSession.boundEvalDepth = smBoundEvalDepthSeed
   smBoundEvalDepthSeed = 0
+  gSession.syntaxCheckDepth = 0
   gSession.syntaxCheckDeferNestedLambdas = FALSE
   SyntaxCheckClearDeferredLambdas()
   gSession.unaryLambdaEvalBodyErrorCol = 0

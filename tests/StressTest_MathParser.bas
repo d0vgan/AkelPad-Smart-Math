@@ -4,6 +4,7 @@
 
 #include once "crt.bi"
 #include once "..\Inc\MathParser.bi"
+#include once "HostStackConsume.bi"
 
 common shared smBoundEvalDepthMaxOverride as Integer
 
@@ -295,25 +296,22 @@ private sub RunNestStackStressTests()
   end if
   Parser_ClearVariables()
 
-  '' Multi-arg Call first-arg spines still OS-recurse at parse while soft-cap override is raised.
-  '' Default soft-cap 96 is safe under /analyze; stress depth 400 overflows fat /analyze frames
-  '' on the default 1MB stack (probe: 350 OK, 400 SO). Keep 350 -- core code need not change.
-  const POW_CALL_STRESS_DEPTH as Integer = 350
+  '' Multi-arg Call first-arg spines heap-parse; extra args are simple atoms.
   smBoundEvalDepthMaxOverride = STRESS_DEPTH
   t0 = timer
-  if Parser_TryEvaluateEx(BuildNestedPowCallExpr(POW_CALL_STRESS_DEPTH), r, rt, ia) = FALSE orelse rt <> "1" then
+  if Parser_TryEvaluateEx(BuildNestedPowCallExpr(STRESS_EXPR), r, rt, ia) = FALSE orelse rt <> "1" then
     elapsed = timer - t0
-    print "[stress] FAIL: stress " & str(POW_CALL_STRESS_DEPTH) & " nested pow Call expected 1, got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    print "[stress] FAIL: stress " & str(STRESS_EXPR) & " nested pow Call expected 1, got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
     subFail += 1
   else
     elapsed = timer - t0
-    print "[stress] PASS: stress " & str(POW_CALL_STRESS_DEPTH) & " nested pow Call succeeds (" & FormatSeconds5(elapsed) & " s)"
+    print "[stress] PASS: stress " & str(STRESS_EXPR) & " nested pow Call succeeds (" & FormatSeconds5(elapsed) & " s)"
     subPass += 1
   end if
   Parser_ClearVariables()
 
-  '' T1: elevated soft-cap lifts yield-off unselected arm (smoke locks production failure).
-  '' OS-recurse depth stays at 98; do not raise OS depth far above production (analyze AV).
+  '' T1: elevated soft-cap lifts unselected-arm nest cap (smoke locks production failure).
+  '' Depth stays at 98 so the case matches the smoke overshoot; the arm heap-nests.
   const YIELD_OFF_OK as Integer = 98
   smBoundEvalDepthMaxOverride = STRESS_EXPR
   dim unselOk as String = "iif(1, 0, " & BuildNestedAbsExpr(YIELD_OFF_OK) & ")"
@@ -401,4 +399,4 @@ sub Main()
   end if
 end sub
 
-Main()
+RunMainAfterHostStackConsume()

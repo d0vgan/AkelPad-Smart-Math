@@ -80,7 +80,7 @@ During a cleanup task that already edits a static `MathParser` helper, move that
 ## Do not
 
 - Subclass `MathParser`, or split `ScalarValue` into a type per kind.
-- Replace the `CartesianScalar` union with `std::variant` on a hot path without a measured reason. Keep tagged accessors as the only readers.
+- Replace the `CartesianScalar` union with `std::variant` on a hot path without a measured reason. Keep tagged accessors as the only readers. Hot-path and layout cost: `hot-path-and-memory.md`.
 - Pimpl the whole parser as a substitute for moving functions.
 - Restructure `MathParser.bas` so it matches the C++ types.
 - Change public method names, result strings, or `RawResult` fields as part of a move.

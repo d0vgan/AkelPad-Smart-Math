@@ -7,6 +7,7 @@
 // fixed OS-recursion ceiling that the override does not raise.
 
 #include "MathParser.hpp"
+#include "tests/HostStackConsume.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -244,14 +245,11 @@ std::vector<TestCase> buildStressCases() {
                  MaxEvalDepthOverrideGuard guard(p, kStressUdf);
                  return expectEval(p, buildNestedIndexExpr(kStressExpr), "0", why);
                }});
-  // Multi-arg Call first-arg spines still OS-recurse at parse while soft-cap override is raised.
-  // Default soft-cap 96 is safe under /analyze; stress depth 400 overflows fat /analyze frames
-  // on the default 1MB stack (probe: 350 OK, 400 SO). Keep 350 — core code need not change.
-  t.push_back({"stress/350 nested pow Call with elevated nest cap", [](std::string& why) {
+  // Multi-arg Call first-arg spines heap-parse when extra args are simple atoms.
+  t.push_back({"stress/400 nested pow Call with elevated nest cap", [](std::string& why) {
                  MathParser p;
-                 constexpr int kPowCallStressDepth = 350;
                  MaxEvalDepthOverrideGuard guard(p, kStressUdf);
-                 return expectEval(p, buildNestedPowCallExpr(kPowCallStressDepth), "1", why);
+                 return expectEval(p, buildNestedPowCallExpr(kStressExpr), "1", why);
                }});
   t.push_back({"stress/400 add-chain hits OS recursion ceiling under elevated soft cap",
                [](std::string& why) {
@@ -262,7 +260,7 @@ std::vector<TestCase> buildStressCases() {
                }});
   t.push_back({"stress/unselected abs arm succeeds under elevated soft cap", [](std::string& why) {
                  MathParser p;
-                 // Smoke locks production failure; here override lifts soft-cap at OS depth 98.
+                 // Smoke locks production failure; here override lifts soft-cap at depth 98.
                  constexpr int kOk = 98;
                  MaxEvalDepthOverrideGuard guard(p, kStressExpr);
                  std::string arm = "1";
@@ -294,7 +292,7 @@ std::vector<TestCase> buildStressCases() {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int runStressTests(int argc, char** argv) {
   std::cout << "=== SmartMath C++ nest-stack stress tests ===" << std::endl;
   const auto cases = buildStressCases();
   const char* only = nullptr;
@@ -334,4 +332,8 @@ int main(int argc, char** argv) {
   }
   std::cout << "Passed: " << passed << "  Failed: " << failed << std::endl;
   return failed == 0 ? 0 : 1;
+}
+
+int main(int argc, char** argv) {
+  return runAfterHostStackConsume(runStressTests, argc, argv);
 }

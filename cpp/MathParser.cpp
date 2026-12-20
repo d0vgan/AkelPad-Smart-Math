@@ -4395,6 +4395,102 @@ void sortScalarsInPlace(std::vector<UniqueEvalValue>& values, CmpLess&& less) {
 
 }  // namespace
 
+// Heap-walk AST teardown. A deep abs/paren/Call tower, or a nest of checked
+// lambda programs hanging off InlineLambda literals, must not OS-recurse
+// through unique_ptr / shared_ptr member destruction when the host stack is
+// already partly consumed. Hot-path trees stay on an 8-slot inline worklist;
+// the heap vector is used only when that frontier spills.
+namespace {
+
+constexpr std::size_t kExprTeardownInline = 8;
+
+struct ExprTeardownWorklist {
+  std::unique_ptr<smartmath_internal::Expr> inlineSlots[kExprTeardownInline];
+  std::size_t inlineCount = 0;
+  std::vector<std::unique_ptr<smartmath_internal::Expr>> spilled;
+  bool usingSpill = false;
+
+  bool empty() const { return usingSpill ? spilled.empty() : inlineCount == 0; }
+
+  void push(std::unique_ptr<smartmath_internal::Expr>& slot) {
+    if (!slot) {
+      return;
+    }
+    if (!usingSpill && inlineCount < kExprTeardownInline) {
+      inlineSlots[inlineCount++] = std::move(slot);
+      return;
+    }
+    if (!usingSpill) {
+      spilled.reserve(kExprTeardownInline * 2u);
+      for (std::size_t i = 0; i < inlineCount; ++i) {
+        spilled.push_back(std::move(inlineSlots[i]));
+      }
+      inlineCount = 0;
+      usingSpill = true;
+    }
+    spilled.push_back(std::move(slot));
+  }
+
+  std::unique_ptr<smartmath_internal::Expr> pop() {
+    if (usingSpill) {
+      std::unique_ptr<smartmath_internal::Expr> node = std::move(spilled.back());
+      spilled.pop_back();
+      return node;
+    }
+    --inlineCount;
+    return std::move(inlineSlots[inlineCount]);
+  }
+};
+
+bool exprOwnsHeapForTeardown(const smartmath_internal::Expr& node) {
+  if (node.child || node.left || node.right || !node.elements.empty()) {
+    return true;
+  }
+  return node.literalValue.lambdaProgram && node.literalValue.lambdaProgram.use_count() == 1;
+}
+
+void enqueueBoundProgramExprs(smartmath_internal::BoundProgram& prog, ExprTeardownWorklist& pending) {
+  for (auto& st : prog.statements) {
+    pending.push(st.expr);
+    pending.push(st.indexExpr);
+    for (auto& inner : st.fun.compiledProgram) {
+      pending.push(inner.expr);
+      pending.push(inner.indexExpr);
+    }
+  }
+}
+
+void stealExprOwnedHeap(smartmath_internal::Expr& node, ExprTeardownWorklist& pending) {
+  pending.push(node.child);
+  pending.push(node.left);
+  pending.push(node.right);
+  for (auto& element : node.elements) {
+    pending.push(element);
+  }
+  if (node.literalValue.lambdaProgram && node.literalValue.lambdaProgram.use_count() == 1) {
+    std::shared_ptr<smartmath_internal::BoundProgram> prog = std::move(node.literalValue.lambdaProgram);
+    enqueueBoundProgramExprs(*prog, pending);
+  }
+}
+
+void destroyOwnedExprForest(ExprTeardownWorklist& pending) {
+  while (!pending.empty()) {
+    std::unique_ptr<smartmath_internal::Expr> node = pending.pop();
+    stealExprOwnedHeap(*node, pending);
+  }
+}
+
+}  // namespace
+
+smartmath_internal::Expr::~Expr() {
+  if (!exprOwnsHeapForTeardown(*this)) {
+    return;
+  }
+  ExprTeardownWorklist pending;
+  stealExprOwnedHeap(*this, pending);
+  destroyOwnedExprForest(pending);
+}
+
 namespace smartmath_internal {
 
 bool isTrigRadiansInRange(SmFloat radians) {
@@ -4910,7 +5006,18 @@ EvalValue::EvalValue(const EvalValue& other) = default;
 EvalValue::EvalValue(EvalValue&& other) noexcept = default;
 EvalValue& EvalValue::operator=(const EvalValue& other) = default;
 EvalValue& EvalValue::operator=(EvalValue&& other) noexcept = default;
+#if SMARTMATH_LAMBDA_FUNCTIONS
+EvalValue::~EvalValue() {
+  if (lambdaProgram && lambdaProgram.use_count() == 1) {
+    std::shared_ptr<BoundProgram> prog = std::move(lambdaProgram);
+    ExprTeardownWorklist pending;
+    enqueueBoundProgramExprs(*prog, pending);
+    destroyOwnedExprForest(pending);
+  }
+}
+#else
 EvalValue::~EvalValue() = default;
+#endif
 
 void EvalContext::freezeSourceKeep() {
   if (sourceKeep && sourceExpr.c_str() == sourceKeepBase && sourceExpr.size() == sourceKeepSize) {
@@ -9179,8 +9286,9 @@ std::unique_ptr<MathParser::Expr> MathParser::wrapExprWithTightImagSuffixIfPrese
 #endif
 
 MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::unique_ptr<Expr>& out) {
-  // Single-child towers (abs(...), ((...)), iif(1, ..., 0), a[a[...]]) are parsed on a
-  // heap vector. Wide expressions (infix, multi-arg, slices) rewind and use recursive descent.
+  // Single-child towers (abs(...), ((...)), iif(1, ..., 0), a[a[...]]) and multi-arg
+  // Call spines whose extra arguments are simple atoms (pow(pow(...), 0)) are parsed
+  // on a heap vector. Wide extra arguments, infix, and slices rewind to recursive descent.
   // Depth matches the simultaneous parseExpression peak: the caller's parseExpression already
   // counted this level; each further wrapper counts one; a bare literal leaf does not, so a
   // tower of exactly maxDepth wrappers succeeds (Basic nest cap) and maxDepth+1 fails.
@@ -9482,8 +9590,42 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
       continue;
     }
     if (fr.kind == FrameKind::Call) {
+      if (*ctx.p == ',') {
+        std::vector<std::unique_ptr<Expr>> extraArgs;
+        while (*ctx.p == ',') {
+          ++ctx.p;
+          std::unique_ptr<Expr> extra;
+          if (!parseSimpleAtom(extra)) {
+            restoreCursor();
+            return NestTowerStatus::NotTower;
+          }
+          extraArgs.push_back(std::move(extra));
+          skipSpaces(ctx.p);
+        }
+        if (*ctx.p != ')') {
+          if (*ctx.p == '\0' || *ctx.p == ']' || *ctx.p == '}') {
+            ctx.failMissingClosingParenLike();
+            restoreDepth();
+            return NestTowerStatus::Error;
+          }
+          restoreCursor();
+          return NestTowerStatus::NotTower;
+        }
+        ++ctx.p;
+        --ctx.parenGroupDepth;
+        auto call = std::make_unique<Expr>();
+        call->tag = Expr::Tag::Call;
+        call->name = std::move(fr.name);
+        call->builtinFunctionId = fr.builtin;
+        call->elements.push_back(std::move(leaf));
+        for (auto& extra : extraArgs) {
+          call->elements.push_back(std::move(extra));
+        }
+        leaf = std::move(call);
+        continue;
+      }
       if (*ctx.p != ')') {
-        if (*ctx.p != ',' && (*ctx.p == '\0' || *ctx.p == ']' || *ctx.p == '}')) {
+        if (*ctx.p == '\0' || *ctx.p == ']' || *ctx.p == '}') {
           ctx.failMissingClosingParenLike();
           restoreDepth();
           return NestTowerStatus::Error;
@@ -11228,7 +11370,7 @@ MathParser::EvalValue MathParser::evalExprScalar(
 
 bool MathParser::checkUnevaluatedCallShapes(EvalContext& ctx, const Expr& e) const {
   // Explicit heap stack: an unevaluated iif arm can be a deep tower (/analyze, host stack).
-  // Soft-cap slots mirror Basic NestEval yield-off charging for nested spans.
+  // Soft-cap slots mirror Basic unselected-arm EXPR nest charging.
   struct Item {
     const Expr* expr = nullptr;
     bool childrenDone = false;

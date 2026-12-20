@@ -29,6 +29,7 @@ Read on demand:
 | Before first edit, and after each successful multi-stage / cluster stage (stage checkpoints) | `.cursor/skills/internal-mathparser-protect-workspace/SKILL.md` |
 | Planning or reviewing behavior, including a defect found during the refactor | `.cursor/skills/mathparser-add-or-fix/flows/raise-concerns.md` |
 | Editing helpers / int metadata / string constants / non-finite handling | `.cursor/skills/mathparser-add-or-fix/flows/coding-standards.md` |
+| Analyzing or changing compile/eval hot path, nest/stack, AST teardown, value layout, allocations, PerfHotPath, or memory cost | `.cursor/skills/mathparser-add-or-fix/flows/hot-path-and-memory.md` |
 | Analyzing, verifying, testing, correcting, optimizing, refactoring, or changing a user-defined function or a lambda (either surface, including a shared body or parameter helper) | `.cursor/skills/mathparser-add-or-fix/flows/user-functions-and-lambdas.md` |
 | Editing `cpp/MathParser.hpp` / `.cpp`, or moving C++ functions off `MathParser` | `.cursor/skills/mathparser-add-or-fix/flows/cpp-class-design.md` |
 | Changing real/complex operator or builtin paths | `.cursor/skills/mathparser-add-or-fix/flows/complex-support.md` |
@@ -58,7 +59,7 @@ All of it within the hard constraints below.
 - No UB; keep Basic/C++ parity; string constants per coding-standards.
 - ASCII rule: comments in source/header/test files use only bytes `\x00-\x7F` (coding-standards / smoke-tests). Replace any non-ASCII character in a comment before finishing.
 - Line endings: keep each file's existing newline sequence; restore a mismatch without rewriting line bytes (coding-standards "Line endings").
-- No runtime slowdown: avoid extra allocations/copies on hot paths. Do not replace iterator-style walks with eager flattening unless semantics require it.
+- No runtime slowdown: avoid extra allocations/copies on hot paths. Do not replace iterator-style walks with eager flattening unless semantics require it. Start from `hot-path-and-memory.md` (applied optimizations, remaining ideas, Basic/C++ map). Keep that file current when a mapped path changes.
 - If the user approved a behavior change on a touched operator/builtin path, apply the coding-standards non-finite rule and lock it with tests.
 
 ## Refactor workflow
@@ -66,7 +67,7 @@ All of it within the hard constraints below.
 1. Protect-workspace before the first edit.
 2. Inventory duplicates and design smells (impact / risk / testability); report existing-architecture opportunities per design-practices.
 3. Choose helper strategy (reuse → extend → narrow new helper) per coding-standards, cpp-class-design, and design-practices (apply suitable patterns to new helpers/paths automatically).
-4. Preserve efficiency: single-pass walks, pre-count + one allocation, scratch-buffer reuse in C++, no extra hot-path temps. For hot-path clusters, record a perf baseline before the first edit and compare after (build-gates "Performance").
+4. Preserve efficiency: single-pass walks, pre-count + one allocation, scratch-buffer reuse in C++, no extra hot-path temps. Load `hot-path-and-memory.md` first. For hot-path clusters, record a perf baseline before the first edit and compare after (build-gates "Performance").
 5. Apply one logical cluster at a time. Between clusters, compile the side you touched when practical (build-gates compile, error and warning discipline on a failure or any new warning). After a cluster succeeds and more clusters remain, take a protect-workspace **stage checkpoint** of the files that cluster completed (importance/completeness — not mid-cluster, not every tiny edit).
 6. Remove dead code only when unused/unreachable/superseded is confirmed; otherwise list it as a candidate.
 7. Mirror and reflect via the parity skill, then run the required build-gates once for the final diff; all of them must pass before completion, with no new compiler warning and a clean C++ analyze gate (build-gates "Warnings").

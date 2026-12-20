@@ -52,6 +52,7 @@ Ask concise clarifying questions if ambiguous.
 | Adds a builtin **constant** | `.cursor/skills/mathparser-add-or-fix/flows/implement-constant.md` |
 | Fixes a defect / changes existing results or errors | `.cursor/skills/mathparser-add-or-fix/flows/fix-behavior.md` |
 | Edits Basic/C++ parser **implementation** | `.cursor/skills/mathparser-add-or-fix/flows/coding-standards.md` |
+| Analyzes or changes compile/eval hot path, nest/stack, AST teardown, value layout, allocations, PerfHotPath, or memory cost | `.cursor/skills/mathparser-add-or-fix/flows/hot-path-and-memory.md` |
 | Edits `cpp/MathParser.hpp` / `.cpp` shape, helpers, or builtin routing | `.cursor/skills/mathparser-add-or-fix/flows/cpp-class-design.md` |
 | Touches complex flag / Cartesian builtins / real↔complex paths, or code under `#if SMARTMATH_*` | `.cursor/skills/mathparser-add-or-fix/flows/complex-support.md` |
 | Authors or reviews smoke / stress / parity **expectations**, or any test fails | `.cursor/skills/mathparser-add-or-fix/flows/smoke-tests.md` (stress cases go only in `tests/StressTest_MathParser.bas` and `cpp/tests/StressTests_MathParser.cpp`) |
@@ -92,6 +93,7 @@ Follow in order. Skip a step only when its trigger does not apply.
 - User-function and lambda work covered both surfaces through the shared helpers (user-functions-and-lambdas flow).
 - No unrelated behavior changes; C++ artifacts under `cpp/` only.
 - C++ additions follow cpp-class-design; Basic structure is unchanged.
+- Hot-path, nest/stack, teardown, or memory-layout changes kept `hot-path-and-memory.md` current when the map would otherwise mislead.
 
 ## Response Format For Completion
 

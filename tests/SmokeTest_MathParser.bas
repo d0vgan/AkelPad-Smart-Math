@@ -5,6 +5,7 @@
 #include "..\tools\complex_coverage_generated.bas"
 #include "..\tools\smoke_parity_append_generated.bas"
 #include once "WidthGenericDecimal.bi"
+#include once "HostStackConsume.bi"
 
 type SmokeCase
   expr as String
@@ -7950,4 +7951,4 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   end if
 end sub
 
-Main()
+RunMainAfterHostStackConsume()
