@@ -2161,13 +2161,6 @@ std::size_t countFlattenedScalarCapacity(const EvalValue* args, std::size_t argc
   return total;
 }
 
-bool flattenArgs(const std::vector<EvalValue>& args, std::vector<SmFloat>& out) {
-  out.clear();
-  out.reserve(countFlattenedScalarCapacity(args.data(), args.size()));
-  forEachCallArgScalarValues(args, [&](const EvalValue::ScalarValue& sv) { out.emplace_back(sv.scalar); });
-  return !out.empty();
-}
-
 // Flattens argc values starting at args without copying them into a temporary vector first.
 bool flattenArgsToScalars(const EvalValue* args, std::size_t argc, std::vector<EvalValue>& out) {
   out.clear();
@@ -4301,6 +4294,58 @@ SmUInt uniqueHashKeyForTimeDomain(const UniqueScalarValue& sv, bool supportTime)
   return uniqueHashKeyMix(uniqueHashKeyFromRealScalar(sv), static_cast<SmUInt>(0x6a09e667u));
 }
 
+// One hashed unique walk. KeyOf picks the domain key; small real keys skip compare.
+template <typename Key, typename Hash, typename KeyOf, typename Cmp>
+void dedupUniqueHashedWalk(
+    std::vector<UniqueEvalValue>& values,
+    bool supportTime,
+    bool allowSmallRealShortcut,
+    KeyOf&& keyOf,
+    Cmp&& cmpScalar) {
+  bool seenNan = false;
+  std::unordered_map<Key, std::vector<std::size_t>, Hash> buckets;
+  buckets.reserve(values.size() * 2 + 1);
+  std::vector<UniqueEvalValue> out;
+  out.reserve(values.size());
+  for (const auto& ev : values) {
+    if (uniqueIsNanBearing(ev)) {
+      // unique keeps one NaN. nan != nan remains false.
+      if (!seenNan) {
+        seenNan = true;
+        out.push_back(ev);
+      }
+      continue;
+    }
+    const Key key = keyOf(ev);
+    const bool smallKey =
+        allowSmallRealShortcut &&
+        std::fabs(ev.scalarValue.scalar) < smartmath::kMaxExactIntFromFloat;
+    std::vector<std::size_t>& bucket = buckets[key];
+    bool seen = false;
+    for (const std::size_t prevIdx : bucket) {
+      // A time and a number stay distinct even when compare treats the number as seconds.
+      if (scalarValueIsTime(ev.scalarValue, supportTime) !=
+          scalarValueIsTime(out[prevIdx].scalarValue, supportTime)) {
+        continue;
+      }
+      if (allowSmallRealShortcut && smallKey) {
+        seen = true;
+        break;
+      }
+      int cmpDup = 0;
+      if (cmpScalar(ev.scalarValue, out[prevIdx].scalarValue, cmpDup) && cmpDup == 0) {
+        seen = true;
+        break;
+      }
+    }
+    if (!seen) {
+      bucket.push_back(out.size());
+      out.push_back(ev);
+    }
+  }
+  values = std::move(out);
+}
+
 // Cmp: (sa, sb, cmpOut) -> bool; sets cmpOut; true when compare succeeded for unique equality.
 template <typename Cmp>
 void dedupUniqueInPlace(
@@ -4308,7 +4353,6 @@ void dedupUniqueInPlace(
     bool supportComplex,
     bool supportTime,
     Cmp&& cmpScalar) {
-  bool seenNan = false;
 #if SMARTMATH_COMPLEX_NUMBERS
   bool useComplexDedup = false;
   if (supportComplex) {
@@ -4332,40 +4376,13 @@ void dedupUniqueInPlace(
             k.re ^ (k.im + static_cast<SmUInt>(0x9e3779b9u) + (k.re << 6) + (k.re >> 2)));
       }
     };
-    std::unordered_map<CartesianKey, std::vector<std::size_t>, CartesianKeyHash> buckets;
-    buckets.reserve(values.size() * 2 + 1);
-    std::vector<UniqueEvalValue> out;
-    out.reserve(values.size());
-    for (const auto& ev : values) {
-      if (uniqueIsNanBearing(ev)) {
-        if (!seenNan) {
-          seenNan = true;
-          out.push_back(ev);
-        }
-        continue;
-      }
-      const CartesianKey key{uniqueHashKeyFromRealScalar(ev.scalarValue),
-                             uniqueHashKeyFromImagScalar(ev.scalarValue)};
-      std::vector<std::size_t>& bucket = buckets[key];
-      bool seen = false;
-      for (const std::size_t prevIdx : bucket) {
-        // A time and a number stay distinct even when compare treats the number as seconds.
-        if (scalarValueIsTime(ev.scalarValue, supportTime) !=
-            scalarValueIsTime(out[prevIdx].scalarValue, supportTime)) {
-          continue;
-        }
-        int cmpDup = 0;
-        if (cmpScalar(ev.scalarValue, out[prevIdx].scalarValue, cmpDup) && cmpDup == 0) {
-          seen = true;
-          break;
-        }
-      }
-      if (!seen) {
-        bucket.push_back(out.size());
-        out.push_back(ev);
-      }
-    }
-    values = std::move(out);
+    dedupUniqueHashedWalk<CartesianKey, CartesianKeyHash>(
+        values, supportTime, false,
+        [](const UniqueEvalValue& ev) {
+          return CartesianKey{uniqueHashKeyFromRealScalar(ev.scalarValue),
+                              uniqueHashKeyFromImagScalar(ev.scalarValue)};
+        },
+        cmpScalar);
     return;
   }
 #else
@@ -4382,47 +4399,13 @@ void dedupUniqueInPlace(
     }
   }
 #endif
-  std::unordered_map<SmUInt, std::vector<std::size_t>> buckets;
-  buckets.reserve(values.size() * 2 + 1);
-  std::vector<UniqueEvalValue> out;
-  out.reserve(values.size());
-  for (const auto& ev : values) {
-    if (uniqueIsNanBearing(ev)) {
-      // unique keeps one NaN. nan != nan remains false.
-      if (!seenNan) {
-        seenNan = true;
-        out.push_back(ev);
-      }
-      continue;
-    }
-    const SmFloat v = ev.scalarValue.scalar;
-    const SmUInt key = useTimeDedup ? uniqueHashKeyForTimeDomain(ev.scalarValue, supportTime)
-                                    : uniqueHashKeyFromScalarValue(ev.scalarValue, false, supportTime);
-    const bool smallKey = !useTimeDedup && std::fabs(v) < smartmath::kMaxExactIntFromFloat;
-    std::vector<std::size_t>& bucket = buckets[key];
-    bool seen = false;
-    for (const std::size_t prevIdx : bucket) {
-      // A time and a number stay distinct. Same-kind hits confirm with compare.
-      if (scalarValueIsTime(ev.scalarValue, supportTime) !=
-          scalarValueIsTime(out[prevIdx].scalarValue, supportTime)) {
-        continue;
-      }
-      if (!useTimeDedup && smallKey) {
-        seen = true;
-        break;
-      }
-      int cmpDup = 0;
-      if (cmpScalar(ev.scalarValue, out[prevIdx].scalarValue, cmpDup) && cmpDup == 0) {
-        seen = true;
-        break;
-      }
-    }
-    if (!seen) {
-      bucket.push_back(out.size());
-      out.push_back(ev);
-    }
-  }
-  values = std::move(out);
+  dedupUniqueHashedWalk<SmUInt, std::hash<SmUInt>>(
+      values, supportTime, !useTimeDedup,
+      [useTimeDedup, supportTime](const UniqueEvalValue& ev) {
+        return useTimeDedup ? uniqueHashKeyForTimeDomain(ev.scalarValue, supportTime)
+                            : uniqueHashKeyFromScalarValue(ev.scalarValue, false, supportTime);
+      },
+      cmpScalar);
 }
 
 // Stable like Python's sorted(): equal values (1 and 1.0, 0 and -0) keep their input order.
@@ -8796,32 +8779,12 @@ bool lambdaBodyConsume(
   int g = 0;
   while (*ctx.p) {
     const char c = *ctx.p;
-    if (g == 0) {
-      switch (stop) {
-        case smartmath_internal::LambdaBodyStop::WrappedParenClose:
-          if (c == ')') {
-            break;
-          }
-          break;
-        case smartmath_internal::LambdaBodyStop::ArgDelim:
-          if ((c == ',' || c == ')') && lambdaArgStart != nullptr &&
-              netRoundParenDepthBetween(lambdaArgStart, ctx.p) == 0) {
-            break;
-          }
-          break;
-        case smartmath_internal::LambdaBodyStop::TopLevelSemicolonOrEof:
-          if (c == ';') {
-            break;
-          }
-          break;
-      }
-      if (g == 0 &&
-          ((stop == smartmath_internal::LambdaBodyStop::WrappedParenClose && c == ')') ||
-           (stop == smartmath_internal::LambdaBodyStop::TopLevelSemicolonOrEof && c == ';') ||
-           (stop == smartmath_internal::LambdaBodyStop::ArgDelim && (c == ',' || c == ')') &&
-            lambdaArgStart != nullptr && netRoundParenDepthBetween(lambdaArgStart, ctx.p) == 0))) {
-        break;
-      }
+    if (g == 0 &&
+        ((stop == smartmath_internal::LambdaBodyStop::WrappedParenClose && c == ')') ||
+         (stop == smartmath_internal::LambdaBodyStop::TopLevelSemicolonOrEof && c == ';') ||
+         (stop == smartmath_internal::LambdaBodyStop::ArgDelim && (c == ',' || c == ')') &&
+          lambdaArgStart != nullptr && netRoundParenDepthBetween(lambdaArgStart, ctx.p) == 0))) {
+      break;
     }
     switch (c) {
       case '(':
@@ -13496,7 +13459,7 @@ bool MathParser::sortbyStableSortIndicesFromKeys(
 bool MathParser::tryBuiltinRatioScalar(EvalContext& ctx, const EvalValue::ScalarValue& sv, EvalValue& outV) const {
 #if SMARTMATH_TIME_VALUES
   if (scalarValueIsTime(sv, getSupportTimeValues())) {
-    ctx.parseError = true;
+    ctx.fail(ParseErrorId::IncompatibleOperands);
     return false;
   }
 #endif
@@ -13510,7 +13473,7 @@ bool MathParser::tryBuiltinRatioScalar(EvalContext& ctx, const EvalValue::Scalar
         return true;
       }
     }
-    ctx.parseError = true;
+    ctx.fail(ParseErrorId::IncompatibleOperands);
     return false;
   }
 #if SMARTMATH_COMPLEX_NUMBERS
@@ -13520,7 +13483,7 @@ bool MathParser::tryBuiltinRatioScalar(EvalContext& ctx, const EvalValue::Scalar
       return true;
     }
     if (std::isinf(ai)) {
-      ctx.parseError = true;
+      ctx.fail(ParseErrorId::IncompatibleOperands);
       return false;
     }
   }
@@ -13547,7 +13510,7 @@ bool MathParser::tryBuiltinRatioScalar(EvalContext& ctx, const EvalValue::Scalar
       scalarApplyExactSmIntPart(outV.scalarValue, true, sv.imagExactInt);
     } else if (std::fabs(ai) >= RATIO_APPROX_EPS * aiScale && std::fabs(ai) <= kMaxExactIntFromFloat) {
       if (!tryApproximateRational(ai, numI, denI)) {
-        ctx.parseError = true;
+        ctx.fail(ParseErrorId::IncompatibleOperands);
         return false;
       }
       scalarApplyReducedRationalPart(outV.scalarValue, true, numI, denI);
@@ -13556,7 +13519,7 @@ bool MathParser::tryBuiltinRatioScalar(EvalContext& ctx, const EvalValue::Scalar
       scalarApplyExactSmIntPart(outV.scalarValue, false, numR);
     } else if (std::fabs(ar) >= RATIO_APPROX_EPS * arScale && std::fabs(ar) <= kMaxExactIntFromFloat) {
       if (!tryApproximateRational(ar, numR, denR)) {
-        ctx.parseError = true;
+        ctx.fail(ParseErrorId::IncompatibleOperands);
         return false;
       }
       scalarApplyReducedRationalPart(outV.scalarValue, false, numR, denR);
@@ -13601,7 +13564,7 @@ bool MathParser::tryBuiltinRatioScalar(EvalContext& ctx, const EvalValue::Scalar
   SmInt num = 0;
   SmUInt den = 1;
   if (!tryApproximateRational(ar, num, den)) {
-    ctx.parseError = true;
+    ctx.fail(ParseErrorId::IncompatibleOperands);
     return false;
   }
   if (den == 1u) {

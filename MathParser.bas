@@ -36,32 +36,39 @@ private function ResolveCdeclLibm(byref symbol as string) as any ptr
   return dylibsymbol(h, symbol)
 end function
 
-private function LibSin(byval x as SmFloat) as SmFloat
-  static fn as function cdecl(byval as double) as double = 0
-  static resolveFailed as Boolean = FALSE
-  if fn = 0 andalso resolveFailed = FALSE then
-    fn = ResolveCdeclLibm("sin")
-    if fn = 0 then resolveFailed = TRUE
+private function LibUnaryLibm(byval x as SmFloat, byval which as Integer) as SmFloat
+  static fnSin as function cdecl(byval as double) as double = 0
+  static fnCos as function cdecl(byval as double) as double = 0
+  static sinFailed as Boolean = FALSE
+  static cosFailed as Boolean = FALSE
+  if which = 0 then
+    if fnSin = 0 andalso sinFailed = FALSE then
+      fnSin = ResolveCdeclLibm("sin")
+      if fnSin = 0 then sinFailed = TRUE
+    end if
+    if fnSin = 0 then
+      FailCrtLibmResolve()
+      return MakeNaN()
+    end if
+    return fnSin(x)
   end if
-  if fn = 0 then
+  if fnCos = 0 andalso cosFailed = FALSE then
+    fnCos = ResolveCdeclLibm("cos")
+    if fnCos = 0 then cosFailed = TRUE
+  end if
+  if fnCos = 0 then
     FailCrtLibmResolve()
     return MakeNaN()
   end if
-  return fn(x)
+  return fnCos(x)
+end function
+
+private function LibSin(byval x as SmFloat) as SmFloat
+  return LibUnaryLibm(x, 0)
 end function
 
 private function LibCos(byval x as SmFloat) as SmFloat
-  static fn as function cdecl(byval as double) as double = 0
-  static resolveFailed as Boolean = FALSE
-  if fn = 0 andalso resolveFailed = FALSE then
-    fn = ResolveCdeclLibm("cos")
-    if fn = 0 then resolveFailed = TRUE
-  end if
-  if fn = 0 then
-    FailCrtLibmResolve()
-    return MakeNaN()
-  end if
-  return fn(x)
+  return LibUnaryLibm(x, 1)
 end function
 '' SM_FIXED_WIDTH_END
 
@@ -1881,11 +1888,6 @@ end sub
 private function HasBuiltinFlag(byval id as Integer, byval flagMask as UInteger) as Boolean
   if id < 0 orelse id >= FUNC__COUNT then return FALSE
   return (K_BUILTIN_META_ROWS(id).flags and flagMask) <> 0u
-end function
-
-private function IsUnaryBuiltin(byref fn as String) as Boolean
-  dim id as Integer = TryFindBuiltinFunctionId(fn)
-  return HasBuiltinFlag(id, BUILTIN_FLAG_UNARY)
 end function
 
 private function GetBuiltinHintKind(byval id as Integer) as BuiltinHintKind
@@ -6513,11 +6515,16 @@ private function ApplyClampScalar(byref sv as ScalarValue, byref minSv as Scalar
   return TRUE
 end function
 
+private const MAP_UNARY_KIND_BUILTIN as Integer = 1
+private const MAP_UNARY_KIND_CLAMP as Integer = 2
+private const MAP_UNARY_KIND_TIME as Integer = 3
+private const MAP_UNARY_KIND_FACTORIAL as Integer = 4
+
 declare function MapUnaryOverValue(byval mapKind as Integer, byval fnId as Integer, byref inV as EvalValue, byref minSv as ScalarValue, byref maxSv as ScalarValue, byref fnName as String, byref outV as EvalValue) as Boolean
 
 private function MapClampOverValue(byref valueV as EvalValue, byref minSv as ScalarValue, byref maxSv as ScalarValue, byref outV as EvalValue) as Boolean
   dim unusedName as String = ""
-  return MapUnaryOverValue(2, 0, valueV, minSv, maxSv, unusedName, outV)
+  return MapUnaryOverValue(MAP_UNARY_KIND_CLAMP, 0, valueV, minSv, maxSv, unusedName, outV)
 end function
 
 private function ApplyClamp(byref valueV as EvalValue, byref minV as EvalValue, byref maxV as EvalValue, byref outV as EvalValue) as Boolean
@@ -7388,18 +7395,18 @@ end function
 
 private function ApplyUnaryMapScalar(byval mapKind as Integer, byval fnId as Integer, byref sv as ScalarValue, byref minSv as ScalarValue, byref maxSv as ScalarValue, byref fnName as String, byref outV as EvalValue) as Boolean
   select case mapKind
-    case 1
+    case MAP_UNARY_KIND_BUILTIN
       return ApplyUnaryBuiltin(fnId, sv, outV)
-    case 2
+    case MAP_UNARY_KIND_CLAMP
       return ApplyClampScalar(sv, minSv, maxSv, outV)
-    case 3
+    case MAP_UNARY_KIND_TIME
       if ScalarIsTime(sv) = FALSE then
         SetParseError(fnName & FB_STR_TIME_EXPECTS_TIME_ARG)
         return FALSE
       end if
       ValueFromTimeMs(TimeTotalMsFromScalarValue(sv), fnId, outV)
       return TRUE
-    case 4
+    case MAP_UNARY_KIND_FACTORIAL
       dim elem as EvalValue
       EvalScalarFromScalarValue(sv, elem)
       return TryApplyFactorial(elem, outV)
@@ -7426,7 +7433,7 @@ private function MapUnaryEvalValueById(byval fnId as Integer, byref inV as EvalV
   dim unusedMin as ScalarValue
   dim unusedMax as ScalarValue
   dim unusedName as String = ""
-  return MapUnaryOverValue(1, fnId, inV, unusedMin, unusedMax, unusedName, outV)
+  return MapUnaryOverValue(MAP_UNARY_KIND_BUILTIN, fnId, inV, unusedMin, unusedMax, unusedName, outV)
 end function
 
 private sub ValueFromTimeMs(byval ms as SmInt, byval fnId as Integer, byref outV as EvalValue)
@@ -7447,8 +7454,7 @@ end sub
 private function MapTimeUnitOverArray(byref fnName as String, byref arrV as EvalValue, byval fnId as Integer, byref outV as EvalValue) as Boolean
   dim unusedMin as ScalarValue
   dim unusedMax as ScalarValue
-  if MapUnaryOverValue(3, fnId, arrV, unusedMin, unusedMax, fnName, outV) then return TRUE
-  return TRUE
+  return MapUnaryOverValue(MAP_UNARY_KIND_TIME, fnId, arrV, unusedMin, unusedMax, fnName, outV)
 end function
 
 private function TryNormalizeUnaryScalarInput(byref inV as EvalValue, byref outScalarV as EvalValue) as Boolean
@@ -9281,31 +9287,6 @@ private function CountFlattenedArgs(args() as EvalValue) as Integer
   return count
 end function
 
-private function CollectArgsAsFlat(args() as EvalValue, flat() as SmFloat) as Integer
-  dim count as Integer = CountFlattenedArgs(args())
-  if count <= 0 then return 0
-  redim flat(0 to count - 1)
-
-  dim flatPos as Integer = 0
-  dim argIdx as Integer = lbound(args)
-  dim elemIdx as Integer = -1
-  dim item as SmFloat
-  while ArgScalarWalkNext(args(), argIdx, elemIdx, item)
-    flat(flatPos) = item
-    flatPos += 1
-  wend
-  return count
-end function
-
-private function CollectRequiredArgsAsFlat(args() as EvalValue, flat() as SmFloat, byref fnName as String) as Integer
-  dim count as Integer = CollectArgsAsFlat(args(), flat())
-  if count <= 0 then
-    SetAtLeastOneArgError(fnName)
-    return 0
-  end if
-  return count
-end function
-
 private function CollectArgsAsScalarValues(args() as EvalValue, vals() as ScalarValue) as Integer
   dim count as Integer = CountFlattenedArgs(args())
   if count <= 0 then return 0
@@ -9741,21 +9722,41 @@ private function NetRoundParenDepthBetween(byval lo as ZString ptr, byval hiEx a
   return d
 end function
 
+private sub CopyStreamSpanToString(byval startP as ZString ptr, byval endP as ZString ptr, byref dst as String)
+  dim n as Integer = endP - startP
+  if n <= 0 then
+    dst = ""
+    exit sub
+  end if
+  dst = Space(n)
+  memcpy(StrPtr(dst), startP, n)
+end sub
+
 private function LambdaBodyTake(byref body as string, byval stopMode as Integer, byval lambdaArgStart as ZString ptr) as Boolean
   body = ""
+  dim startP as ZString ptr = gSession.pStream
   dim g as Integer = 0
   while gSession.pStream[0] <> CHAR_NUL
     dim cu as UByte = gSession.pStream[0]
     if g = 0 then
       select case stopMode
       case LAMBDA_BODY_UNTIL_RPAREN
-        if cu = CHAR_RPAREN then return TRUE
+        if cu = CHAR_RPAREN then
+          CopyStreamSpanToString(startP, gSession.pStream, body)
+          return TRUE
+        end if
       case LAMBDA_BODY_UNTIL_ARG_DELIM
         if (cu = CHAR_COMMA orelse cu = CHAR_RPAREN) andalso lambdaArgStart <> 0 then
-          if NetRoundParenDepthBetween(lambdaArgStart, gSession.pStream) = 0 then return TRUE
+          if NetRoundParenDepthBetween(lambdaArgStart, gSession.pStream) = 0 then
+            CopyStreamSpanToString(startP, gSession.pStream, body)
+            return TRUE
+          end if
         end if
       case LAMBDA_BODY_UNTIL_SEMICOLON_EOF
-        if cu = CHAR_SEMICOLON then return TRUE
+        if cu = CHAR_SEMICOLON then
+          CopyStreamSpanToString(startP, gSession.pStream, body)
+          return TRUE
+        end if
       end select
     end if
     select case cu
@@ -9763,11 +9764,14 @@ private function LambdaBodyTake(byref body as string, byval stopMode as Integer,
       g += 1
     case CHAR_RPAREN, CHAR_RBRACKET, CHAR_RBRACE
       g -= 1
-      if g < 0 then return FALSE
+      if g < 0 then
+        CopyStreamSpanToString(startP, gSession.pStream, body)
+        return FALSE
+      end if
     end select
-    body &= chr(cu)
     gSession.pStream += 1
   wend
+  CopyStreamSpanToString(startP, gSession.pStream, body)
   return (stopMode = LAMBDA_BODY_UNTIL_SEMICOLON_EOF) _
       orelse (stopMode = LAMBDA_BODY_UNTIL_ARG_DELIM)
 end function
@@ -11189,7 +11193,7 @@ private function TryMapFactorialIntegerArray(byref arrV as EvalValue, byref outV
   dim unusedMin as ScalarValue
   dim unusedMax as ScalarValue
   dim unusedName as String = ""
-  return MapUnaryOverValue(4, FUNC_FACT, arrV, unusedMin, unusedMax, unusedName, outV)
+  return MapUnaryOverValue(MAP_UNARY_KIND_FACTORIAL, FUNC_FACT, arrV, unusedMin, unusedMax, unusedName, outV)
 end function
 
 ' Returns: 1 if outV has final passthrough result; 0 if vals()/c are collected; -1 on error (gSession.parseError set).
@@ -11793,15 +11797,11 @@ private function TryBuiltinDispatchWithComplex(byval fnId as Integer, byref fnNa
   end if
   if IsBuiltinAggregateFnId(fnId) then return FALSE
 
-  select case fnId
-    case FUNC_MIN, FUNC_MAX, FUNC_SORT, FUNC_MEDIAN, FUNC_VARIANCE, FUNC_STDDEV
-      SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
-      return TRUE
-    case FUNC_REVERSE, FUNC_UNIQUE, FUNC_UNPACK, FUNC_FLAT, FUNC_REPEAT, FUNC_RANGE, FUNC_LEN
-      return FALSE
-    case else
-      return FALSE
-  end select
+  if fnId = FUNC_SORT then
+    SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
+    return TRUE
+  end if
+  return FALSE
 end function
 
 private function TryBuiltinDispatchWithTime(byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
@@ -11821,7 +11821,8 @@ private function TryBuiltinDispatchWithTime(byval fnId as Integer, byref fnName 
       ValueFromTimeMs(TimeTotalMsFromScalarValue(args(0).scalarValue), fnId, outV)
       return TRUE
     elseif args(0).kind = VK_ARRAY then
-      return MapTimeUnitOverArray(fnName, args(0), fnId, outV)
+      MapTimeUnitOverArray(fnName, args(0), fnId, outV)
+      return TRUE
     else
       SetParseError(fnName & FB_STR_TIME_EXPECTS_TIME_ARG)
       return TRUE
@@ -12155,25 +12156,38 @@ end function
 
 private function TryDispatchBuiltinCall(byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
   dim fn as String = lcase(fnName)
+  ' Domain guards stay first: time, then aggregates (including complex/time folds), then complex rejects.
   if TryBuiltinDispatchWithTime(fnId, fnName, args(), outV) then return TRUE
   if TryEvaluateBuiltinAggregate(fnId, fnName, args(), outV) then return TRUE
   if TryBuiltinDispatchWithComplex(fnId, fnName, args(), outV) then return TRUE
-  if TryHandleBuiltinRange(fnId, fnName, args(), outV) then return TRUE
-  if TryHandleBuiltinRepeat(fnId, fnName, args(), outV) then return TRUE
-  if TryHandleBuiltinArrayTransform(fnId, fnName, args(), outV) then return TRUE
-  if TryHandleBuiltinScalarBinary(fnId, fnName, args(), outV) then return TRUE
-  if TryHandleBuiltinSpecialScalars(fnId, fn, fnName, args(), outV) then return TRUE
-  if TryHandleBuiltinBaseFormat(fnId, fnName, args(), outV) then return TRUE
-  if (fnId = FUNC_POLAR) orelse (fnId = FUNC_CART) then
-    TryBuiltinPolarCart(fnId, fnName, args(), outV)
-    return TRUE
-  end if
-  if TryHandleBuiltinDegRad(fnId, fn, fnName, args(), outV) then return TRUE
-  if IsUnaryBuiltin(fnName) then
-    if ApplyUnaryFunction(fn, args(0), outV) = FALSE then SetNumericErrorInFunction(fnName)
-    return TRUE
-  end if
-  return FALSE
+
+  select case GetBuiltinCategory(fnId)
+    case BC_RANGE
+      return TryHandleBuiltinRange(fnId, fnName, args(), outV)
+    case BC_REPEAT
+      return TryHandleBuiltinRepeat(fnId, fnName, args(), outV)
+    case BC_ARRAY_TRANSFORM
+      return TryHandleBuiltinArrayTransform(fnId, fnName, args(), outV)
+    case BC_POW, BC_LOG, BC_MOD
+      return TryHandleBuiltinScalarBinary(fnId, fnName, args(), outV)
+    case BC_SCALAR_BINARY
+      if TryHandleBuiltinScalarBinary(fnId, fnName, args(), outV) then return TRUE
+      return TryHandleBuiltinSpecialScalars(fnId, fn, fnName, args(), outV)
+    case BC_FACTORIAL, BC_FACTORINT, BC_RAND
+      return TryHandleBuiltinSpecialScalars(fnId, fn, fnName, args(), outV)
+    case BC_BASE_FORMAT
+      return TryHandleBuiltinBaseFormat(fnId, fnName, args(), outV)
+    case BC_POLAR_CART
+      TryBuiltinPolarCart(fnId, fnName, args(), outV)
+      return TRUE
+    case BC_DEG_RAD
+      return TryHandleBuiltinDegRad(fnId, fn, fnName, args(), outV)
+    case BC_UNARY_MATH
+      if ApplyUnaryFunction(fn, args(0), outV) = FALSE then SetNumericErrorInFunction(fnName)
+      return TRUE
+    case else
+      return FALSE
+  end select
 end function
 
 private function ParseIifArgSpans(spanStart() as ZString ptr, byref spanCount as Integer, byval validateFrags as Boolean) as Boolean
