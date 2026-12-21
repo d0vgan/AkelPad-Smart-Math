@@ -3145,6 +3145,185 @@ std::vector<TestCase> buildRegressionCases() {
 #endif
                 return true;
               }});
+  t.push_back({"regression/unknown variable list stays unique on callable reparse", [](std::string& why) {
+                MathParser p;
+                const auto expectUnknownList = [&](const std::string& expr) {
+                  p.parseAndEvaluate(expr);
+                  const std::string err = p.getError();
+                  if (err.find("unknown variable: aaa, bbb") == std::string::npos) {
+                    why = expr + " error got \"" + err + "\"";
+                    return false;
+                  }
+                  if (err.find("bbb, bbb") != std::string::npos) {
+                    why = expr + " duplicated a later unknown name: \"" + err + "\"";
+                    return false;
+                  }
+                  return true;
+                };
+                p.parseAndEvaluate("uniqg(x,y)=(x,y)");
+                if (!p.getError().empty()) {
+                  why = "define uniqg: " + p.getError();
+                  return false;
+                }
+                if (!expectUnknownList("uniqg(aaa,bbb)")) {
+                  return false;
+                }
+#if SMARTMATH_LAMBDA_FUNCTIONS
+                p.parseAndEvaluate("uniqlam=(x,y):(x,y)");
+                if (!p.getError().empty()) {
+                  why = "define uniqlam: " + p.getError();
+                  return false;
+                }
+                if (!expectUnknownList("uniqlam(aaa,bbb)")) {
+                  return false;
+                }
+#endif
+                if (!expectUnknownList("aaa+bbb")) {
+                  return false;
+                }
+#if SMARTMATH_LAMBDA_FUNCTIONS
+                if (!expectUnknownList("sortby((1,2), x:aaa+bbb)")) {
+                  return false;
+                }
+                if (!expectUnknownList("filter((1,2), x:aaa+bbb)")) {
+                  return false;
+                }
+#endif
+                p.parseAndEvaluate("uniqg(gggunk(), hhhunk())");
+                {
+                  const std::string err = p.getError();
+                  if (err.find("unknown function: gggunk, hhhunk") == std::string::npos ||
+                      err.find("hhhunk, hhhunk") != std::string::npos) {
+                    why = "uniqg(gggunk(), hhhunk()) error got \"" + err + "\"";
+                    return false;
+                  }
+                }
+                return true;
+              }});
+  t.push_back({"regression/unknown-variable leftover col 1 is omitted", [](std::string& why) {
+                MathParser p;
+                const auto expectNoCol = [&](const std::string& expr, const std::string& needle) {
+                  p.parseAndEvaluate(expr);
+                  const std::string err = p.getError();
+                  if (err.find(needle) == std::string::npos) {
+                    why = expr + " error got \"" + err + "\"";
+                    return false;
+                  }
+                  if (err.find(" at col ") != std::string::npos) {
+                    why = expr + " still has a leftover column: \"" + err + "\"";
+                    return false;
+                  }
+                  return true;
+                };
+                if (!expectNoCol("1+nnn", "unknown variable: nnn")) {
+                  return false;
+                }
+                if (!expectNoCol("nnn", "unknown variable: nnn")) {
+                  return false;
+                }
+                p.parseAndEvaluate("colg(x,y)=(x,y)");
+                if (!p.getError().empty()) {
+                  why = "define colg: " + p.getError();
+                  return false;
+                }
+                if (!expectNoCol("colg(aaa,bbb)", "unknown variable: aaa, bbb")) {
+                  return false;
+                }
+#if SMARTMATH_TIME_VALUES && SMARTMATH_LAMBDA_FUNCTIONS
+                p.parseAndEvaluate("sortby((1:30,1:00),x:polar+2)");
+                {
+                  const std::string err = p.getError();
+                  if (err.find("unknown variable: polar") == std::string::npos ||
+                      err.find("at col 22") == std::string::npos) {
+                    why = "sortby polar remap lost its column: \"" + err + "\"";
+                    return false;
+                  }
+                }
+#endif
+                p.parseAndEvaluate("polar+123");
+                {
+                  const std::string err = p.getError();
+                  if (err.find("unknown variable: polar") == std::string::npos ||
+                      err.find(" at col ") == std::string::npos) {
+                    why = "polar+123 lost a non-1 unknown-variable column: \"" + err + "\"";
+                    return false;
+                  }
+                }
+#if SMARTMATH_LAMBDA_FUNCTIONS
+                p.parseAndEvaluate("a=(1,2,3)");
+                if (!p.getError().empty()) {
+                  why = "define a: " + p.getError();
+                  return false;
+                }
+                // nnn starts at column 20: filter(sortby(a, x: = 19 characters before nnn.
+                p.parseAndEvaluate("filter(sortby(a, x:nnn),x:x)");
+                {
+                  const std::string err = p.getError();
+                  if (err.find("unknown variable: nnn") == std::string::npos ||
+                      err.find("at col 20") == std::string::npos) {
+                    why = "nested filter/sortby unknown variable lost remap: \"" + err + "\"";
+                    return false;
+                  }
+                }
+                // nnn starts at column 17: filter((1,2), x: = 16 characters before nnn.
+                p.parseAndEvaluate("filter((1,2), x:nnn)");
+                {
+                  const std::string err = p.getError();
+                  if (err.find("unknown variable: nnn") == std::string::npos ||
+                      err.find("at col 17") == std::string::npos) {
+                    why = "filter lambda unknown variable lost remap: \"" + err + "\"";
+                    return false;
+                  }
+                }
+                // nnn starts at column 19: sortby((1,2,3), x: = 18 characters before nnn.
+                p.parseAndEvaluate("sortby((1,2,3), x:nnn)");
+                {
+                  const std::string err = p.getError();
+                  if (err.find("unknown variable: nnn") == std::string::npos ||
+                      err.find("at col 19") == std::string::npos) {
+                    why = "sortby lambda unknown variable lost remap: \"" + err + "\"";
+                    return false;
+                  }
+                }
+#endif
+                if (!expectNoCol("1+unknownFunc(1)", "unknown function: unknownfunc")) {
+                  return false;
+                }
+                p.parseAndEvaluate("qqq(x)=sin+cos");
+                {
+                  const std::string err = p.getError();
+                  const std::size_t firstAt = err.find(" at col ");
+                  if (err.find("unknown variable: sin") == std::string::npos ||
+                      firstAt == std::string::npos ||
+                      err.find(" at col ", firstAt + 1) != std::string::npos) {
+                    why = "qqq(x)=sin+cos location got \"" + err + "\"";
+                    return false;
+                  }
+                }
+#if SMARTMATH_LAMBDA_FUNCTIONS
+                p.parseAndEvaluate("qqqlam=x:sin+cos");
+                {
+                  const std::string err = p.getError();
+                  const std::size_t firstAt = err.find(" at col ");
+                  if (err.find("unknown variable: sin") == std::string::npos ||
+                      firstAt == std::string::npos ||
+                      err.find(" at col ", firstAt + 1) != std::string::npos) {
+                    why = "qqqlam=x:sin+cos location got \"" + err + "\"";
+                    return false;
+                  }
+                }
+#endif
+                p.parseAndEvaluate("*2");
+                {
+                  const std::string err = p.getError();
+                  if (err.find("unexpected token") == std::string::npos ||
+                      err.find("at col 1") == std::string::npos) {
+                    why = "*2 lost its parse column: \"" + err + "\"";
+                    return false;
+                  }
+                }
+                return true;
+              }});
   t.push_back({"regression/array variable and ans on a later line", [](std::string& why) {
                 MathParser p;
                 const auto evalOk = [&](const std::string& expr, const std::string& expected) {

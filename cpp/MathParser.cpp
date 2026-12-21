@@ -1445,8 +1445,10 @@ SmInt bitwiseShiftRightDefined(SmInt value, unsigned int shiftCount) {
 }
 
 void appendUniqueName(std::string& listText, const std::string& n) {
-  const std::string token = std::string(",") + listText + ",";
-  const std::string needle = std::string(",") + n + ",";
+  // The stored list uses STR_COMMA (", "), so the uniqueness fence must use
+  // that same separator. A bare "," fence misses later names and can append them twice.
+  const std::string token = std::string(STR_COMMA) + listText + STR_COMMA;
+  const std::string needle = std::string(STR_COMMA) + n + STR_COMMA;
   if (token.find(needle) != std::string::npos) {
     return;
   }

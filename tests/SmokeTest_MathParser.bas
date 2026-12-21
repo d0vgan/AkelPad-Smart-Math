@@ -5516,6 +5516,322 @@ private sub RunAnsLastSuccessTests()
   print ""
 end sub
 
+'' Unknown-name lists stay unique when a user-function or lambda call reparses its arguments.
+private sub RunUnknownNameUniqueListTests()
+  print "=== unknown-name unique lists ==="
+  dim subPass as Integer = 0
+  dim subFail as Integer = 0
+  dim r as SmFloat
+  dim rt as String
+  dim ia as Boolean
+  dim errText as String
+
+  Parser_ClearVariables()
+  if Parser_TryEvaluateEx("uniqg(x,y)=(x,y)", r, rt, ia) = FALSE then
+    print "[unknown-unique] FAIL: define uniqg err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("uniqg(aaa,bbb)", r, rt, ia) then
+    print "[unknown-unique] FAIL: uniqg(aaa,bbb) expected unknown variable"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    if instr(errText, "unknown variable: aaa, bbb") = 0 orelse instr(errText, "bbb, bbb") > 0 then
+      print "[unknown-unique] FAIL: uniqg(aaa,bbb) -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("uniqlam=(x,y):(x,y)", r, rt, ia) = FALSE then
+    print "[unknown-unique] FAIL: define uniqlam err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("uniqlam(aaa,bbb)", r, rt, ia) then
+    print "[unknown-unique] FAIL: uniqlam(aaa,bbb) expected unknown variable"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    if instr(errText, "unknown variable: aaa, bbb") = 0 orelse instr(errText, "bbb, bbb") > 0 then
+      print "[unknown-unique] FAIL: uniqlam(aaa,bbb) -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("aaa+bbb", r, rt, ia) then
+    print "[unknown-unique] FAIL: aaa+bbb expected unknown variable"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    if instr(errText, "unknown variable: aaa, bbb") = 0 orelse instr(errText, "bbb, bbb") > 0 then
+      print "[unknown-unique] FAIL: aaa+bbb -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("sortby((1,2), x:aaa+bbb)", r, rt, ia) then
+    print "[unknown-unique] FAIL: sortby lambda expected unknown variable"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    if instr(errText, "unknown variable: aaa, bbb") = 0 orelse instr(errText, "bbb, bbb") > 0 then
+      print "[unknown-unique] FAIL: sortby((1,2), x:aaa+bbb) -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("filter((1,2), x:aaa+bbb)", r, rt, ia) then
+    print "[unknown-unique] FAIL: filter lambda expected unknown variable"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    if instr(errText, "unknown variable: aaa, bbb") = 0 orelse instr(errText, "bbb, bbb") > 0 then
+      print "[unknown-unique] FAIL: filter((1,2), x:aaa+bbb) -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("uniqg(gggunk(), hhhunk())", r, rt, ia) then
+    print "[unknown-unique] FAIL: uniqg(gggunk(), hhhunk()) expected unknown function"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    if instr(errText, "unknown function: gggunk, hhhunk") = 0 orelse instr(errText, "hhhunk, hhhunk") > 0 then
+      print "[unknown-unique] FAIL: uniqg(gggunk(), hhhunk()) -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  Parser_ClearVariables()
+  g_passed += subPass
+  g_failed += subFail
+  print "unknown-name unique-list sub-tests: passed " & str(subPass) & ", failed " & str(subFail)
+  print ""
+end sub
+
+'' Leftover col 1 on deferred unknown-variable errors is omitted. Remapped lambda
+'' columns, unknown-function columns, and real parse col 1 stay.
+private sub RunUnknownNameColumnTests()
+  print "=== unknown-name columns ==="
+  dim subPass as Integer = 0
+  dim subFail as Integer = 0
+  dim r as SmFloat
+  dim rt as String
+  dim ia as Boolean
+  dim errText as String
+  dim firstAt as Integer
+
+  Parser_ClearVariables()
+  if Parser_TryEvaluateEx("1+nnn", r, rt, ia) then
+    print "[unknown-col] FAIL: 1+nnn expected unknown variable"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    if instr(errText, "unknown variable: nnn") = 0 orelse instr(errText, "at col") > 0 then
+      print "[unknown-col] FAIL: 1+nnn -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("nnn", r, rt, ia) then
+    print "[unknown-col] FAIL: nnn expected unknown variable"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    if instr(errText, "unknown variable: nnn") = 0 orelse instr(errText, "at col") > 0 then
+      print "[unknown-col] FAIL: nnn -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("colg(x,y)=(x,y)", r, rt, ia) = FALSE then
+    print "[unknown-col] FAIL: define colg err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("colg(aaa,bbb)", r, rt, ia) then
+    print "[unknown-col] FAIL: colg(aaa,bbb) expected unknown variable"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    if instr(errText, "unknown variable: aaa, bbb") = 0 orelse instr(errText, "at col") > 0 then
+      print "[unknown-col] FAIL: colg(aaa,bbb) -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("a=(1,2,3)", r, rt, ia) = FALSE then
+    print "[unknown-col] FAIL: define a err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("filter(sortby(a, x:nnn),x:x)", r, rt, ia) then
+    print "[unknown-col] FAIL: nested filter/sortby expected unknown variable"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    '' nnn starts at column 20: filter(sortby(a, x: is 19 characters.
+    if instr(errText, "unknown variable: nnn") = 0 orelse instr(errText, "at col 20") = 0 then
+      print "[unknown-col] FAIL: filter(sortby(a, x:nnn),x:x) -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("filter((1,2), x:nnn)", r, rt, ia) then
+    print "[unknown-col] FAIL: filter lambda expected unknown variable"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    '' nnn starts at column 17: filter((1,2), x: is 16 characters.
+    if instr(errText, "unknown variable: nnn") = 0 orelse instr(errText, "at col 17") = 0 then
+      print "[unknown-col] FAIL: filter((1,2), x:nnn) -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("sortby((1,2,3), x:nnn)", r, rt, ia) then
+    print "[unknown-col] FAIL: sortby lambda expected unknown variable"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    '' nnn starts at column 19: sortby((1,2,3), x: is 18 characters.
+    if instr(errText, "unknown variable: nnn") = 0 orelse instr(errText, "at col 19") = 0 then
+      print "[unknown-col] FAIL: sortby((1,2,3), x:nnn) -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("sortby((1:30,1:00),x:polar+2)", r, rt, ia) then
+    print "[unknown-col] FAIL: remapped sortby lambda expected unknown variable"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    if instr(errText, "unknown variable: polar") = 0 orelse instr(errText, "at col 22") = 0 then
+      print "[unknown-col] FAIL: sortby polar remap -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("polar+123", r, rt, ia) then
+    print "[unknown-col] FAIL: polar+123 expected unknown variable"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    if instr(errText, "unknown variable: polar") = 0 orelse instr(errText, "at col") = 0 then
+      print "[unknown-col] FAIL: polar+123 lost a non-1 column -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("filter(sortby(a, ggg),x:x)", r, rt, ia) then
+    print "[unknown-col] FAIL: nested unknown function expected error"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    if instr(errText, "unknown function: ggg") = 0 orelse instr(errText, "at col") = 0 then
+      print "[unknown-col] FAIL: filter(sortby(a, ggg),x:x) -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("ggg(1)", r, rt, ia) then
+    print "[unknown-col] FAIL: ggg(1) expected unknown function"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    if instr(errText, "unknown function: ggg") = 0 orelse instr(errText, "at col 1") = 0 then
+      print "[unknown-col] FAIL: ggg(1) -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("*2", r, rt, ia) then
+    print "[unknown-col] FAIL: *2 expected unexpected token"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    if instr(errText, "unexpected token") = 0 orelse instr(errText, "at col 1") = 0 then
+      print "[unknown-col] FAIL: *2 -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("1+unknownFunc(1)", r, rt, ia) then
+    print "[unknown-col] FAIL: 1+unknownFunc(1) expected unknown function"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    if instr(errText, "unknown function: unknownfunc") = 0 orelse instr(errText, "at col") > 0 then
+      print "[unknown-col] FAIL: 1+unknownFunc(1) -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("qqq(x)=sin+cos", r, rt, ia) then
+    print "[unknown-col] FAIL: qqq(x)=sin+cos expected unknown variable"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    firstAt = instr(errText, "at col")
+    if instr(errText, "unknown variable: sin") = 0 orelse firstAt = 0 orelse instr(firstAt + 1, errText, "at col") > 0 orelse instr(errText, "at col 8") = 0 then
+      print "[unknown-col] FAIL: qqq(x)=sin+cos -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("qqqlam=x:sin+cos", r, rt, ia) then
+    print "[unknown-col] FAIL: qqqlam=x:sin+cos expected unknown variable"
+    subFail += 1
+  else
+    errText = Parser_GetLastError()
+    firstAt = instr(errText, "at col")
+    '' sin starts at column 10: qqqlam=x: is 9 characters.
+    if instr(errText, "unknown variable: sin") = 0 orelse firstAt = 0 orelse instr(firstAt + 1, errText, "at col") > 0 orelse instr(errText, "at col 10") = 0 then
+      print "[unknown-col] FAIL: qqqlam=x:sin+cos -> """ & errText & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
+  Parser_ClearVariables()
+  g_passed += subPass
+  g_failed += subFail
+  print "unknown-name column sub-tests: passed " & str(subPass) & ", failed " & str(subFail)
+  print ""
+end sub
+
 '' Exact display: a non-exact float must not look like an exact integer.
 '' Digits from Python: format(4285714285714285.5, '.16g') and format((2**53)*1.1, '.15e').
 private sub RunInexactFloatDisplayTests()
@@ -8329,6 +8645,8 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   RunFilterExactIntegerTests()
   RunConcernRegressionExactTests()
   RunAnsLastSuccessTests()
+  RunUnknownNameUniqueListTests()
+  RunUnknownNameColumnTests()
   RunMaxEvaluationDepthTests()
   RunNestCheapRejectTests()
   RunNestTrampolineMixTests()

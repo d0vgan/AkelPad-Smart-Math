@@ -1289,6 +1289,50 @@ private function StripErrorLocationSuffix(byref errFull as String) as String
   return errFull
 end function
 
+'' Deferred unknown-name errors reuse the restored start cursor, so col 1 is leftover.
+'' Keep remapped lambda columns and any non-1 column. Keep unknown-function col 1
+'' only when that function name actually starts at column 1.
+private function ShouldOmitUnknownVariableColumn(byref msg as String, byval col as Integer) as Boolean
+  if col <> 1 then return FALSE
+  return Left(msg, Len(FB_STR_UNKNOWN_VARIABLE_COLON)) = FB_STR_UNKNOWN_VARIABLE_COLON
+end function
+
+private function FirstUnknownFunctionName(byref msg as String) as String
+  dim rest as String = trim(mid(msg, len(FB_STR_UNKNOWN_FUNCTION_COLON) + 1))
+  dim commaPos as Integer = instr(rest, ",")
+  if commaPos > 0 then rest = trim(left(rest, commaPos - 1))
+  return lcase(trim(StripErrorLocationSuffix(rest)))
+end function
+
+declare function IsIdentChar(byval ch as UByte) as Boolean
+
+private function RootExprStartsWithIdent(byref nam as String) as Boolean
+  if nam = "" then return FALSE
+  dim exprText as String = gSession.rootInputExpr
+  if len(exprText) < len(nam) then return FALSE
+  if lcase(left(exprText, len(nam))) <> nam then return FALSE
+  if len(exprText) > len(nam) then
+    if IsIdentChar(asc(mid(exprText, len(nam) + 1, 1))) then return FALSE
+  end if
+  return TRUE
+end function
+
+private function ShouldOmitUnknownFunctionColumn(byref msg as String, byval col as Integer) as Boolean
+  if col <> 1 then return FALSE
+  if Left(msg, Len(FB_STR_UNKNOWN_FUNCTION_COLON)) <> FB_STR_UNKNOWN_FUNCTION_COLON then return FALSE
+  if RootExprStartsWithIdent(FirstUnknownFunctionName(msg)) then return FALSE
+  return TRUE
+end function
+
+private function ShouldOmitUnknownNameColumn(byref msg as String, byval col as Integer) as Boolean
+  if ShouldOmitUnknownVariableColumn(msg, col) then return TRUE
+  return ShouldOmitUnknownFunctionColumn(msg, col)
+end function
+
+private function ErrorTextAlreadyHasLocation(byref msg as String) as Boolean
+  return instr(msg, FB_STR_AT) > 0
+end function
+
 private sub SetParseErrorAtColumn(byref msg as String, byval col as Integer)
   if gSession.parseError = FALSE then gSession.parseError = TRUE
   if gSession.lastErrorText <> "" then exit sub
@@ -1298,16 +1342,24 @@ private sub SetParseErrorAtColumn(byref msg as String, byval col as Integer)
     gSession.lastErrorText = msg
     exit sub
   end if
+  dim bareMsg as String = msg
+  if ErrorTextAlreadyHasLocation(bareMsg) then
+    bareMsg = StripErrorLocationSuffix(bareMsg)
+  end if
+  if ShouldOmitUnknownNameColumn(bareMsg, col) then
+    gSession.lastErrorText = bareMsg
+    exit sub
+  end if
   dim exprText as String = gSession.rootInputExpr
   if len(exprText) = 0 then exprText = ExprTextForErrorSnippet()
   if len(exprText) = 0 then
-    gSession.lastErrorText = msg
+    gSession.lastErrorText = bareMsg
     exit sub
   end if
   dim locationPart as String = FB_STR_AT
   if Parser_ShowErrorLine then locationPart = locationPart & FB_STR_LINE_1_PREFIX
   locationPart = locationPart & FB_STR_COL & ltrim(str(col)) & FB_STR_COLON
-  gSession.lastErrorText = msg & locationPart & BuildErrorSnippet(col, exprText)
+  gSession.lastErrorText = bareMsg & locationPart & BuildErrorSnippet(col, exprText)
 end sub
 
 private function CurrentParseErrorColumn() as Integer
@@ -1368,6 +1420,11 @@ private sub SetParseError(byref msg as String)
       gSession.lastErrorText = msg
       exit sub
     end if
+    '' Body checks already attached a location. Keep that single location.
+    if ErrorTextAlreadyHasLocation(msg) then
+      gSession.lastErrorText = msg
+      exit sub
+    end if
     dim isExpr as Boolean = (gSession.exprStart <> 0) andalso (gSession.pStream <> 0) andalso (gSession.pStream >= gSession.exprStart)
     ' Attach when the cursor is in gSession.rootInputExpr, or gSession.rootErrorLocationEnabled (same content,
     ' possibly a copy), or multi-stmt Mid with gSession.errorBaseCol > 1. Nested bodies clear the flag.
@@ -1380,7 +1437,12 @@ private sub SetParseError(byref msg as String)
     if attachLoc then
       dim col as Integer = CurrentParseErrorColumn()
       dim exprText as String = ExprTextForErrorSnippet()
-      if len(exprText) = 0 orelse col <= 0 then
+      dim skipLoc as Boolean = FALSE
+      if len(exprText) = 0 orelse col <= 0 then skipLoc = TRUE
+      if skipLoc = FALSE then
+        if ShouldOmitUnknownNameColumn(msg, col) then skipLoc = TRUE
+      end if
+      if skipLoc then
         gSession.lastErrorText = msg
       else
         dim locationPart as String = FB_STR_AT
@@ -1447,8 +1509,10 @@ private sub FailCrtLibmResolve()
 end sub
 
 private sub AppendUniqueName(byref listText as String, byref n as String)
-  dim token as String = "," & listText & ","
-  if instr(token, "," & n & ",") > 0 then exit sub
+  '' The stored list uses FB_STR_COMMA (", "), so the uniqueness fence must use
+  '' that same separator. A bare "," fence misses later names and can append them twice.
+  dim token as String = FB_STR_COMMA & listText & FB_STR_COMMA
+  if instr(token, FB_STR_COMMA & n & FB_STR_COMMA) > 0 then exit sub
   if listText = "" then
     listText = n
   else
@@ -4113,7 +4177,7 @@ private function UdfBodyCallsDefinedFunction(byref bodyText as String, byref fnN
   return FALSE
 end function
 
-declare function TryValidateUserFunctionBodyExpression(byref body as String, fnParams() as String, byref errText as String) as Boolean
+declare function TryValidateUserFunctionBodyExpression(byref body as String, fnParams() as String, byref errText as String, byref bodyCol as Integer) as Boolean
 declare sub SetRecursiveUserFunctionCallError(byref fnName as String)
 
 '' Trim parser spaces with string bounds. A NULL StrPtr on a non-empty string is empty.
@@ -4181,7 +4245,8 @@ private function UdfRecursionNameBlocked(byref fnName as String, byref lowNm as 
   return FALSE
 end function
 
-private function TryValidateUserFunctionDefinition(byref fnName as String, fnParams() as String, byref body as String, byref errText as String) as Boolean
+private function TryValidateUserFunctionDefinition(byref fnName as String, fnParams() as String, byref body as String, byref errText as String, byref bodyCol as Integer) as Boolean
+  bodyCol = 0
   if TryValidateUserFunctionDefinitionNames(fnName, fnParams(), errText) = FALSE then
     return FALSE
   end if
@@ -4195,7 +4260,7 @@ private function TryValidateUserFunctionDefinition(byref fnName as String, fnPar
     return FALSE
   end if
   gSession.validatingUserFunctionName = lcase(fnName)
-  if TryValidateUserFunctionBodyExpression(body, fnParams(), errText) = FALSE then
+  if TryValidateUserFunctionBodyExpression(body, fnParams(), errText, bodyCol) = FALSE then
     gSession.validatingUserFunctionName = ""
     return FALSE
   end if
@@ -5684,6 +5749,8 @@ type NestHoContFrame
   hoExpectsUnary as String
   hoFinal as EvalValue
   hoFinished as Boolean
+  hoUnknownVarsAtStart as String
+  hoUnknownFuncsAtStart as String
 end type
 
 private function NestDepth() as Integer
@@ -5919,6 +5986,8 @@ private function NestNewHoCont(byval parentWaitOffset as Integer) as NestHoContF
   fr->hoIsLambda = FALSE
   fr->hoFinished = FALSE
   fr->hoExpectsUnary = ""
+  fr->hoUnknownVarsAtStart = ""
+  fr->hoUnknownFuncsAtStart = ""
   return fr
 end function
 
@@ -10991,6 +11060,19 @@ end function
 
 private function NestHoAcceptChild(byval fr as NestHoContFrame ptr, byref childResult as EvalValue) as Boolean
   if NestHoValidateStored(fr, childResult) = FALSE then return FALSE
+  '' Deferred unknown names in a sortby/filter body do not set parseError, so remap
+  '' never ran. Publish them here and let the HO caller remap onto the lambda argument.
+  if gSession.unknownVarsText <> fr->hoUnknownVarsAtStart orelse _
+      gSession.unknownFuncsText <> fr->hoUnknownFuncsAtStart then
+    '' Match C++ finishSubEvalFromCompiledProgram: unknown-var remap searches from the body start.
+    if gSession.unknownVarsText <> fr->hoUnknownVarsAtStart then
+      if gSession.unaryLambdaEvalBodyErrorCol <= 0 then
+        gSession.unaryLambdaEvalBodyErrorCol = 1
+      end if
+    end if
+    ApplyUnknownNameErrors()
+    return FALSE
+  end if
   fr->hoIndex += 1
   return NestHoDrive(fr)
 end function
@@ -11018,6 +11100,8 @@ private function NestHoTryBegin(byval op as Integer, byref fnArg as EvalValue, b
   fr->hoIsLambda = isLambda
   fr->hoFnArg = fnArg
   fr->hoExpectsUnary = expectsUnary
+  fr->hoUnknownVarsAtStart = gSession.unknownVarsText
+  fr->hoUnknownFuncsAtStart = gSession.unknownFuncsText
   redim fr->hoVals(0 to c - 1)
   dim i as Integer
   for i = 0 to c - 1
@@ -13431,8 +13515,7 @@ private function NestParseFrameBody() as EvalValue
   return ParsePrecedence(PREC_OR, MODE_EXPR)
 end function
 
-private function TryValidateUserFunctionBodyExpression(byref body as String, fnParams() as String, byref errText as String) as Boolean
-  dim bodyCol as Integer
+private function TryValidateUserFunctionBodyExpression(byref body as String, fnParams() as String, byref errText as String, byref bodyCol as Integer) as Boolean
   return SyntaxCheckBodyWithParams(body, fnParams(), errText, bodyCol, FALSE)
 end function
 
@@ -14153,8 +14236,22 @@ end function
 '' Validate, store, and publish ``defined f(...)``. Empty-body rejection stays in the validation.
 private function TryCommitDefinedUserFunction(byref fnName as String, fnParams() as String, byref body as String, byref result as SmFloat, byref resultText as String, byref isArray as Boolean, byval needResultText as Boolean) as Boolean
   dim errText as String = ""
-  if TryValidateUserFunctionDefinition(fnName, fnParams(), body, errText) = FALSE then
-    SetValidationError(errText)
+  dim bodyCol as Integer = 0
+  if TryValidateUserFunctionDefinition(fnName, fnParams(), body, errText, bodyCol) = FALSE then
+    dim msg as String = StripErrorLocationSuffix(errText)
+    dim bodyStartCol as Integer = 0
+    if len(body) > 0 andalso len(gSession.rootInputExpr) > 0 then
+      bodyStartCol = instr(gSession.rootInputExpr, body)
+    end if
+    dim remapCol as Integer = 0
+    if bodyCol > 0 then
+      remapCol = UnaryBodyErrorColumn(bodyStartCol, bodyCol, msg)
+    end if
+    if remapCol > 0 then
+      SetParseErrorAtColumn(msg, remapCol)
+    else
+      SetValidationError(msg)
+    end if
     return FALSE
   end if
   SetUserFunction(fnName, fnParams(), body)
