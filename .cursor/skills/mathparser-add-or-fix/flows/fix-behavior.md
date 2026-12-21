@@ -25,6 +25,14 @@ Load when fixing a reported defect or otherwise changing existing results or err
 - Existing expectations that fail after the fix: handle each with smoke-tests "Handling a test mismatch". Update an expectation only when Python (or the reference) shows it encoded the defect, and list each correction in the report. If it already matched the reference (within floating-point inaccuracy), the fix is wrong.
 - Update `USAGE_AND_SYNTAX.md` only when **end-user** wording must change or was wrong (usage-docs "Audience"). Technical edge cases, NaN catalogs, and numeric limits go into `numeric-behavior.md` (and tests), not into USAGE function bullets; a brief Advanced Behavior note is enough when the user needs a high-level heads-up.
 
+## `ans` is the last successful result
+
+`ans` is always the last **successful** result. Incorrect expressions, incorrect assignments, incorrect function or lambda definitions, incorrect function or lambda calls, and any other situation that produces an error do not alter the existing value of `ans`. A successful function or lambda definition is not a numeric result and also leaves `ans` unchanged. A successful assignment, element assignment, or expression does update `ans`.
+
+A fresh MathParser, when `ans` does not exist yet, treats the initial value of `ans` as `0`. The same applies after variables are cleared.
+
+A nested user-function or lambda body evaluation must not publish `ans`. Only a successful top-level statement commits the last result. Lock this with a dedicated multi-step test on both sides (smoke-tests "Coverage").
+
 ## 5) Report what stays different
 
 List differences that remain (Basic vs C++, or parser vs Python), so they are not rediscovered as defects. A rejection or limit is listed here only after the user has decided to keep it (raise-concerns). Record that decision per smoke-tests "Handling a test mismatch" step 5; known ones live in the parity skill.

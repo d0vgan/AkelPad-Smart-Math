@@ -5139,6 +5139,383 @@ private sub RunConcernRegressionExactTests()
   print ""
 end sub
 
+'' ans is the last successful result. Errors, including failed calls, leave it unchanged.
+private sub RunAnsLastSuccessTests()
+  print "=== ans last successful result ==="
+  dim subPass as Integer = 0
+  dim subFail as Integer = 0
+  dim r as SmFloat
+  dim rt as String
+  dim ia as Boolean
+
+  Parser_ClearVariables()
+
+  if Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "0" then
+    print "[ans-keep] FAIL: fresh ans -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("missingFreshAns", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable:") = 0 then
+    print "[ans-keep] FAIL: missingFreshAns expected unknown variable, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "0" then
+    print "[ans-keep] FAIL: ans after fresh error -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("n=10", r, rt, ia) = FALSE then
+    print "[ans-keep] FAIL: setup n=10 err=" & Parser_GetLastError()
+    subFail += 1
+  end if
+
+  if Parser_TryEvaluateEx("ansBlkF(q)=q*(10,20)", r, rt, ia) = FALSE then
+    print "[ans-keep] FAIL: define ansBlkF err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after definition -> """ & rt & """"
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ansBlkF(uuu)", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable:") = 0 then
+    print "[ans-keep] FAIL: ansBlkF(uuu) expected unknown variable, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: block1 ans -> """ & rt & """ want 10"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("ansBlkG(x,y)=x*y", r, rt, ia) = FALSE then
+    print "[ans-keep] FAIL: define ansBlkG err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ansBlkG(uuu,vvv)", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable:") = 0 then
+    print "[ans-keep] FAIL: ansBlkG(uuu,vvv) expected unknown variable, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: block2 ans -> """ & rt & """ want 10"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("ansBlkH(t)=t*uuu", r, rt, ia) = FALSE then
+    print "[ans-keep] FAIL: define ansBlkH err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ansBlkH(1)", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable:") = 0 then
+    print "[ans-keep] FAIL: ansBlkH(1) expected unknown variable, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: block3 first ans -> """ & rt & """ want 10"
+    subFail += 1
+  elseif Parser_TryEvaluateEx("uuu=10", r, rt, ia) = FALSE then
+    print "[ans-keep] FAIL: uuu=10 err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ansBlkH(vvv)", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable:") = 0 then
+    print "[ans-keep] FAIL: ansBlkH(vvv) expected unknown variable, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: block3 second ans -> """ & rt & """ want 10"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("n=10", r, rt, ia) = FALSE then
+    print "[ans-keep] FAIL: reset n=10 err=" & Parser_GetLastError()
+    subFail += 1
+  end if
+  if Parser_TryEvaluateEx("ansBlkP(x)=x*2", r, rt, ia) = FALSE then
+    print "[ans-keep] FAIL: define ansBlkP err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ansBlkP(3)+missingAnsLater", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable:") = 0 then
+    print "[ans-keep] FAIL: successful call then unknown expected error, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after successful nested call then error -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("ansBlkW(x)=x+1", r, rt, ia) = FALSE then
+    print "[ans-keep] FAIL: define ansBlkW err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ansBlkW(missingAnsArg)", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable:") = 0 then
+    print "[ans-keep] FAIL: ansBlkW(missingAnsArg) expected unknown variable, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after unknown call arg -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("ansBlkInner(x)=x*3", r, rt, ia) = FALSE orelse Parser_TryEvaluateEx("ansBlkOuter(x)=ansBlkInner(x)+missingAnsNest", r, rt, ia) = FALSE then
+    print "[ans-keep] FAIL: nested definition err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ansBlkOuter(2)", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable:") = 0 then
+    print "[ans-keep] FAIL: ansBlkOuter(2) expected unknown variable, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after nested inner success -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("k=missingAnsAsg", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable:") = 0 then
+    print "[ans-keep] FAIL: failed assignment expected unknown variable, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after failed assignment -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("ansBadDef(x)=", r, rt, ia) orelse len(Parser_GetLastError()) = 0 then
+    print "[ans-keep] FAIL: empty definition expected error, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after failed definition -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("1+", r, rt, ia) orelse len(Parser_GetLastError()) = 0 then
+    print "[ans-keep] FAIL: 1+ expected error, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after syntax error -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("ea=(1,2,3)", r, rt, ia) = FALSE then
+    print "[ans-keep] FAIL: ea setup err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ea[9]=1", r, rt, ia) orelse instr(Parser_GetLastError(), "array index is out of range") = 0 then
+    print "[ans-keep] FAIL: ea[9]=1 expected range error, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "(1, 2, 3)" then
+    print "[ans-keep] FAIL: ans after failed index assign -> """ & rt & """"
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ea[0]=missingAnsIdx", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable:") = 0 then
+    print "[ans-keep] FAIL: ea[0]=missingAnsIdx expected unknown variable, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "(1, 2, 3)" then
+    print "[ans-keep] FAIL: ans after failed index rhs -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("n=10", r, rt, ia) = FALSE then
+    print "[ans-keep] FAIL: reset n=10 after array err=" & Parser_GetLastError()
+    subFail += 1
+  end if
+  if Parser_TryEvaluateEx("pi=3", r, rt, ia) orelse instr(Parser_GetLastError(), "reserved constant name:") = 0 then
+    print "[ans-keep] FAIL: pi=3 expected reserved constant, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after reserved assignment -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("mod(10,0)", r, rt, ia) orelse instr(Parser_GetLastError(), "numeric error in mod()") = 0 then
+    print "[ans-keep] FAIL: mod(10,0) expected numeric error, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after mod error -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("iif(1, missingAnsIif, 99)", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable:") = 0 then
+    print "[ans-keep] FAIL: selected iif unknown expected error, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after selected iif error -> """ & rt & """"
+    subFail += 1
+  elseif Parser_TryEvaluateEx("iif(1, 7, missingAnsSkip)", r, rt, ia) = FALSE orelse rt <> "7" then
+    print "[ans-keep] FAIL: unselected iif unknown -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "7" then
+    print "[ans-keep] FAIL: ans after successful iif -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("n=10", r, rt, ia) = FALSE then
+    print "[ans-keep] FAIL: reset n=10 after iif err=" & Parser_GetLastError()
+    subFail += 1
+  end if
+  if Parser_TryEvaluateEx("noSuchAnsFn(1)", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown function:") = 0 then
+    print "[ans-keep] FAIL: unknown function expected error, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after unknown function -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("ansAr(x)=x", r, rt, ia) = FALSE then
+    print "[ans-keep] FAIL: define ansAr err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ansAr(1,2)", r, rt, ia) orelse instr(Parser_GetLastError(), "expects 1 argument") = 0 then
+    print "[ans-keep] FAIL: arity error expected, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after arity error -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("ansRec(x)=ansRec(x)", r, rt, ia) orelse instr(lcase(Parser_GetLastError()), "recursive") = 0 then
+    print "[ans-keep] FAIL: recursive definition expected error, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after recursive definition -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("(1,2)[9]", r, rt, ia) orelse instr(Parser_GetLastError(), "array index is out of range") = 0 then
+    print "[ans-keep] FAIL: index error expected, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after index error -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("ansOk(x)=x+5", r, rt, ia) = FALSE then
+    print "[ans-keep] FAIL: define ansOk err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ansOk(2)", r, rt, ia) = FALSE orelse rt <> "7" then
+    print "[ans-keep] FAIL: ansOk(2) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "7" then
+    print "[ans-keep] FAIL: ans after successful call -> """ & rt & """"
+    subFail += 1
+  elseif Parser_TryEvaluateEx("z=42", r, rt, ia) = FALSE orelse rt <> "42" then
+    print "[ans-keep] FAIL: z=42 -> """ & rt & """"
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "42" then
+    print "[ans-keep] FAIL: ans after successful assignment -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("9; noSuchAnsFn(3)", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown function:") = 0 then
+    print "[ans-keep] FAIL: later statement error expected, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "9" then
+    print "[ans-keep] FAIL: ans after earlier success in failed line -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("n=10", r, rt, ia) = FALSE then
+    print "[ans-keep] FAIL: reset n=10 before lambdas err=" & Parser_GetLastError()
+    subFail += 1
+  end if
+  if Parser_TryEvaluateEx("ansLam=x:x*(10,20)", r, rt, ia) = FALSE then
+    print "[ans-keep] FAIL: define ansLam err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after lambda definition -> """ & rt & """"
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ansLam(missingAnsLam)", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable:") = 0 then
+    print "[ans-keep] FAIL: ansLam(missingAnsLam) expected unknown variable, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after failed lambda call -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("ansBadLam=x:", r, rt, ia) orelse instr(Parser_GetLastError(), "function body is empty") = 0 then
+    print "[ans-keep] FAIL: empty lambda definition expected error, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after failed lambda definition -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("sortby((3,1,2), x:-x)+missingAnsSort", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable:") = 0 then
+    print "[ans-keep] FAIL: sortby then unknown expected error, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after successful sortby then error -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("sortby((1,2), x:missingAnsSortBody)", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable:") = 0 then
+    print "[ans-keep] FAIL: sortby lambda body unknown expected error, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after failed sortby lambda -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("filter((1,2), x:missingAnsFilt)", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable:") = 0 then
+    print "[ans-keep] FAIL: filter lambda body unknown expected error, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after failed filter lambda -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("ansSortKey(x)=x+missingAnsNamed", r, rt, ia) = FALSE then
+    print "[ans-keep] FAIL: define ansSortKey err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("sortby((1,2), ansSortKey)", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable:") = 0 then
+    print "[ans-keep] FAIL: named sortby key unknown expected error, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[ans-keep] FAIL: ans after failed named sortby -> """ & rt & """"
+    subFail += 1
+  elseif Parser_TryEvaluateEx("sortby((3,1,2), x:-x)", r, rt, ia) = FALSE orelse rt <> "(3, 2, 1)" then
+    print "[ans-keep] FAIL: successful sortby -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "(3, 2, 1)" then
+    print "[ans-keep] FAIL: ans after successful sortby -> """ & rt & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  Parser_ClearVariables()
+  g_passed += subPass
+  g_failed += subFail
+  print "ans last-success sub-tests: passed " & str(subPass) & ", failed " & str(subFail)
+  print ""
+end sub
+
 '' Exact display: a non-exact float must not look like an exact integer.
 '' Digits from Python: format(4285714285714285.5, '.16g') and format((2**53)*1.1, '.15e').
 private sub RunInexactFloatDisplayTests()
@@ -7951,6 +8328,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   RunInexactFloatDisplayTests()
   RunFilterExactIntegerTests()
   RunConcernRegressionExactTests()
+  RunAnsLastSuccessTests()
   RunMaxEvaluationDepthTests()
   RunNestCheapRejectTests()
   RunNestTrampolineMixTests()

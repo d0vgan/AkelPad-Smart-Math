@@ -222,6 +222,8 @@ Notes:
   - `a*3` -> `30`
 - `ans` is the last successful result:
   - `2+3; ans*10` -> `50`
+  - Before any successful result, `ans` is `0`.
+  - An error leaves the previous `ans` unchanged.
 - Assign and use arrays:
   - `v = (2,1,3)`
   - `v/3` -> `(0.666667, 0.333333, 1)`

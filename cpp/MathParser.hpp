@@ -357,7 +357,7 @@ private:
       const Expr& slice,
       const std::unordered_map<std::string, EvalValue>* scopedVars,
       SliceBoundValues& bounds);
-  bool tryEvalElementAssign(EvalContext& ctx, const AstStatement& st, EvalValue& out);
+  bool tryEvalElementAssign(EvalContext& ctx, const AstStatement& st, EvalValue& out, bool commitAns);
   bool consumeProgramStatementSeparator(EvalContext& ctx);
   bool tryAppendTrailingFormatterSugarStatement(
       EvalContext& ctx,
@@ -425,7 +425,8 @@ private:
       EvalContext& ctx,
       const std::vector<AstStatement>& program,
       const std::unordered_map<std::string, EvalValue>* scopedVars,
-      bool scalarOnlyMode = false);
+      bool scalarOnlyMode = false,
+      bool commitAns = true);
   EvalValue runBoundProgram(
       EvalContext& ctx,
       const std::vector<AstStatement>& program,

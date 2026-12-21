@@ -12232,7 +12232,7 @@ bool MathParser::tryEvalSliceBounds(
   return true;
 }
 
-bool MathParser::tryEvalElementAssign(EvalContext& ctx, const AstStatement& st, EvalValue& out) {
+bool MathParser::tryEvalElementAssign(EvalContext& ctx, const AstStatement& st, EvalValue& out, bool commitAns) {
   const auto unresolved = [&ctx]() {
     return ctx.parseError || !ctx.unknownVarsText.empty() || !ctx.unknownFuncsText.empty();
   };
@@ -12352,7 +12352,7 @@ bool MathParser::tryEvalElementAssign(EvalContext& ctx, const AstStatement& st, 
     slot = std::move(updated);
   }
   out = slot;
-  if (!ctx.referencedUnresolvedName) {
+  if (commitAns && !ctx.referencedUnresolvedName) {
     setVariable(STR_ANS, out);
   }
   return true;
@@ -12362,7 +12362,8 @@ MathParser::EvalValue MathParser::runCompiledProgram(
     EvalContext& ctx,
     const std::vector<AstStatement>& program,
     const std::unordered_map<std::string, EvalValue>* scopedVars,
-    bool scalarOnlyMode) {
+    bool scalarOnlyMode,
+    bool commitAns) {
   EvalValue out = makeScalarInt(0);
   const auto evalIntoOut = [&](const Expr& ex) {
     if (!scalarOnlyMode) {
@@ -12404,11 +12405,11 @@ MathParser::EvalValue MathParser::runCompiledProgram(
       }
       removeUserFunctionByName(st.assignName);
       setVariable(st.assignName, out);
-      if (!ctx.referencedUnresolvedName) {
+      if (commitAns && !ctx.referencedUnresolvedName) {
         setVariable(STR_ANS, out);
       }
     } else if (st.kind == AstStatement::Kind::IndexAssign) {
-      if (!tryEvalElementAssign(ctx, st, out)) {
+      if (!tryEvalElementAssign(ctx, st, out, commitAns)) {
         return out;
       }
     } else {
@@ -12416,7 +12417,7 @@ MathParser::EvalValue MathParser::runCompiledProgram(
       if (ctx.parseError) {
         return out;
       }
-      if (!ctx.referencedUnresolvedName) {
+      if (commitAns && !ctx.referencedUnresolvedName) {
         setVariable(STR_ANS, out);
       }
     }
@@ -15172,7 +15173,9 @@ MathParser::EvalValue MathParser::runBoundProgram(
   sub.evalDepth = ctx.evalDepth + 1;
   sub.userFunctionCallStack = ctx.userFunctionCallStack;
   sub.suppressBareFunctionTailHint = suppressBareFunctionTailHint;
-  EvalValue v = runCompiledProgram(sub, program, localVars, false);
+  // Nested callable bodies must not publish session `ans`. Only the top-level
+  // program commits the last successful result.
+  EvalValue v = runCompiledProgram(sub, program, localVars, false, false);
   if (!finishSubEvalFromCompiledProgram(ctx, sub)) {
     return makeScalar(0);
   }
@@ -15513,7 +15516,7 @@ void MathParser::evaluate() {
   if (compiled_.program.empty()) {
     return;
   }
-  EvalValue out = runCompiledProgram(ctx, compiled_.program, nullptr, compiled_.scalarOnly);
+  EvalValue out = runCompiledProgram(ctx, compiled_.program, nullptr, compiled_.scalarOnly, true);
   finalizeEvaluate(ctx, std::move(out));
 }
 

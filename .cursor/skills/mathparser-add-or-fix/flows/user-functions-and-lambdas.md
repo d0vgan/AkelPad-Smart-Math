@@ -58,3 +58,4 @@ Any other divergence between the two surfaces is a candidate to collapse into th
 - Flag-off cases stay in the lambda option suites (smoke-tests). Ordinary cases stay in the main tables; lambda support is on by default.
 - Document the rule once. Show both spellings where the reader needs to see that they match (usage-docs, User-Defined Functions).
 - Empty arrays follow empty-array-policy on every surface: the body runs with `()` bound to the parameter, with no extra empty-array check.
+- `ans` is the last successful result (fix-behavior "`ans` is the last successful result"). A failed definition or a failed named/anonymous call does not change `ans`. A successful definition leaves `ans` unchanged. A nested body evaluation must not publish `ans`; the successful top-level call commits the call result. Cover both surfaces.

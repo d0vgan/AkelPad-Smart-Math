@@ -3987,6 +3987,11 @@ private function GetVariable(byref n as String, byref v as EvalValue) as Boolean
   dim i as Integer
   if IsAnsNameText(n) then
     i = FindVariableIndex(FB_STR_ANS)
+    if i < 0 then
+      '' A fresh session has no stored ans yet. Treat that missing value as 0.
+      ValueSetSmInt(v, 0)
+      return TRUE
+    end if
   else
     i = FindVariableIndex(n)
   end if
@@ -13717,6 +13722,9 @@ sub Parser_ClearVariables()
   ClearUserFunctions()
   dim emptyExpr as String = ""
   ResetTopLevelEvaluationState(emptyExpr)
+  dim ans0 as EvalValue
+  ValueSetSmInt(ans0, 0)
+  SetAnsValue(ans0)
   if Parser_SupportComplexNumbers then
     dim iu as EvalValue
     ValueSetImagUnit(iu)

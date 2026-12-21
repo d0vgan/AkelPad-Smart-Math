@@ -2881,6 +2881,270 @@ std::vector<TestCase> buildRegressionCases() {
                 }
                 return evalOk("sum(ans)", "9");
               }});
+  t.push_back({"regression/ans stays last success across failed calls and definitions", [](std::string& why) {
+                MathParser p;
+                const auto evalOk = [&](const std::string& expr, const std::string& expected) {
+                  p.parseAndEvaluate(expr);
+                  if (!p.getError().empty()) {
+                    why = expr + " error: " + p.getError();
+                    return false;
+                  }
+                  if (!smokeResultCloseEnough(p.getResult(), expected)) {
+                    why = expr + " got \"" + p.getResult() + "\"";
+                    return false;
+                  }
+                  return true;
+                };
+                const auto evalErr = [&](const std::string& expr, const std::string& part) {
+                  p.parseAndEvaluate(expr);
+                  const std::string err = p.getError();
+                  if (err.find(part) == std::string::npos) {
+                    why = expr + " error got \"" + err + "\"";
+                    return false;
+                  }
+                  return true;
+                };
+                const auto keepAns = [&](const std::string& expected) {
+                  return evalOk("ans", expected);
+                };
+                if (!evalOk("ans", "0")) {
+                  return false;
+                }
+                if (!evalErr("missingFreshAns", "unknown variable:")) {
+                  return false;
+                }
+                if (!keepAns("0")) {
+                  return false;
+                }
+                if (!evalOk("n=10", "10") || !keepAns("10")) {
+                  return false;
+                }
+                if (!evalOk("ansblkf(q)=q*(10,20)", "defined ansblkf(q)")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalErr("ansblkf(uuu)", "unknown variable:")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalOk("ansblkg(x,y)=x*y", "defined ansblkg(x, y)")) {
+                  return false;
+                }
+                if (!evalErr("ansblkg(uuu,vvv)", "unknown variable:")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalOk("ansblkh(t)=t*uuu", "defined ansblkh(t)")) {
+                  return false;
+                }
+                if (!evalErr("ansblkh(1)", "unknown variable:")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalOk("uuu=10", "10")) {
+                  return false;
+                }
+                if (!evalErr("ansblkh(vvv)", "unknown variable:")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalOk("ansblkp(x)=x*2", "defined ansblkp(x)")) {
+                  return false;
+                }
+                if (!evalErr("ansblkp(3)+missinganslater", "unknown variable:")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalOk("ansblkw(x)=x+1", "defined ansblkw(x)")) {
+                  return false;
+                }
+                if (!evalErr("ansblkw(missingansarg)", "unknown variable:")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalOk("ansblkinner(x)=x*3", "defined ansblkinner(x)")) {
+                  return false;
+                }
+                if (!evalOk("ansblkouter(x)=ansblkinner(x)+missingansnest", "defined ansblkouter(x)")) {
+                  return false;
+                }
+                if (!evalErr("ansblkouter(2)", "unknown variable:")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalErr("k=missingAnsAsg", "unknown variable:")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalErr("ansBadDef(x)=", "unexpected")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalErr("1+", "unexpected")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalOk("ea=(1,2,3)", "(1, 2, 3)")) {
+                  return false;
+                }
+                if (!evalErr("ea[9]=1", "array index is out of range")) {
+                  return false;
+                }
+                if (!keepAns("(1, 2, 3)")) {
+                  return false;
+                }
+                if (!evalErr("ea[0]=missingAnsIdx", "unknown variable:")) {
+                  return false;
+                }
+                if (!keepAns("(1, 2, 3)")) {
+                  return false;
+                }
+                if (!evalOk("n=10", "10")) {
+                  return false;
+                }
+                if (!evalErr("pi=3", "reserved constant name:")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalErr("mod(10,0)", "numeric error in mod()")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalErr("iif(1, missingAnsIif, 99)", "unknown variable:")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalOk("iif(1, 7, missingAnsSkip)", "7") || !keepAns("7")) {
+                  return false;
+                }
+                if (!evalOk("n=10", "10")) {
+                  return false;
+                }
+                if (!evalErr("noSuchAnsFn(1)", "unknown function:")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalOk("ansar(x)=x", "defined ansar(x)")) {
+                  return false;
+                }
+                if (!evalErr("ansar(1,2)", "expects 1 argument")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalErr("ansRec(x)=ansRec(x)", "recursive")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalErr("(1,2)[9]", "array index is out of range")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalOk("ansok(x)=x+5", "defined ansok(x)")) {
+                  return false;
+                }
+                if (!evalOk("ansok(2)", "7") || !keepAns("7")) {
+                  return false;
+                }
+                if (!evalOk("z=42", "42") || !keepAns("42")) {
+                  return false;
+                }
+                if (!evalErr("9; noSuchAnsFn(3)", "unknown function:")) {
+                  return false;
+                }
+                if (!keepAns("9")) {
+                  return false;
+                }
+#if SMARTMATH_LAMBDA_FUNCTIONS
+                if (!evalOk("n=10", "10")) {
+                  return false;
+                }
+                if (!evalOk("anslam=x:x*(10,20)", "defined anslam(x)")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalErr("anslam(missinganslam)", "unknown variable:")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalErr("ansBadLam=x:", "function body is empty")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalErr("sortby((3,1,2), x:-x)+missingAnsSort", "unknown variable:")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalErr("sortby((1,2), x:missingAnsSortBody)", "unknown variable:")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalErr("filter((1,2), x:missingAnsFilt)", "unknown variable:")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalOk("anssortkey(x)=x+missingansnamed", "defined anssortkey(x)")) {
+                  return false;
+                }
+                if (!evalErr("sortby((1,2), anssortkey)", "unknown variable:")) {
+                  return false;
+                }
+                if (!keepAns("10")) {
+                  return false;
+                }
+                if (!evalOk("sortby((3,1,2), x:-x)", "(3, 2, 1)") || !keepAns("(3, 2, 1)")) {
+                  return false;
+                }
+#endif
+                return true;
+              }});
   t.push_back({"regression/array variable and ans on a later line", [](std::string& why) {
                 MathParser p;
                 const auto evalOk = [&](const std::string& expr, const std::string& expected) {

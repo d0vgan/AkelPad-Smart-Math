@@ -91,6 +91,7 @@ Follow in order. Skip a step only when its trigger does not apply.
 - Comparison / equality / ordering / dedupe paths use the shared compare helpers (and exact-int-aware unique hash); no site-local float `<`/`==` for scalars (numeric-behavior / coding-standards).
 - Array and `()` results follow empty-array-policy; implementation, tests, and docs agree with it.
 - User-function and lambda work covered both surfaces through the shared helpers (user-functions-and-lambdas flow).
+- `ans` stayed the last successful result: errors did not change it, and a fresh parser treated missing `ans` as `0` (fix-behavior).
 - No unrelated behavior changes; C++ artifacts under `cpp/` only.
 - C++ additions follow cpp-class-design; Basic structure is unchanged.
 - Hot-path, nest/stack, teardown, or memory-layout changes kept `hot-path-and-memory.md` current when the map would otherwise mislead.
