@@ -4,6 +4,8 @@
 #include <emscripten/bind.h>
 
 #include <cctype>
+#include <cstdlib>
+#include <ctime>
 #include <memory>
 #include <string>
 
@@ -44,7 +46,11 @@ struct LineOutput {
 // One parser for the whole session, so variables, user functions, and ans carry over.
 class WebCalc {
  public:
-  WebCalc() { reset(); }
+  WebCalc() {
+    // MathParser does not seed std::rand (the host owns the seed)
+    std::srand(static_cast<unsigned int>(std::time(nullptr)));
+    reset();
+  }
 
   void reset() {
     parser_.reset(new MathParser());
