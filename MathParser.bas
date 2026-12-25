@@ -12111,11 +12111,17 @@ private function TryHandleBuiltinArrayTransform(byval fnId as Integer, byref fnN
       return TRUE
     case FUNC_UNPACK
       if ubound(args) = 0 then
-        outV = args(0)
+        if args(0).kind = VK_ARRAY andalso ValueArrayLen(args(0)) = 1 then
+          EvalScalarFromScalarValue(args(0).arr(lbound(args(0).arr)), outV)
+        else
+          outV = args(0)
+        end if
       else
         c = CollectArgsAsScalarValues(args(), vals())
         if c <= 0 then
           ValueInitArrayLike(outV, 0, -1)
+        elseif c = 1 then
+          EvalScalarFromScalarValue(vals(0), outV)
         else
           ValueSetArrayFromScalarValues(outV, vals())
         end if

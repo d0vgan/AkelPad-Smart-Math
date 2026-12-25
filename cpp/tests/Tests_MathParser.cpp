@@ -2500,6 +2500,24 @@ std::vector<TestCase> buildRegressionCases() {
                 MathParser p;
                 return expectEval(p, "unpack((1,2))", "(1,2)", why);
               }});
+  t.push_back({"regression/unpack one remaining value is a scalar", [](std::string& why) {
+                MathParser p;
+                if (!expectEval(p, "unpack(flat(5))", "5", why)) return false;
+                if (!expectEval(p, "unpack(flat(7+8))", "15", why)) return false;
+                if (!expectEval(p, "unpackr=(1,2,3); unpack(unpackr[1:2])", "2", why)) return false;
+                if (!expectEval(p, "unpackx=unpack(flat(5)); unpackx**2", "25", why)) return false;
+                if (!expectEval(p, "unpackx=unpack(flat(5)); isinstance(unpackx**2,array)", "0", why)) return false;
+                if (!expectEval(p, "unpackx=unpack(flat(5)); unpackx+2", "7", why)) return false;
+                if (!expectEval(p, "unpackx=unpack(flat(5)); isinstance(unpackx+2,array)", "0", why)) return false;
+                if (!expectEval(p, "unpackx=unpack(flat(5)); isinstance(random(unpackx,unpackx+7),array)", "0", why))
+                  return false;
+                if (!expectEval(p, "unpack(1,())", "1", why)) return false;
+                if (!expectEval(p, "unpack(flat(ratio(1/2)))", "1/2", why)) return false;
+                if (!expectEval(p, "aunpack=(9007199254740993); unpack(aunpack)", "9007199254740993", why))
+                  return false;
+                if (!expectEval(p, "unpack((),5)", "5", why)) return false;
+                return true;
+              }});
   t.push_back({"regression/deg requires at least one argument", [](std::string& why) {
                 MathParser p;
                 return expectEvalErrorContains(p, "deg()", "deg() expects at least 1 argument", why);
@@ -3784,6 +3802,84 @@ std::vector<TestCase> buildRegressionCases() {
                 if (!expectEvalErrorContains(
                         p, "a(x)=1/a; sortby((0:30, 1:00, 0:45), a)", "unknown variable: a", why))
                   return false;
+                return true;
+              }});
+  t.push_back({"regression/assignment replaces a UDF defined in a previous evaluation", [](std::string& why) {
+                MathParser p;
+                auto mustEval = [&](const char* expr, const char* expected) -> bool {
+                  p.parseAndEvaluate(expr);
+                  if (!p.getError().empty()) {
+                    why = std::string(expr) + " unexpected error: " + p.getError();
+                    return false;
+                  }
+                  if (!smokeResultCloseEnough(p.getResult(), expected)) {
+                    why = std::string(expr) + " expected \"" + expected + "\", got \"" + p.getResult() + "\"";
+                    return false;
+                  }
+                  return true;
+                };
+                auto mustErr = [&](const char* expr, const char* part) -> bool {
+                  p.parseAndEvaluate(expr);
+                  if (p.getError().find(part) == std::string::npos) {
+                    why = std::string(expr) + " expected error containing \"" + part + "\", got \""
+                        + p.getError() + "\" result=\"" + p.getResult() + "\"";
+                    return false;
+                  }
+                  return true;
+                };
+
+                if (!mustEval("rudf1()=1", "defined rudf1()")) return false;
+                if (!mustEval("rudf1=(1,2,3); unpack(rudf1[1:2])", "2")) return false;
+                if (!mustEval("xudf2(y)=y", "defined xudf2(y)")) return false;
+                if (!mustEval("xudf2=4; xudf2*2", "8")) return false;
+                if (!mustEval("xudf3=4", "4")) return false;
+                if (!mustEval("xudf3(y)=y*2; xudf3(9)", "18")) return false;
+                if (!mustEval("xudf3=4; xudf3", "4")) return false;
+                if (!mustErr("xudf3(9)", "unknown function: xudf3")) return false;
+
+                if (!mustEval("xudf4(y)=y", "defined xudf4(y)")) return false;
+                if (!mustEval("xudf4=4; xudf4; ans", "4")) return false;
+                if (!mustErr("xudf4(9)", "unknown function: xudf4")) return false;
+                if (!mustEval("ans", "4")) return false;
+                if (!mustErr("xudf4=nosuchudf; xudf4", "unknown variable: nosuchudf")) return false;
+                if (!mustEval("ans", "4")) return false;
+                if (!mustEval("xudf4b(y)=y", "defined xudf4b(y)")) return false;
+                if (!mustErr("xudf4b=nosuchudf; xudf4b", "unknown variable: nosuchudf")) return false;
+                if (!mustErr("xudf4b", "user-defined function: xudf4b(y)")) return false;
+
+                if (!mustEval("rudf5()=1", "defined rudf5()")) return false;
+                if (!mustEval("rudf5=(1,2,3); rudf5[1:2]", "(2)")) return false;
+                if (!mustEval("rudf5[0]=9; rudf5", "(9, 2, 3)")) return false;
+                if (!mustEval("xudf6(y)=y", "defined xudf6(y)")) return false;
+                if (!mustEval("xudf6=4; iif(1, 2, xudf6)", "2")) return false;
+                if (!mustEval("xudf6=4; fudf6(z)=xudf6+z; fudf6(1)", "5")) return false;
+                if (!mustEval("xudf7(y)=y", "defined xudf7(y)")) return false;
+                if (!mustEval("xudf7=4; xudf7(z)=z; xudf7(3)", "3")) return false;
+                if (!mustErr("xudf7", "user-defined function: xudf7(z)")) return false;
+                if (!mustEval("audf8(x)=x", "defined audf8(x)")) return false;
+                if (!mustErr("audf8=(3,1,2); sortby(audf8, audf8)",
+                             "sortby expects a function that takes 1 parameter"))
+                  return false;
+
+#if SMARTMATH_LAMBDA_FUNCTIONS
+                if (!mustEval("xlam9=y:y", "defined xlam9(y)")) return false;
+                if (!mustEval("xlam9=4; xlam9*2", "8")) return false;
+                if (!mustEval("rlam10=():1", "defined rlam10()")) return false;
+                if (!mustEval("rlam10=(1,2,3); unpack(rlam10[1:2])", "2")) return false;
+                if (!mustEval("xlam11(y)=y", "defined xlam11(y)")) return false;
+                if (!mustEval("xlam11=4; flam11=z:xlam11+z; flam11(1)", "5")) return false;
+                if (!mustEval("xlam12(y)=y", "defined xlam12(y)")) return false;
+                if (!mustEval("xlam12=2; filter((1,2,3), z: z<=xlam12)", "(1, 2)")) return false;
+                if (!mustEval("rlam13=():1", "defined rlam13()")) return false;
+                if (!mustErr("rlam13[0]", "unknown variable: rlam13")) return false;
+#endif
+                if (!mustErr("sin[0]", "unknown variable: sin")) return false;
+                if (!mustEval("fidx14(x)=x", "defined fidx14(x)")) return false;
+                if (!mustErr("fidx14[0]", "unknown variable: fidx14")) return false;
+                if (!mustEval("ridx15()=1", "defined ridx15()")) return false;
+                if (!mustErr("ridx15[0]", "unknown variable: ridx15")) return false;
+                if (!mustErr("1+ridx15[0]", "unknown variable: ridx15")) return false;
+                if (!mustEval("fidx16(a)=a[0]; fidx16((7,8))", "7")) return false;
                 return true;
               }});
   t.push_back({"regression/underscore is unknown until assigned", [](std::string& why) {
@@ -6417,6 +6513,10 @@ static const ParityBasicCase kParityBasicFromSmokeCases[] = {
     {ParityBasicCase::Kind::Expected, "f(x,y,z)=x+y+z; f(unpack((1,2,3)))", "6"} ,
     {ParityBasicCase::Kind::Expected, "unpack((1,2,3))", "(1,2,3)"} ,
     {ParityBasicCase::Kind::Expected, "unpack(5)", "5"} ,
+    {ParityBasicCase::Kind::Expected, "unpack(flat(5))", "5"} ,
+    {ParityBasicCase::Kind::Expected, "unpack(flat(7+8))", "15"} ,
+    {ParityBasicCase::Kind::Expected, "unpack(1,())", "1"} ,
+    {ParityBasicCase::Kind::Expected, "unpack((),5)", "5"} ,
     {ParityBasicCase::Kind::ErrorContains, "unpack()", "expects at least 1 argument"} ,
     {ParityBasicCase::Kind::ErrorContains, "unpack", "function: unpack(...)"} ,
     {ParityBasicCase::Kind::Expected, "sum(unpack((1,2,3)))", "6"} ,
@@ -7391,6 +7491,12 @@ static const ParityBasicCase kParityTimeFromSmokeCases[] = {
     {ParityBasicCase::Kind::ErrorContains, "f()=(\n)", "function body is empty"} ,
     {ParityBasicCase::Kind::ErrorContains, "f(x)=f\n(x)", "recursive"} ,
     {ParityBasicCase::Kind::Expected, "SIN(0)", "0"} ,
+    {ParityBasicCase::Kind::ErrorContains, "sin[0]", "unknown variable: sin"} ,
+    {ParityBasicCase::Kind::ErrorContains, "fidx0(x)=x; fidx0[0]", "unknown variable: fidx0"} ,
+    {ParityBasicCase::Kind::ErrorContains, "ridx0()=1; ridx0[0]", "unknown variable: ridx0"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::ErrorContains, "flam0=():1; flam0[0]", "unknown variable: flam0"} ,
+#endif
 #include "../../tools/smoke_parity_append_generated.cpp.inc"
 };
 
@@ -7598,7 +7704,8 @@ std::vector<TestCase> buildTimeValuesSupportOptionCases() {
                      {"unique(0:30, Inf, 0:30)", "(00:30, inf)"},
                      {"ratio((hours(1:00), 15m/1h))", "(1/60, 1/4)"},
                      {"repeat((1:00, 2:00), 2)", "(01:00, 02:00, 01:00, 02:00)"},
-                     {"flat(0:30, Inf, 1:00)", "(00:30, inf, 01:00)"}
+                     {"flat(0:30, Inf, 1:00)", "(00:30, inf, 01:00)"},
+                     {"unpack(flat(0:30))", "00:30"}
                  };
                  for (const auto& row : kRows) {
                    p.parseAndEvaluate(row.expr);
@@ -8676,6 +8783,7 @@ std::vector<TestCase> buildComplexNumberSupportOptionCases() {
                      // Named UDF so this runs with lambdas compiled out.
                      {"f(x)=x; sortby((9007199254740993i, 9007199254740992i), f)",
                       "(9007199254740992i, 9007199254740993i)"},
+                     {"unpack(flat(1+2i))", "1+2i"},
                  };
                  for (const auto& row : kRows) {
                    p.parseAndEvaluate(row.expr);

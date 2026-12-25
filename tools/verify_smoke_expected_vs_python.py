@@ -1324,6 +1324,8 @@ def sin_sm(x: float) -> Any:
 
 def cos_sm(x: float) -> Any:
     """Mirror CalcCos: multiples of pi/2 map to exact 0, +-1 (cos(n*pi) = (-1)^n)."""
+    if x == 0.0:
+        return 1
     if math.isfinite(x):
         r = _half_pi_residue(x)
         if r == 0:
@@ -4770,11 +4772,29 @@ def ceil_sm_cx(z):
     return complex(_ceil_real_scalar(c.real), _ceil_real_scalar(c.imag))
 
 
+def _exact_int_if_whole(value: Any) -> Any:
+    """Keep an integer real component as Python int when it is a whole number."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value) and value == math.trunc(value):
+        if abs(value) < float(1 << 53):
+            return int(value)
+    return value
+
+
 def real_sm(z):
     if isinstance(z, ExactComplex):
         return z.real
+    if isinstance(z, int) and not isinstance(z, bool):
+        return z
     c = _as_complex(z)
-    return c.real
+    if isinstance(z, complex) or _has_nonzero_imag(z):
+        return _exact_int_if_whole(c.real)
+    if isinstance(z, float):
+        return z
+    return _exact_int_if_whole(c.real)
 
 
 def imag_sm(z):
@@ -4785,8 +4805,17 @@ def imag_sm(z):
 
 def conj_sm(z):
     if isinstance(z, ExactComplex):
-        return z.conjugate()
-    return _as_complex(z).conjugate()
+        out = z.conjugate()
+        if out.imag == 0:
+            return out.real
+        return out
+    c = _as_complex(z).conjugate()
+    if math.isnan(c.imag) or c.imag != 0.0:
+        return c
+    # Complex support off: conj of a real is the Bound-H identity.
+    if isinstance(z, int) and not isinstance(z, bool):
+        return _maybe_exact_from_float(float(z))
+    return _maybe_exact_from_float(float(c.real))
 
 
 def phase_sm(z):
@@ -4817,7 +4846,8 @@ def cart_sm(z, ang=None):
         return z
     if isinstance(z, complex):
         return z
-    return float(z)
+    # Complex support off: cart of a real is the Bound-H identity.
+    return _maybe_exact_from_float(float(z))
 
 
 def _atan2_scalar(y: Any, x: Any) -> float:
@@ -5294,10 +5324,13 @@ class _Unpack:
         self.values = tuple(values)
 
 
-def unpack_sm(*args: Any) -> _Unpack:
+def unpack_sm(*args: Any) -> Any:
     if not args:
         raise ValueError("unpack() expects at least 1 argument")
-    return _Unpack(tuple(_flatten_args(*args)))
+    vals = tuple(_flatten_args(*args))
+    if len(vals) == 1:
+        return vals[0]
+    return _Unpack(vals)
 
 
 def expand_call_sm(fn, *args, **kwargs):
@@ -6145,6 +6178,13 @@ def should_skip_case(case: dict) -> Optional[str]:
         return "expected error path"
     if case.get("expect_error"):
         return "parser error probe (error text not comparable with Python)"
+    # Dedicated subs probe ``ans`` after earlier evaluations. Those rows are not
+    # self-contained, and only the main smoke table carries ``ans`` across cases.
+    if (
+        case.get("source") != "smoke_main"
+        and str(case.get("expr", "")).strip().lower() == "ans"
+    ):
+        return "standalone ans depends on prior evaluations in the same sub"
     return None
 
 

@@ -1593,8 +1593,8 @@ private sub RunComplexNumberSupportOptionTests()
   next xi
 
   ' Aggregation/array utilities with complex operands (allowed vs rejected builtins).
-  dim cxAggOk(1 to 44) as String
-  dim cxAggExpect(1 to 44) as String
+  dim cxAggOk(1 to 45) as String
+  dim cxAggExpect(1 to 45) as String
   cxAggOk(1) = "sum(1+2i, 3)": cxAggExpect(1) = "4+2i"
   cxAggOk(2) = "sum((1+2i, 3+4i))": cxAggExpect(2) = "4+6i"
   cxAggOk(3) = "prod(1+i, 2)": cxAggExpect(3) = "2+2i"
@@ -1639,9 +1639,10 @@ private sub RunComplexNumberSupportOptionTests()
   cxAggOk(42) = "9007199254740993i == 9007199254740992i": cxAggExpect(42) = "0" ' exact imag compare above 2^53
   cxAggOk(43) = "unique(9007199254740993i, 9007199254740992i)": cxAggExpect(43) = "(9007199254740993i, 9007199254740992i)"
   cxAggOk(44) = "sortby((9007199254740993i, 9007199254740992i), x: x)": cxAggExpect(44) = "(9007199254740992i, 9007199254740993i)"
+  cxAggOk(45) = "unpack(flat(1+2i))": cxAggExpect(45) = "1+2i" ' one remaining complex value is a scalar
 
   dim agi as Integer
-  for agi = 1 to 44
+  for agi = 1 to 45
     if Parser_TryEvaluateEx(cxAggOk(agi), r, rt, ia) = FALSE orelse rt <> cxAggExpect(agi) then
       print "[complex-opt] FAIL: """ & cxAggOk(agi) & """ -> """ & rt & """ err=" & Parser_GetLastError()
       subFail += 1
@@ -3501,8 +3502,8 @@ private sub RunTimeValuesSupportOptionTests()
     end if
   end if
 
-  dim timeAggOk(1 to 12) as String
-  dim timeAggExpect(1 to 12) as String
+  dim timeAggOk(1 to 13) as String
+  dim timeAggExpect(1 to 13) as String
   timeAggOk(1) = "sum(0:30, 1:00)": timeAggExpect(1) = "01:30"
   timeAggOk(2) = "avg(0:30, 1:30)": timeAggExpect(2) = "01:00"
   timeAggOk(3) = "mean(0:20, 1:00)": timeAggExpect(3) = "00:40"
@@ -3515,8 +3516,9 @@ private sub RunTimeValuesSupportOptionTests()
   timeAggOk(10) = "ratio((hours(1:00), 15m/1h))": timeAggExpect(10) = "(1/60, 1/4)"
   timeAggOk(11) = "repeat((1:00, 2:00), 2)": timeAggExpect(11) = "(01:00, 02:00, 01:00, 02:00)"
   timeAggOk(12) = "flat(0:30, Inf, 1:00)": timeAggExpect(12) = "(00:30, inf, 01:00)"
+  timeAggOk(13) = "unpack(flat(0:30))": timeAggExpect(13) = "00:30" ' one remaining duration is a scalar
   dim tai as Integer
-  for tai = 1 to 12
+  for tai = 1 to 13
     if Parser_TryEvaluateEx(timeAggOk(tai), r, rt, ia) = FALSE orelse rt <> timeAggExpect(tai) then
       print "[time-opt] FAIL: """ & timeAggOk(tai) & """ -> """ & rt & """ err=" & Parser_GetLastError()
       subFail += 1
@@ -5516,6 +5518,177 @@ private sub RunAnsLastSuccessTests()
   print ""
 end sub
 
+'' Assignment after a previous evaluation defined a same-named user function or lambda.
+private sub RunUdfAssignReplaceTests()
+  print "=== UDF assign replace across evaluations ==="
+  dim subPass as Integer = 0
+  dim subFail as Integer = 0
+  dim r as SmFloat
+  dim rt as String
+  dim ia as Boolean
+
+  Parser_ClearVariables()
+
+  if Parser_TryEvaluateEx("rudf1()=1", r, rt, ia) = FALSE then
+    print "[udf-assign] FAIL: define rudf1 err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("rudf1=(1,2,3); unpack(rudf1[1:2])", r, rt, ia) = FALSE orelse rt <> "2" then
+    print "[udf-assign] FAIL: rudf1 replace+slice expected 2, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("xudf2(y)=y", r, rt, ia) = FALSE then
+    print "[udf-assign] FAIL: define xudf2 err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("xudf2=4; xudf2*2", r, rt, ia) = FALSE orelse rt <> "8" then
+    print "[udf-assign] FAIL: xudf2 replace+use expected 8, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("xudf3=4", r, rt, ia) = FALSE then
+    print "[udf-assign] FAIL: assign xudf3 err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("xudf3(y)=y*2; xudf3(9)", r, rt, ia) = FALSE orelse rt <> "18" then
+    print "[udf-assign] FAIL: xudf3 call expected 18, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("xudf3=4; xudf3", r, rt, ia) = FALSE orelse rt <> "4" then
+    print "[udf-assign] FAIL: xudf3 replace after UDF expected 4, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("xudf3(9)", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown function: xudf3") = 0 then
+    print "[udf-assign] FAIL: xudf3(9) after replace expected unknown function, err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("xudf4(y)=y", r, rt, ia) = FALSE then
+    print "[udf-assign] FAIL: define xudf4 err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("xudf4=4; xudf4", r, rt, ia) = FALSE orelse rt <> "4" then
+    print "[udf-assign] FAIL: xudf4 replace expected 4, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("xudf4=nosuchudf; xudf4", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable: nosuchudf") = 0 then
+    print "[udf-assign] FAIL: failed assign expected unknown variable nosuchudf, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("ans", r, rt, ia) = FALSE orelse rt <> "4" then
+    print "[udf-assign] FAIL: ans after failed replace expected 4, got """ & rt & """"
+    subFail += 1
+  elseif Parser_TryEvaluateEx("xudf4b(y)=y", r, rt, ia) = FALSE then
+    print "[udf-assign] FAIL: define xudf4b err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("xudf4b=nosuchudf; xudf4b", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable: nosuchudf") = 0 then
+    print "[udf-assign] FAIL: failed assign of live UDF expected unknown variable nosuchudf, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("xudf4b", r, rt, ia) orelse instr(Parser_GetLastError(), "user-defined function: xudf4b(y)") = 0 then
+    print "[udf-assign] FAIL: failed assign must keep UDF hint, err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("rudf5()=1", r, rt, ia) = FALSE then
+    print "[udf-assign] FAIL: define rudf5 err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("rudf5=(1,2,3); rudf5[1:2]", r, rt, ia) = FALSE orelse rt <> "(2)" then
+    print "[udf-assign] FAIL: rudf5 slice expected (2), got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("rudf5[0]=9; rudf5", r, rt, ia) = FALSE orelse rt <> "(9, 2, 3)" then
+    print "[udf-assign] FAIL: rudf5 index assign expected (9, 2, 3), got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("xudf6(y)=y", r, rt, ia) = FALSE then
+    print "[udf-assign] FAIL: define xudf6 err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("xudf6=4; iif(1, 2, xudf6)", r, rt, ia) = FALSE orelse rt <> "2" then
+    print "[udf-assign] FAIL: iif after replace expected 2, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("xudf6=4; fudf6(z)=xudf6+z; fudf6(1)", r, rt, ia) = FALSE orelse rt <> "5" then
+    print "[udf-assign] FAIL: body after replace expected 5, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("xudf7(y)=y", r, rt, ia) = FALSE then
+    print "[udf-assign] FAIL: define xudf7 err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("xudf7=4; xudf7(z)=z; xudf7(3)", r, rt, ia) = FALSE orelse rt <> "3" then
+    print "[udf-assign] FAIL: redefine after replace expected 3, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("xudf7", r, rt, ia) orelse instr(Parser_GetLastError(), "user-defined function: xudf7(z)") = 0 then
+    print "[udf-assign] FAIL: redefined signature expected xudf7(z), err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("xlam9=y:y", r, rt, ia) = FALSE then
+    print "[udf-assign] FAIL: define xlam9 err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("xlam9=4; xlam9*2", r, rt, ia) = FALSE orelse rt <> "8" then
+    print "[udf-assign] FAIL: lambda-style replace expected 8, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("rlam10=():1", r, rt, ia) = FALSE then
+    print "[udf-assign] FAIL: define rlam10 err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("rlam10=(1,2,3); unpack(rlam10[1:2])", r, rt, ia) = FALSE orelse rt <> "2" then
+    print "[udf-assign] FAIL: lambda-style slice expected 2, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("xlam11(y)=y", r, rt, ia) = FALSE then
+    print "[udf-assign] FAIL: define xlam11 err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("xlam11=4; flam11=z:xlam11+z; flam11(1)", r, rt, ia) = FALSE orelse rt <> "5" then
+    print "[udf-assign] FAIL: lambda body after replace expected 5, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("xlam12(y)=y", r, rt, ia) = FALSE then
+    print "[udf-assign] FAIL: define xlam12 err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("xlam12=2; filter((1,2,3), z: z<=xlam12)", r, rt, ia) = FALSE orelse rt <> "(1, 2)" then
+    print "[udf-assign] FAIL: filter lambda after replace expected (1, 2), got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("sin[0]", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable: sin") = 0 then
+    print "[udf-assign] FAIL: sin[0] expected unknown variable, err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("fidx14(x)=x", r, rt, ia) = FALSE then
+    print "[udf-assign] FAIL: define fidx14 err=" & Parser_GetLastError()
+    subFail += 1
+  elseif Parser_TryEvaluateEx("fidx14[0]", r, rt, ia) orelse instr(Parser_GetLastError(), "unknown variable: fidx14") = 0 then
+    print "[udf-assign] FAIL: fidx14[0] expected unknown variable, err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    subPass += 1
+  end if
+
+  Parser_ClearVariables()
+  g_passed += subPass
+  g_failed += subFail
+  print "UDF assign-replace sub-tests: passed " & str(subPass) & ", failed " & str(subFail)
+  print ""
+end sub
+
 '' Unknown-name lists stay unique when a user-function or lambda call reparses its arguments.
 private sub RunUnknownNameUniqueListTests()
   print "=== unknown-name unique lists ==="
@@ -6187,7 +6360,7 @@ end sub
 
 sub Main()
 #ifdef SM_BASELINE_WIDTHS
-  dim tests(1 to 2284) as SmokeCase
+  dim tests(1 to 2302) as SmokeCase
   ' Inline tag legend:
   ' [spec] = intended language behavior (primary contract)
   ' [regression-lock] = current behavior intentionally locked for compatibility
@@ -8560,6 +8733,24 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2282).expr = "f()=(" & chr(10) & ")": tests(2282).expectedErrContains = "function body is empty" ' [ws] LF-only tuple body is empty
   tests(2283).expr = "f(x)=f" & chr(10) & "(x)": tests(2283).expectedErrContains = "recursive" ' [ws] LF before a recursive call paren
   tests(2284).expr = "SIN(0)": tests(2284).expected = "0" ' [name] builtin lookup stays case-insensitive
+  tests(2285).expr = "sin[0]": tests(2285).expectedErrContains = "unknown variable: sin" ' [index] bare builtin is not an array
+  tests(2286).expr = "fidx0(x)=x; fidx0[0]": tests(2286).expectedErrContains = "unknown variable: fidx0" ' [index] bare UDF is not an array
+  tests(2287).expr = "ridx0()=1; ridx0[0]": tests(2287).expectedErrContains = "unknown variable: ridx0" ' [index] zero-arg UDF is not an array
+  tests(2288).expr = "flam0=():1; flam0[0]": tests(2288).expectedErrContains = "unknown variable: flam0" ' [index] lambda-style UDF is not an array
+  tests(2289).expr = "unpack(flat(5))": tests(2289).expected = "5" ' [unpack] one-element array is a scalar
+  tests(2290).expr = "unpack(flat(7+8))": tests(2290).expected = "15" ' [unpack]
+  tests(2291).expr = "unpackr=(1,2,3); unpack(unpackr[1:2])": tests(2291).expected = "2" ' [unpack] one-element slice
+  tests(2292).expr = "unpackx=unpack(flat(5)); unpackx**2": tests(2292).expected = "25" ' [unpack] scalar power
+  tests(2293).expr = "unpackx=unpack(flat(5)); isinstance(unpackx**2,array)": tests(2293).expected = "0" ' [unpack]
+  tests(2294).expr = "unpackx=unpack(flat(5)); unpackx+2": tests(2294).expected = "7" ' [unpack] scalar add
+  tests(2295).expr = "unpackx=unpack(flat(5)); isinstance(unpackx+2,array)": tests(2295).expected = "0" ' [unpack]
+  tests(2296).expr = "isinstance(unpack(flat(5)),array)": tests(2296).expected = "0" ' [unpack]
+  tests(2297).expr = "unpackx=unpack(flat(5)); isinstance(random(unpackx,unpackx+7),array)": tests(2297).expected = "0" ' [unpack] random accepts the scalar
+  tests(2298).expr = "unpack(1,())": tests(2298).expected = "1" ' [unpack] empty args leave one value
+  tests(2299).expr = "unpack(flat(ratio(1/2)))": tests(2299).expected = "1/2" ' [unpack] ratio element
+  tests(2300).expr = "aunpack=(9007199254740993); unpack(aunpack)": tests(2300).expected = "9007199254740993" ' [unpack] exact int
+  tests(2301).expr = "unpack(flat(0:30))": tests(2301).expected = "00:30" ' [unpack] time element
+  tests(2302).expr = "unpack((),5)": tests(2302).expected = "5" ' [unpack] empty args leave one value
 
   dim uniqueTotal as Integer
   dim duplicateTotal as Integer
@@ -8645,6 +8836,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   RunFilterExactIntegerTests()
   RunConcernRegressionExactTests()
   RunAnsLastSuccessTests()
+  RunUdfAssignReplaceTests()
   RunUnknownNameUniqueListTests()
   RunUnknownNameColumnTests()
   RunMaxEvaluationDepthTests()

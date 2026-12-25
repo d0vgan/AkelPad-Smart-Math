@@ -6,6 +6,7 @@
 #include <string>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "MathParserTypes.hpp"
@@ -1083,6 +1084,11 @@ namespace smartmath_internal {
     bool referencedUnresolvedName = false;
     /** Params of UDFs seen earlier in the program currently being compiled (not yet in userFunctions_). */
     const std::unordered_map<std::string, std::vector<std::string>>* compilingUserFunctionParams = nullptr;
+    /**
+     * Names assigned earlier in the program currently being compiled.
+     * Assignment drops a same-named user function, including one defined in a previous evaluation.
+     */
+    const std::unordered_set<std::string>* compilingAssignedVariableNames = nullptr;
     /** Shared stack for the current top-level evaluate(); null outside evaluate(). */
     std::vector<std::string>* userFunctionCallStack = nullptr;
     /** Set only while parsing a UDF body for definition validation. */

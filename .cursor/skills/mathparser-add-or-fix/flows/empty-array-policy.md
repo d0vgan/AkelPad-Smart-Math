@@ -10,7 +10,7 @@ This covers:
 
 - Elementwise functions: trig and hyperbolic, `exp` / `ln` / `log` / `log10`, `pow` / `sqrt` / `sqr` / `hypot`, numeric utilities (`abs`, `sign`, rounding, `frac`, `clamp`, `gcd`, `lcm`, `mod`, `ncr`, `npr`, `fact` / `factorial`), `ratio`, `deg` / `rad`, base formatters (`hex`, `oct`, `bin`, `dec`, `uhex`, `uoct`, `ubin`, `udec`), and time converters (`days`, `hours`, `minutes`, `seconds`, `milliseconds`).
 - Elementwise operators: `+`, `-`, `*`, `/`, `**`, modulo `%`, bitwise `&` `^` `|` `<<` `>>` `~`, unary `+` and unary `-`. `sin(())`, `()+1`, and `-()` are `()`.
-- Structural functions: `sort` / `sorted`, `sortby`, `filter`, `reverse` / `reversed`, `unique`, `flat`, `unpack`, `repeat`.
+- Structural functions: `sort` / `sorted`, `sortby`, `filter`, `reverse` / `reversed`, `unique`, `flat`, `unpack`, `repeat`. `unpack` of exactly one remaining value, including a one-element array, returns that value as a scalar (`unpack(flat(5))` is `5`).
 - Reductions: `sum`, `prod` / `product`, `avg` / `mean`, `median`, `variance`, `stddev`, `min`, `max`. `product(())`, `max(())`, and `stddev((), (), ())` are `()`.
 
 A reduction that still has a value ignores empty arrays and folds the rest: `sum((), 1)` is `1`, `min((), (3,1))` is `1`. Python identities (`sum([]) == 0`, `math.prod([]) == 1`) are not the reference.
@@ -28,7 +28,7 @@ A reduction that still has a value ignores empty arrays and folds the rest: `sum
 - `()+(1,2)` and other length mismatches stay `incompatible operands`.
 - `range` with an empty integer span returns `()` (`range(5, 1)`, `range(1, 1)`, `range(1, 5, -1)`). Non-integers stay `expects integer values`. Whole-valued floats such as `1.0` stay integers. Step `0` stays `step must not be zero`. The 1000-item cap stays.
 - `range((), 5)` stays `expects integer values`.
-- `random` rejects every array with `expects scalar values` (both bounds must be scalars; two-arg scalar-only, so no one-element unwrap).
+- `random` rejects every array with `expects scalar values` (both bounds must be scalars; two-arg scalar-only, so no one-element unwrap). After `x=unpack(flat(5))`, `x` is the scalar `5`, so `random(x, x+7)` is accepted.
 - Unary scalar-only builtins (`factorint`, `polar`) reject every non-scalar input (`()`, multi-element arrays) with `expects scalar values`. A one-element array still unwraps to that scalar via `TryNormalizeUnaryScalarInput` / `tryNormalizeUnaryScalarInput` (implement-function "Unary scalar-only argument").
 - `cart` with the wrong shape (empty array, length other than 1 or 2, or a length-2 polar pair whose magnitude or angle has a nonzero imaginary part) stays `incompatible operands`. A length-1 array is magnitude with angle 0; a length-2 array of real scalars is `(r, angle)`.
 - Postfix `%` stays `percentage requires a scalar value` for every array.

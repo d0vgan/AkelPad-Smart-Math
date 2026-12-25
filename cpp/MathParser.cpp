@@ -7186,6 +7186,10 @@ bool MathParser::identIsBareFunctionOrUdfName(const std::string& ident, const Ev
   if (tryGetBuiltinFunctionId(ident, bid)) {
     return true;
   }
+  if (ctx.compilingAssignedVariableNames
+      && ctx.compilingAssignedVariableNames->find(ident) != ctx.compilingAssignedVariableNames->end()) {
+    return false;
+  }
   if (findUserFunction(ident)) {
     return true;
   }
@@ -7250,6 +7254,12 @@ bool MathParser::tryHandleBareFunctionNameCommonTail(
     EvalContext& ctx,
     const std::string& ident,
     const char* identStartForCloser) const {
+  // evaluate() has no parse cursor. Indexing a function name reaches this path
+  // after the variable lookup fails; do not dereference a null ctx.p.
+  if (!ctx.p) {
+    ctx.fail(buildUnknownVariableErrorText(ident));
+    return true;
+  }
   skipSpaces(ctx.p);
   if (*ctx.p == ';') {
     ctx.fail(ParseErrorId::UnexpectedToken);
@@ -7322,9 +7332,13 @@ bool MathParser::trySetBareUserFunctionNameError(
     EvalContext& ctx,
     const std::string& ident,
     const char* identStart) const {
+  if (ctx.compilingAssignedVariableNames
+      && ctx.compilingAssignedVariableNames->find(ident) != ctx.compilingAssignedVariableNames->end()) {
+    return false;
+  }
   const UserFunction* uf = findUserFunction(ident);
   const std::vector<std::string>* compilingParams = nullptr;
-  if (!uf && ctx.compilingUserFunctionParams) {
+  if (ctx.compilingUserFunctionParams) {
     const auto it = ctx.compilingUserFunctionParams->find(ident);
     if (it != ctx.compilingUserFunctionParams->end()) {
       compilingParams = &it->second;
@@ -7343,13 +7357,14 @@ bool MathParser::trySetBareUserFunctionNameError(
     ctx.fail(buildUnknownVariableErrorText(ident));
     return true;
   }
-  if (uf) {
-    ctx.fail(std::string(STR_USER_DEFINED_FUNCTION_COLON) + formatUserFunctionSignature(*uf));
-  } else {
+  // Prefer the in-program definition: a previous evaluation may still hold the old signature.
+  if (compilingParams) {
     UserFunction stub;
     stub.name = ident;
     stub.params = *compilingParams;
     ctx.fail(std::string(STR_USER_DEFINED_FUNCTION_COLON) + formatUserFunctionSignature(stub));
+  } else {
+    ctx.fail(std::string(STR_USER_DEFINED_FUNCTION_COLON) + formatUserFunctionSignature(*uf));
   }
   return true;
 }
@@ -7410,6 +7425,7 @@ bool MathParser::tryCompileExprToProgram(
   parseCtx.userFunctionCallStack = callStack;
   parseCtx.validatingUserFunctionName = validatingUserFunctionName;
   parseCtx.compilingUserFunctionParams = parentCtx.compilingUserFunctionParams;
+  parseCtx.compilingAssignedVariableNames = parentCtx.compilingAssignedVariableNames;
   parseCtx.boundBodyParamNames = boundBodyParamNames;
   parseCtx.suppressBareFunctionTailHint = suppressBareFunctionTailHint;
   parseCtx.parseDepth = parentCtx.parseDepth;
@@ -7510,7 +7526,8 @@ std::string MathParser::getUserFunctionDefinitionErrorText(
     const std::vector<std::string>& fnParams,
     const std::string& fnExpr,
     const bool evaluateBody,
-    std::shared_ptr<smartmath_internal::BoundProgram>* outProgram) {
+    std::shared_ptr<smartmath_internal::BoundProgram>* outProgram,
+    const std::unordered_set<std::string>* compilingAssignedVariableNames) {
   if (outProgram != nullptr) {
     outProgram->reset();
   }
@@ -7529,6 +7546,7 @@ std::string MathParser::getUserFunctionDefinitionErrorText(
   std::unordered_map<std::string, std::vector<std::string>> validatingUserFunctionParams;
   validatingUserFunctionParams[fnName] = fnParams;
   bodyCtx.compilingUserFunctionParams = &validatingUserFunctionParams;
+  bodyCtx.compilingAssignedVariableNames = compilingAssignedVariableNames;
   bodyCtx.validatingUserFunctionName = fnName.c_str();
   bodyCtx.boundBodyParamNames = &fnParams;
   std::unique_ptr<Expr> ex;
@@ -7582,7 +7600,8 @@ bool MathParser::trySetUserFunctionDefinitionError(
     const std::string& fnExpr) {
   // Parse-only here. Call arity is checked when the definition runs, after earlier
   // statements have been applied. Basic checks the body as soon as it is parsed.
-  const std::string err = getUserFunctionDefinitionErrorText(fnName, fnParams, fnExpr, false);
+  const std::string err = getUserFunctionDefinitionErrorText(
+      fnName, fnParams, fnExpr, false, nullptr, ctx.compilingAssignedVariableNames);
   if (err.empty()) {
     return false;
   }
@@ -9089,6 +9108,7 @@ bool MathParser::drainDeferredLambdaSyntaxChecks(
     out.maxEvalDepthOverride = ctx.maxEvalDepthOverride;
     out.suppressBareFunctionTailHint = true;
     out.compilingUserFunctionParams = ctx.compilingUserFunctionParams;
+    out.compilingAssignedVariableNames = ctx.compilingAssignedVariableNames;
     out.validatingUserFunctionName = ctx.validatingUserFunctionName;
     out.boundBodyParamNames = boundNames;
     // Iterative nested checks (queue) avoid OS recursion; evalDepth still soft-caps runtime.
@@ -9521,6 +9541,27 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
         }
         frames.push_back(std::move(fr));
         continue;
+      }
+      ctx.p = after;
+      bool identIsBodyParam = false;
+      if (ctx.boundBodyParamNames != nullptr) {
+        for (const std::string& paramName : *ctx.boundBodyParamNames) {
+          if (paramName == ident) {
+            identIsBodyParam = true;
+            break;
+          }
+        }
+      }
+      if (!identIsBodyParam) {
+        if (identMayBeBareBuiltinName(ident) && trySetMissingFunctionCallError(ctx, ident, identStart)) {
+          hardError = true;
+          break;
+        }
+        if ((!userFunctionIndex_.empty() || ctx.compilingUserFunctionParams != nullptr)
+            && trySetBareUserFunctionNameError(ctx, ident, identStart)) {
+          hardError = true;
+          break;
+        }
       }
       ctx.p = after + 1;
       ctx.enterArrayIndexBracket();
@@ -10186,7 +10227,8 @@ std::unique_ptr<MathParser::Expr> MathParser::parsePrimaryIdentifierOrCall(EvalC
   skipSpaces(ctx.p);
   if (*ctx.p != '(') {
     if (!identMayBeBareBuiltinName(identStart, identEnd) && userFunctionIndex_.empty()
-        && ctx.compilingUserFunctionParams == nullptr) {
+        && ctx.compilingUserFunctionParams == nullptr
+        && ctx.compilingAssignedVariableNames == nullptr) {
       auto v = std::make_unique<Expr>();
       v->tag = Expr::Tag::Variable;
       assignLowerIdentFromRange(v->name, identStart, identEnd);
@@ -10826,6 +10868,7 @@ bool MathParser::tryAppendTrailingFormatterSugarStatement(
 bool MathParser::tryCompileSingleExpressionProgram(EvalContext& ctx, std::vector<AstStatement>& out) {
   out.clear();
   ctx.compilingUserFunctionParams = nullptr;
+  ctx.compilingAssignedVariableNames = nullptr;
   skipSpaces(ctx.p);
   if (*ctx.p == '\0') {
     return false;
@@ -10860,7 +10903,13 @@ bool MathParser::tryCompileSingleExpressionProgram(EvalContext& ctx, std::vector
 bool MathParser::parseProgram(EvalContext& ctx, std::vector<AstStatement>& out) {
   out.clear();
   std::unique_ptr<std::unordered_map<std::string, std::vector<std::string>>> compilingUserFunctionParams;
+  std::unordered_set<std::string> compilingAssignedVariableNames;
   ctx.compilingUserFunctionParams = nullptr;
+  ctx.compilingAssignedVariableNames = &compilingAssignedVariableNames;
+  const auto clearCompileNameViews = [&]() {
+    ctx.compilingUserFunctionParams = nullptr;
+    ctx.compilingAssignedVariableNames = nullptr;
+  };
   while (true) {
     skipSpaces(ctx.p);
     if (*ctx.p == '\0') {
@@ -10868,7 +10917,7 @@ bool MathParser::parseProgram(EvalContext& ctx, std::vector<AstStatement>& out) 
     }
     if (*ctx.p == ';') {
       ctx.fail(STR_EMPTY_STATEMENT);
-      ctx.compilingUserFunctionParams = nullptr;
+      clearCompileNameViews();
       return false;
     }
     ctx.start = ctx.p;
@@ -10881,12 +10930,12 @@ bool MathParser::parseProgram(EvalContext& ctx, std::vector<AstStatement>& out) 
       skipSpaces(ctx.p);
       bool statementHandled = false;
       if (!tryAppendTrailingFormatterSugarStatement(ctx, out, statementHandled)) {
-        ctx.compilingUserFunctionParams = nullptr;
+        clearCompileNameViews();
         return false;
       }
       if (!statementHandled) {
         if (!tryAppendAssignOrExpressionStatement(ctx, out)) {
-          ctx.compilingUserFunctionParams = nullptr;
+          clearCompileNameViews();
           return false;
         }
       }
@@ -10898,16 +10947,20 @@ bool MathParser::parseProgram(EvalContext& ctx, std::vector<AstStatement>& out) 
           ctx.compilingUserFunctionParams = compilingUserFunctionParams.get();
         }
         (*compilingUserFunctionParams)[out.back().fun.name] = out.back().fun.params;
-      } else if (out.back().kind == AstStatement::Kind::Assign && compilingUserFunctionParams) {
-        compilingUserFunctionParams->erase(out.back().assignName);
+        compilingAssignedVariableNames.erase(out.back().fun.name);
+      } else if (out.back().kind == AstStatement::Kind::Assign) {
+        compilingAssignedVariableNames.insert(out.back().assignName);
+        if (compilingUserFunctionParams) {
+          compilingUserFunctionParams->erase(out.back().assignName);
+        }
       }
     }
     if (consumeProgramStatementSeparator(ctx)) continue;
     if (*ctx.p == '\0') break;
-    ctx.compilingUserFunctionParams = nullptr;
+    clearCompileNameViews();
     return false;
   }
-  ctx.compilingUserFunctionParams = nullptr;
+  clearCompileNameViews();
   return true;
 }
 
@@ -12565,6 +12618,9 @@ EvalValue builtinUnpack(EvalContext& ctx, const std::vector<EvalValue>& args) {
     return v;
   };
   if (args.size() == 1) {
+    if (args[0].kind == ValueKind::Array && args[0].arr.size() == 1) {
+      return markExpanded(scalarFromScalarValue(args[0].arr[0]));
+    }
     return markExpanded(args[0]);
   }
   std::vector<EvalValue> elems;
@@ -12574,6 +12630,9 @@ EvalValue builtinUnpack(EvalContext& ctx, const std::vector<EvalValue>& args) {
     }
     ctx.failCall(CallErrorId::AtLeastN, getFunctionName(BuiltinFunctionId::Unpack), 1);
     return makeScalar(0);
+  }
+  if (elems.size() == 1) {
+    return markExpanded(elems[0]);
   }
   return markExpanded(makeArrayFromScalars(elems));
 }
