@@ -523,6 +523,7 @@ namespace smartmath_internal {
     NumericRange,
     NotApplicable
   };
+  enum class BinaryScalarStep : unsigned char { Continue, DoneOk, DoneFail };
   FloatModuloStatus tryApplyFloatModulo(
       const EvalValue::ScalarValue& dividend,
       const EvalValue::ScalarValue& divisor,
@@ -694,6 +695,16 @@ namespace smartmath_internal {
   bool tryApplyExactComplexCartesianBinary(const EvalValue::ScalarValue& leftS,
                                                 const EvalValue::ScalarValue& rightS, char op,
                                                 EvalValue& outV);
+  void applyComplexCaretPrincipalEval(
+      const EvalValue::ScalarValue& lv,
+      const EvalValue::ScalarValue& rv,
+      EvalValue& outS);
+  bool tryApplyComplexBinaryScalars(
+      const EvalValue::ScalarValue& lv,
+      const EvalValue::ScalarValue& rv,
+      char op,
+      EvalValue& outS,
+      bool supportComplexNumbers);
   bool tryFoldExactComplexCartesian(const std::vector<EvalValue>& args, char op, EvalValue& out);
   bool tryAvgExactComplexFromSum(const EvalValue& sumV, std::size_t itemCount, EvalValue& out);
   bool complexUnaryTrigCartesian(BuiltinFunctionId id, SmFloat ar, SmFloat ai, SmFloat& outR, SmFloat& outI);
@@ -928,7 +939,6 @@ namespace smartmath_internal {
     std::vector<std::string> params;
     std::string expr;
     std::vector<AstStatement> compiledProgram;
-    bool compiledProgramReady = false;
   };
 
   struct Expr {

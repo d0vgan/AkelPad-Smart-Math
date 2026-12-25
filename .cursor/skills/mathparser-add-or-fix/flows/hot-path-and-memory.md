@@ -68,7 +68,7 @@ Compile-once, evaluate-many is available on the public API (`compile` then `eval
 |---|---|---|---|
 | Unary / paren / single-arg Call / iif / index towers | Heap trampoline EXPR frames | `parseNestTower` + `evalNestSpine` | Production cap 96 (`BOUND_EVAL_DEPTH_MAX` / `kMaxEvalDepth`) |
 | Multi-arg Call spines `pow(pow(...), 0)` | Same trampoline | `parseNestTower` when extra args are simple atoms; extraArgs allocated only after a comma | Wide extra args rewind to recursive descent |
-| UDF forwarding `abs(g(x))` | Bound UDF frames + trampoline | `evalUserFunctionCall` heap trampoline | Body compile: Basic reparse; C++ `tryCompileExprToProgram` and `compiledProgramReady` cache |
+| UDF forwarding `abs(g(x))` | Bound UDF frames + trampoline | `evalUserFunctionCall` heap trampoline | Body compile: Basic reparse; C++ definition check fills `compiledProgram` |
 | sortby / filter | `NestHoDrive` HO_CONT frames | `evalBuiltinHoUnary` | Deferred lambda syntax queue; both surfaces |
 | Residual Binary / `**` spines | `nativeExprDepth` | `parseDepth` / `evalExpr` / `evalExprScalar` OS-recursion ceiling `kMaxOsEvalRecursion` | Override does not raise the OS ceiling |
 | Unselected iif arm | Heap EXPR + `syntaxCheck` | `checkUnevaluatedCallShapes` | coding-standards nest matrix |
@@ -151,7 +151,7 @@ Basic interpreter:
 Lambda / HO (not PerfHotPath mixed-scalar):
 
 - C++ `lambda-stress` mode in `PerfHotPath_MathParser.cpp`.
-- Reuse `BoundProgram` / `compiledProgramReady`; do not reparse a checked lambda body every element.
+- Reuse `BoundProgram` / `lambdaProgram`; do not reparse a checked lambda body every element.
 
 ## Memory
 

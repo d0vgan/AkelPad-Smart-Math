@@ -106,6 +106,7 @@ using smartmath_internal::tryNegateExactCartesianComponent;
 using smartmath_internal::setPureImaginaryFromMagnitudeScalar;
 using smartmath_internal::makeImaginaryUnit;
 using smartmath_internal::makeScalarComplexFromFloats;
+using smartmath_internal::tryApplyComplexBinaryScalars;
 using smartmath_internal::tryRefinePowPrincipalToExactScalarResult;
 using smartmath_internal::tryVerifyComplexCartesianSquareExact;
 using smartmath_internal::tryRefineSqrtPrincipalToExactComplex;
@@ -1833,6 +1834,33 @@ bool failExactCallableArity(
     return true;
   }
   return false;
+}
+
+bool validateCallArity(
+    smartmath_internal::EvalContext& ctx,
+    const std::string& fnName,
+    uint8_t minArgs,
+    uint8_t maxArgs,
+    const std::size_t argc) {
+  if (minArgs == maxArgs) {
+    if (argc != minArgs) {
+      pointParseCursorAtName(ctx, fnName);
+      ctx.failCall(smartmath_internal::CallErrorId::ExactCount, fnName, minArgs);
+      return false;
+    }
+    return true;
+  }
+  if (argc < minArgs) {
+    pointParseCursorAtName(ctx, fnName);
+    ctx.failCall(smartmath_internal::CallErrorId::AtLeastN, fnName, minArgs);
+    return false;
+  }
+  if (maxArgs != kBuiltinArityUnbounded && argc > maxArgs) {
+    pointParseCursorAtName(ctx, fnName);
+    ctx.failCall(smartmath_internal::CallErrorId::ExactCount, fnName, maxArgs);
+    return false;
+  }
+  return true;
 }
 
 bool failCallableEvalDepth(
@@ -3805,6 +3833,43 @@ bool isReservedBuiltinConstantName(const std::string& nameText, bool supportTime
   return supportTimeValues &&
          (nameText == STR_MILLISECOND || nameText == STR_SECOND || nameText == STR_MINUTE ||
           nameText == STR_HOUR || nameText == STR_DAY);
+}
+
+bool reservedConstantIdent(
+    const std::string& ident,
+    bool supportComplexNumbers,
+    bool supportTimeValues) {
+#if SMARTMATH_COMPLEX_NUMBERS
+  if (supportComplexNumbers && toLower(ident) == STR_I) {
+    return true;
+  }
+#else
+  (void)supportComplexNumbers;
+#endif
+  return isReservedBuiltinConstantName(ident, supportTimeValues);
+}
+
+std::string validateParameterNames(
+    const std::vector<std::string>& fnParams,
+    bool supportComplexNumbers,
+    bool supportTimeValues) {
+  std::unordered_map<std::string, bool> seen;
+  for (const auto& p : fnParams) {
+    if (seen.find(p) != seen.end()) {
+      return STR_DUPLICATE_PARAMETER_NAME;
+    }
+    if (p == STR_ANS) {
+      return std::string(STR_RESERVED_BUILTIN_VARIABLE_NAME_COLON) + p;
+    }
+    if (reservedConstantIdent(p, supportComplexNumbers, supportTimeValues)) {
+      return std::string(STR_RESERVED_CONSTANT_NAME_COLON) + p;
+    }
+    if (isReservedFunctionName(p)) {
+      return std::string(STR_RESERVED_FUNCTION_PARAM_NAME_COLON) + p;
+    }
+    seen[p] = true;
+  }
+  return "";
 }
 
 bool isReservedBuiltinVariableNameForUserFunctionDefinition(const std::string& fnName) {
@@ -7156,15 +7221,7 @@ MathParser::MathParser() {
 }
 
 bool MathParser::isReservedConstantIdent(const std::string& ident) const {
-#if SMARTMATH_COMPLEX_NUMBERS
-  if (getSupportComplexNumbers() && toLower(ident) == STR_I) {
-    return true;
-  }
-#endif
-  if (isReservedBuiltinConstantName(ident, getSupportTimeValues())) {
-    return true;
-  }
-  return false;
+  return reservedConstantIdent(ident, getSupportComplexNumbers(), getSupportTimeValues());
 }
 
 std::string MathParser::getReservedIdentifierError(const std::string& ident) const {
@@ -7437,9 +7494,6 @@ bool finishCallableBodyParse(EvalContext& ctx, std::unique_ptr<Expr>& parsed) {
 bool MathParser::tryCompileExprToProgram(
     const std::string& expr,
     EvalContext& parentCtx,
-    std::vector<std::string>* callStack,
-    const char* validatingUserFunctionName,
-    bool suppressBareFunctionTailHint,
     const std::vector<std::string>* boundBodyParamNames,
     std::vector<AstStatement>& outProgram) {
   EvalContext parseCtx;
@@ -7447,12 +7501,10 @@ bool MathParser::tryCompileExprToProgram(
   parseCtx.sourceExpr = expr;
   parseCtx.p = parseCtx.sourceExpr.c_str();
   parseCtx.isRootInputExpr = false;
-  parseCtx.userFunctionCallStack = callStack;
-  parseCtx.validatingUserFunctionName = validatingUserFunctionName;
   parseCtx.compilingUserFunctionParams = parentCtx.compilingUserFunctionParams;
   parseCtx.compilingAssignedVariableNames = parentCtx.compilingAssignedVariableNames;
   parseCtx.boundBodyParamNames = boundBodyParamNames;
-  parseCtx.suppressBareFunctionTailHint = suppressBareFunctionTailHint;
+  parseCtx.suppressBareFunctionTailHint = true;
   parseCtx.parseDepth = parentCtx.parseDepth;
   // Bodies are expressions, same as definition checking. ``name=expr`` stays a comparison.
   skipSpaces(parseCtx.p);
@@ -7513,26 +7565,6 @@ bool MathParser::tryResolveVariableValue(
   return false;
 }
 
-std::string MathParser::validateParameterNames(const std::vector<std::string>& fnParams) const {
-  std::unordered_map<std::string, bool> seen;
-  for (const auto& p : fnParams) {
-    if (seen.find(p) != seen.end()) {
-      return STR_DUPLICATE_PARAMETER_NAME;
-    }
-    if (p == STR_ANS) {
-      return std::string(STR_RESERVED_BUILTIN_VARIABLE_NAME_COLON) + p;
-    }
-    if (isReservedConstantIdent(p)) {
-      return std::string(STR_RESERVED_CONSTANT_NAME_COLON) + p;
-    }
-    if (isReservedFunctionName(p)) {
-      return std::string(STR_RESERVED_FUNCTION_PARAM_NAME_COLON) + p;
-    }
-    seen[p] = true;
-  }
-  return "";
-}
-
 std::string MathParser::validateUserFunctionDefinitionNames(
     const std::string& fnName,
     const std::vector<std::string>& fnParams) const {
@@ -7543,7 +7575,7 @@ std::string MathParser::validateUserFunctionDefinitionNames(
   if (!reservedErr.empty()) {
     return reservedErr;
   }
-  return validateParameterNames(fnParams);
+  return validateParameterNames(fnParams, getSupportComplexNumbers(), getSupportTimeValues());
 }
 
 std::string MathParser::getUserFunctionDefinitionErrorText(
@@ -7673,6 +7705,13 @@ bool MathParser::tryAppendFunctionDefinitionStatement(EvalContext& ctx, std::vec
   out.emplace_back(std::move(st));
   return true;
 }
+
+#if SMARTMATH_LAMBDA_FUNCTIONS
+bool tryParseLambdaRhsAfterEquals(
+    smartmath_internal::EvalContext& ctx,
+    std::vector<std::string>& outParams,
+    std::string& outExpr);
+#endif
 
 bool MathParser::tryAppendAssignOrExpressionStatement(EvalContext& ctx, std::vector<AstStatement>& out) {
   const char* assignSave = ctx.p;
@@ -8598,96 +8637,91 @@ inline bool tryApplyExactNonNegSmUIntAddOrMul(
 }
 
 #if SMARTMATH_TIME_VALUES
-MathParser::BinaryScalarStep MathParser::binaryScalarTryTime(
-    EvalContext& ctx,
+smartmath_internal::BinaryScalarStep binaryScalarTryTime(
+    smartmath_internal::EvalContext& ctx,
     char op,
-    const EvalValue::ScalarValue& lv,
-    const EvalValue::ScalarValue& rv,
-    EvalValue& outS
-) const {
-  if (getSupportTimeValues()) {
-    EvalValue outTime;
+    const smartmath_internal::EvalValue::ScalarValue& lv,
+    const smartmath_internal::EvalValue::ScalarValue& rv,
+    smartmath_internal::EvalValue& outS,
+    bool supportTimeValues,
+    bool supportComplexNumbers) {
+  if (supportTimeValues) {
+    smartmath_internal::EvalValue outTime;
     if (tryApplyTimeBinaryScalars(
             ctx,
             lv,
             rv,
             op,
             outTime,
-            getSupportTimeValues(),
-            getSupportComplexNumbers())) {
+            supportTimeValues,
+            supportComplexNumbers)) {
       if (ctx.parseError) {
-        return BinaryScalarStep::DoneFail;
+        return smartmath_internal::BinaryScalarStep::DoneFail;
       }
       outS = std::move(outTime);
-      return BinaryScalarStep::DoneOk;
+      return smartmath_internal::BinaryScalarStep::DoneOk;
     }
   }
-  return BinaryScalarStep::Continue;
+  return smartmath_internal::BinaryScalarStep::Continue;
 }
 #endif
 
-MathParser::BinaryScalarStep MathParser::binaryScalarTryPowSpecial(
+smartmath_internal::BinaryScalarStep binaryScalarTryPowSpecial(
     char op,
-    const EvalValue::ScalarValue& lv,
-    const EvalValue::ScalarValue& rv,
-    EvalValue& outS
-) const {
-    if (op == '^') {
-      EvalValue powSpecial;
-      if (tryApplyScalarPowSpecialPaths(lv, rv, powSpecial)) {
-        outS = std::move(powSpecial);
-        return BinaryScalarStep::DoneOk;
-      }
+    const smartmath_internal::EvalValue::ScalarValue& lv,
+    const smartmath_internal::EvalValue::ScalarValue& rv,
+    smartmath_internal::EvalValue& outS) {
+  if (op == '^') {
+    smartmath_internal::EvalValue powSpecial;
+    if (tryApplyScalarPowSpecialPaths(lv, rv, powSpecial)) {
+      outS = std::move(powSpecial);
+      return smartmath_internal::BinaryScalarStep::DoneOk;
     }
-  return BinaryScalarStep::Continue;
+  }
+  return smartmath_internal::BinaryScalarStep::Continue;
 }
 
 #if SMARTMATH_COMPLEX_NUMBERS
-MathParser::BinaryScalarStep MathParser::binaryScalarTryComplex(
+smartmath_internal::BinaryScalarStep binaryScalarTryComplex(
     char op,
-    const EvalValue::ScalarValue& lv,
-    const EvalValue::ScalarValue& rv,
-    EvalValue& outS
-) const {
-  {
-    EvalValue outComplex;
-    if (tryApplyComplexBinaryScalars(lv, rv, op, outComplex)) {
-      outS = std::move(outComplex);
-      return BinaryScalarStep::DoneOk;
-    }
+    const smartmath_internal::EvalValue::ScalarValue& lv,
+    const smartmath_internal::EvalValue::ScalarValue& rv,
+    smartmath_internal::EvalValue& outS,
+    bool supportComplexNumbers) {
+  smartmath_internal::EvalValue outComplex;
+  if (tryApplyComplexBinaryScalars(lv, rv, op, outComplex, supportComplexNumbers)) {
+    outS = std::move(outComplex);
+    return smartmath_internal::BinaryScalarStep::DoneOk;
   }
-  return BinaryScalarStep::Continue;
+  return smartmath_internal::BinaryScalarStep::Continue;
 }
 #endif
 
-MathParser::BinaryScalarStep MathParser::binaryScalarTryPureFloat(
+smartmath_internal::BinaryScalarStep binaryScalarTryPureFloat(
     char op,
-    const EvalValue::ScalarValue& lv,
-    const EvalValue::ScalarValue& rv,
-    EvalValue& outS
-) const {
-    if (isPureSmFloatingScalarPair(lv, rv)) {
-      SmFloat outD = 0.0;
-      if (!applyBinary(lv.scalar, rv.scalar, op, outD)) {
-        return BinaryScalarStep::DoneFail;
-      }
-      outS = makeScalarMaybeExact(outD);
-      return BinaryScalarStep::DoneOk;
+    const smartmath_internal::EvalValue::ScalarValue& lv,
+    const smartmath_internal::EvalValue::ScalarValue& rv,
+    smartmath_internal::EvalValue& outS) {
+  if (isPureSmFloatingScalarPair(lv, rv)) {
+    SmFloat outD = 0.0;
+    if (!applyBinary(lv.scalar, rv.scalar, op, outD)) {
+      return smartmath_internal::BinaryScalarStep::DoneFail;
     }
-
-  return BinaryScalarStep::Continue;
+    outS = makeScalarMaybeExact(outD);
+    return smartmath_internal::BinaryScalarStep::DoneOk;
+  }
+  return smartmath_internal::BinaryScalarStep::Continue;
 }
 
-MathParser::BinaryScalarStep MathParser::binaryScalarTryExactPaths(
+smartmath_internal::BinaryScalarStep binaryScalarTryExactPaths(
     char op,
-    const EvalValue::ScalarValue& lv,
-    const EvalValue::ScalarValue& rv,
-    EvalValue& outS
-) const {
+    const smartmath_internal::EvalValue::ScalarValue& lv,
+    const smartmath_internal::EvalValue::ScalarValue& rv,
+    smartmath_internal::EvalValue& outS) {
     if (lv.hasExactSmUInt() && rv.hasExactSmUInt()
         && (!lv.hasExactSmInt() || !rv.hasExactSmInt())) {
       if (tryApplyExactSmUIntBinaryScalarOp(op, lv.exactUInt, rv.exactUInt, outS)) {
-        return BinaryScalarStep::DoneOk;
+        return smartmath_internal::BinaryScalarStep::DoneOk;
       }
     }
 
@@ -8701,7 +8735,7 @@ MathParser::BinaryScalarStep MathParser::binaryScalarTryExactPaths(
       SmUInt outU = 0;
       if (tryPowSmUIntChecked(lu, ru, outU)) {
         outS = makeScalarSmUInt(outU);
-        return BinaryScalarStep::DoneOk;
+        return smartmath_internal::BinaryScalarStep::DoneOk;
       }
     }
     if (op == '^' && leftExactInt && li < 0 && tryGetExactNonNegativeSmUIntFromScalar(rv, ru)) {
@@ -8712,130 +8746,136 @@ MathParser::BinaryScalarStep MathParser::binaryScalarTryExactPaths(
       if (tryPowSmUIntChecked(baseMag, ru, powMag)) {
         if ((ru & 1u) == 0u) {
           outS = makeScalarSmUInt(powMag);
-          return BinaryScalarStep::DoneOk;
+          return smartmath_internal::BinaryScalarStep::DoneOk;
         }
         if (powMag <= kIntMinMag) {
           outS = (powMag == kIntMinMag)
             ? makeScalarInt(kIntMin)
             : makeScalarInt(-static_cast<SmInt>(powMag));
-          return BinaryScalarStep::DoneOk;
+          return smartmath_internal::BinaryScalarStep::DoneOk;
         }
       }
     }
     if (leftExactInt && rightExactInt) {
       if (op == '-' && li == kIntMin && ri == 1) {
         outS = makeScalar(-kFloatSmIntBound); outS.scalarValue.setDecScientificSmIntBoundHigh(true);
-        return BinaryScalarStep::DoneOk;
+        return smartmath_internal::BinaryScalarStep::DoneOk;
       }
       if (tryApplyCheckedAddSubMulOrSignedSmUIntPromote(op, li, ri, outS)) {
-        return BinaryScalarStep::DoneOk;
+        return smartmath_internal::BinaryScalarStep::DoneOk;
       }
       SmInt outI = 0;
       if (op == '^' && tryPowSmIntChecked(li, ri, outI)) {
         outS = makeScalarInt(outI);
-        return BinaryScalarStep::DoneOk;
+        return smartmath_internal::BinaryScalarStep::DoneOk;
       }
       if (op == '/' && tryQuotExactSmInt(li, ri, outI)) {
         outS = makeScalarInt(outI);
-        return BinaryScalarStep::DoneOk;
+        return smartmath_internal::BinaryScalarStep::DoneOk;
       }
       if (op == '/' && ri == -1 && li == kIntMin) {
         outS = makeScalarSmUInt(kIntMinMag);
-        return BinaryScalarStep::DoneOk;
+        return smartmath_internal::BinaryScalarStep::DoneOk;
       }
     }
 
     if (tryApplyExactNonNegSmUIntAddOrMul(op, lv, rv, outS)) {
-      return BinaryScalarStep::DoneOk;
+      return smartmath_internal::BinaryScalarStep::DoneOk;
     }
     if (op == '/') {
       lu = 0;
       ru = 0;
       if (tryGetBothExactNonNegativeSmUIntFromScalars(lv, rv, lu, ru) &&
           tryApplyExactSmUIntBinaryScalarOp(op, lu, ru, outS)) {
-        return BinaryScalarStep::DoneOk;
+        return smartmath_internal::BinaryScalarStep::DoneOk;
       }
     }
     if (op == '+' && lv.hasExactSmInt() && lv.exactInt == kIntMax && !rv.hasExactSmInt() &&
         !rv.hasExactSmUInt() && std::fabs(rv.scalar - 0.5) < kTolLost3) {
       outS = makeScalar(kFloatSmIntBound); outS.scalarValue.setDecScientificSmIntBoundHigh(true);
-      return BinaryScalarStep::DoneOk;
+      return smartmath_internal::BinaryScalarStep::DoneOk;
     }
     if (op == '+' && rv.hasExactSmInt() && rv.exactInt == kIntMax && !lv.hasExactSmInt() &&
         !lv.hasExactSmUInt() && std::fabs(lv.scalar - 0.5) < kTolLost3) {
       outS = makeScalar(kFloatSmIntBound); outS.scalarValue.setDecScientificSmIntBoundHigh(true);
-      return BinaryScalarStep::DoneOk;
+      return smartmath_internal::BinaryScalarStep::DoneOk;
     }
-  return BinaryScalarStep::Continue;
+  return smartmath_internal::BinaryScalarStep::Continue;
 }
 
-MathParser::BinaryScalarStep MathParser::binaryScalarTryFloatFallback(
+smartmath_internal::BinaryScalarStep binaryScalarTryFloatFallback(
     char op,
-    const EvalValue::ScalarValue& lv,
-    const EvalValue::ScalarValue& rv,
-    EvalValue& outS
-) const {
+    const smartmath_internal::EvalValue::ScalarValue& lv,
+    const smartmath_internal::EvalValue::ScalarValue& rv,
+    smartmath_internal::EvalValue& outS,
+    bool supportComplexNumbers) {
 #if SMARTMATH_COMPLEX_NUMBERS
-    if (getSupportComplexNumbers() && (scalarHasNonzeroImaginaryPart(lv) || scalarHasNonzeroImaginaryPart(rv))) {
-      return BinaryScalarStep::DoneFail;
-    }
+  if (supportComplexNumbers && (scalarHasNonzeroImaginaryPart(lv) || scalarHasNonzeroImaginaryPart(rv))) {
+    return smartmath_internal::BinaryScalarStep::DoneFail;
+  }
+#else
+  (void)supportComplexNumbers;
 #endif
-    SmFloat outD = 0;
-    if (!applyBinary(lv.scalar, rv.scalar, op, outD)) {
-      return BinaryScalarStep::DoneFail;
+  SmFloat outD = 0;
+  if (!applyBinary(lv.scalar, rv.scalar, op, outD)) {
+    return smartmath_internal::BinaryScalarStep::DoneFail;
+  }
+  if (op == '*') {
+    smartmath_internal::EvalValue exactMul{};
+    if (tryApplyExactIntegerMultiplicationFromProduct(lv, rv, outD, exactMul)) {
+      outS = std::move(exactMul);
+      return smartmath_internal::BinaryScalarStep::DoneOk;
     }
-    if (op == '*') {
-      EvalValue exactMul{};
-      if (tryApplyExactIntegerMultiplicationFromProduct(lv, rv, outD, exactMul)) {
-        outS = std::move(exactMul);
-        return BinaryScalarStep::DoneOk;
-      }
+  }
+  if (op == '/') {
+    smartmath_internal::EvalValue exactDiv{};
+    if (tryApplyExactIntegerDivisionFromQuotient(lv, rv, outD, exactDiv)) {
+      outS = std::move(exactDiv);
+      return smartmath_internal::BinaryScalarStep::DoneOk;
     }
-    if (op == '/') {
-      EvalValue exactDiv{};
-      if (tryApplyExactIntegerDivisionFromQuotient(lv, rv, outD, exactDiv)) {
-        outS = std::move(exactDiv);
-        return BinaryScalarStep::DoneOk;
-      }
-    }
-    outS = makeScalarMaybeExact(outD);
-    return BinaryScalarStep::DoneOk;
+  }
+  outS = makeScalarMaybeExact(outD);
+  return smartmath_internal::BinaryScalarStep::DoneOk;
 }
 
-bool MathParser::tryCombineBinaryScalars(
-    EvalContext& ctx,
+bool tryCombineBinaryScalars(
+    smartmath_internal::EvalContext& ctx,
     char op,
-    const EvalValue::ScalarValue& lv,
-    const EvalValue::ScalarValue& rv,
-    EvalValue& outS) const {
+    const smartmath_internal::EvalValue::ScalarValue& lv,
+    const smartmath_internal::EvalValue::ScalarValue& rv,
+    smartmath_internal::EvalValue& outS,
+    bool supportTimeValues,
+    bool supportComplexNumbers) {
   // Ordered strategy chain: first DoneOk/DoneFail wins; Continue falls through.
-  BinaryScalarStep step = BinaryScalarStep::Continue;
+  smartmath_internal::BinaryScalarStep step = smartmath_internal::BinaryScalarStep::Continue;
 #if SMARTMATH_TIME_VALUES
-  step = binaryScalarTryTime(ctx, op, lv, rv, outS);
-  if (step != BinaryScalarStep::Continue) {
-    return step == BinaryScalarStep::DoneOk;
+  step = binaryScalarTryTime(ctx, op, lv, rv, outS, supportTimeValues, supportComplexNumbers);
+  if (step != smartmath_internal::BinaryScalarStep::Continue) {
+    return step == smartmath_internal::BinaryScalarStep::DoneOk;
   }
+#else
+  (void)supportTimeValues;
 #endif
   step = binaryScalarTryPowSpecial(op, lv, rv, outS);
-  if (step != BinaryScalarStep::Continue) {
-    return step == BinaryScalarStep::DoneOk;
+  if (step != smartmath_internal::BinaryScalarStep::Continue) {
+    return step == smartmath_internal::BinaryScalarStep::DoneOk;
   }
 #if SMARTMATH_COMPLEX_NUMBERS
-  step = binaryScalarTryComplex(op, lv, rv, outS);
-  if (step != BinaryScalarStep::Continue) {
-    return step == BinaryScalarStep::DoneOk;
+  step = binaryScalarTryComplex(op, lv, rv, outS, supportComplexNumbers);
+  if (step != smartmath_internal::BinaryScalarStep::Continue) {
+    return step == smartmath_internal::BinaryScalarStep::DoneOk;
   }
 #endif
   step = binaryScalarTryPureFloat(op, lv, rv, outS);
-  if (step != BinaryScalarStep::Continue) {
-    return step == BinaryScalarStep::DoneOk;
+  if (step != smartmath_internal::BinaryScalarStep::Continue) {
+    return step == smartmath_internal::BinaryScalarStep::DoneOk;
   }
   step = binaryScalarTryExactPaths(op, lv, rv, outS);
-  if (step != BinaryScalarStep::Continue) {
-    return step == BinaryScalarStep::DoneOk;
+  if (step != smartmath_internal::BinaryScalarStep::Continue) {
+    return step == smartmath_internal::BinaryScalarStep::DoneOk;
   }
-  step = binaryScalarTryFloatFallback(op, lv, rv, outS);
-  return step == BinaryScalarStep::DoneOk;
+  step = binaryScalarTryFloatFallback(op, lv, rv, outS, supportComplexNumbers);
+  return step == smartmath_internal::BinaryScalarStep::DoneOk;
 }
 
 MathParser::EvalValue MathParser::mapBinary(EvalContext& ctx, const EvalValue& a, const EvalValue& b, char op, bool& ok) const {
@@ -8844,7 +8884,8 @@ MathParser::EvalValue MathParser::mapBinary(EvalContext& ctx, const EvalValue& a
       a,
       b,
       [this, &ctx, op](const EvalValue::ScalarValue& lv, const EvalValue::ScalarValue& rv, EvalValue& outS) -> bool {
-        return tryCombineBinaryScalars(ctx, op, lv, rv, outS);
+        return tryCombineBinaryScalars(
+            ctx, op, lv, rv, outS, getSupportTimeValues(), getSupportComplexNumbers());
       },
       ok);
 }
@@ -9002,7 +9043,10 @@ bool lambdaBodyConsume(
          (stop == smartmath_internal::LambdaBodyStop::WrappedParenClose && *ctx.p == ')');
 }
 
-bool MathParser::tryConsumeLambdaParameterList(EvalContext& ctx, std::vector<std::string>& outParams, bool quiet) const {
+bool tryConsumeLambdaParameterList(
+    smartmath_internal::EvalContext& ctx,
+    std::vector<std::string>& outParams,
+    bool quiet) {
   outParams.clear();
   skipSpaces(ctx.p);
   if (*ctx.p == '(') {
@@ -9028,13 +9072,13 @@ bool MathParser::tryConsumeLambdaParameterList(EvalContext& ctx, std::vector<std
   return true;
 }
 
-bool MathParser::tryParseLambdaInnerUnwrappedSuffix(
-    EvalContext& ctx,
+bool tryParseLambdaInnerUnwrappedSuffix(
+    smartmath_internal::EvalContext& ctx,
     std::vector<std::string>& outParams,
     smartmath_internal::LambdaBodyRef& outBody,
-    LambdaBodyStop bodyStop,
+    smartmath_internal::LambdaBodyStop bodyStop,
     const char* lambdaArgStart,
-    bool quiet) const {
+    bool quiet) {
   if (!tryConsumeLambdaParameterList(ctx, outParams, quiet)) {
     return false;
   }
@@ -9051,12 +9095,12 @@ bool MathParser::tryParseLambdaInnerUnwrappedSuffix(
   return lambdaBodyConsume(ctx, outBody, bodyStop, lambdaArgStart);
 }
 
-bool MathParser::tryParseWrappedParenLambdaSuffix(
-    EvalContext& ctx,
+bool tryParseWrappedParenLambdaSuffix(
+    smartmath_internal::EvalContext& ctx,
     std::vector<std::string>& outParams,
     smartmath_internal::LambdaBodyRef& outBody,
-    LambdaBodyStop bodyStop,
-    bool quiet) const {
+    smartmath_internal::LambdaBodyStop bodyStop,
+    bool quiet) {
   const char* const saveOuter = ctx.p;
   if (*ctx.p != '(') {
     return false;
@@ -9079,8 +9123,10 @@ bool MathParser::tryParseWrappedParenLambdaSuffix(
   return true;
 }
 
-bool MathParser::tryParseLambdaRhsAfterEquals(
-    EvalContext& ctx, std::vector<std::string>& outParams, std::string& outExpr) const {
+bool tryParseLambdaRhsAfterEquals(
+    smartmath_internal::EvalContext& ctx,
+    std::vector<std::string>& outParams,
+    std::string& outExpr) {
   const char* const saveOuter = ctx.p;
   if (!peekRhsIsLambdaOrFail(ctx, saveOuter)) {
     return false;
@@ -9088,7 +9134,7 @@ bool MathParser::tryParseLambdaRhsAfterEquals(
   smartmath_internal::LambdaBodyRef body;
   skipSpaces(ctx.p);
   if (tryParseWrappedParenLambdaSuffix(
-          ctx, outParams, body, LambdaBodyStop::WrappedParenClose, true)) {
+          ctx, outParams, body, smartmath_internal::LambdaBodyStop::WrappedParenClose, true)) {
     if (*ctx.p == '\0' || *ctx.p == ';') {
       outExpr = body.str();
       return true;
@@ -9099,7 +9145,7 @@ bool MathParser::tryParseLambdaRhsAfterEquals(
   }
   skipSpaces(ctx.p);
   if (!tryParseLambdaInnerUnwrappedSuffix(
-          ctx, outParams, body, LambdaBodyStop::TopLevelSemicolonOrEof, nullptr, true)) {
+          ctx, outParams, body, smartmath_internal::LambdaBodyStop::TopLevelSemicolonOrEof, nullptr, true)) {
     return false;
   }
   skipSpaces(ctx.p);
@@ -9200,7 +9246,8 @@ std::unique_ptr<MathParser::Expr> MathParser::makeUnaryInlineLambdaExpr(
     smartmath_internal::LambdaBodyRef body,
     const char* expectsUnaryFunction,
     const bool syntaxCheckBody) {
-  const std::string nameErr = validateParameterNames(params);
+  const std::string nameErr =
+      validateParameterNames(params, getSupportComplexNumbers(), getSupportTimeValues());
   if (!nameErr.empty()) {
     ctx.fail(nameErr);
     return nullptr;
@@ -11433,7 +11480,14 @@ MathParser::EvalValue MathParser::evalExprScalar(
                               (e.binaryOp == Expr::BinaryOp::Div) ? '/' :
                               (e.binaryOp == Expr::BinaryOp::Add) ? '+' : '-';
             EvalValue combined;
-            if (tryCombineBinaryScalars(ctx, opCh, l.scalarValue, r.scalarValue, combined)) {
+            if (tryCombineBinaryScalars(
+                    ctx,
+                    opCh,
+                    l.scalarValue,
+                    r.scalarValue,
+                    combined,
+                    getSupportTimeValues(),
+                    getSupportComplexNumbers())) {
               return combined;
             }
             if (!ctx.parseError) {
@@ -12379,6 +12433,16 @@ bool MathParser::tryEvalElementAssign(EvalContext& ctx, const AstStatement& st, 
   return true;
 }
 
+bool takePreparedUserFunctionProgram(
+    smartmath_internal::UserFunction& uf,
+    std::shared_ptr<smartmath_internal::BoundProgram>& prepared) {
+  if (!prepared || prepared.use_count() != 1 || prepared->statements.empty()) {
+    return false;
+  }
+  uf.compiledProgram = std::move(prepared->statements);
+  return true;
+}
+
 MathParser::EvalValue MathParser::runCompiledProgram(
     EvalContext& ctx,
     const std::vector<AstStatement>& program,
@@ -12410,9 +12474,9 @@ MathParser::EvalValue MathParser::runCompiledProgram(
         return out;
       }
       UserFunction definedFn{st.fun.name, st.fun.params, st.fun.expr};
-      if (prepared && prepared.use_count() == 1 && !prepared->statements.empty()) {
-        definedFn.compiledProgram = std::move(prepared->statements);
-        definedFn.compiledProgramReady = true;
+      if (!takePreparedUserFunctionProgram(definedFn, prepared)) {
+        ctx.fail(ParseErrorId::InternalEvalError);
+        return out;
       }
       upsertUserFunction(std::move(definedFn));
       EvalValue defined;
@@ -12444,33 +12508,6 @@ MathParser::EvalValue MathParser::runCompiledProgram(
     }
   }
   return out;
-}
-
-bool MathParser::validateCallArity(
-    EvalContext& ctx,
-    const std::string& fnName,
-    uint8_t minArgs,
-    uint8_t maxArgs,
-    const std::size_t argc) const {
-  if (minArgs == maxArgs) {
-    if (argc != minArgs) {
-      pointParseCursorAtName(ctx, fnName);
-      ctx.failCall(CallErrorId::ExactCount, fnName, minArgs);
-      return false;
-    }
-    return true;
-  }
-  if (argc < minArgs) {
-    pointParseCursorAtName(ctx, fnName);
-    ctx.failCall(CallErrorId::AtLeastN, fnName, minArgs);
-    return false;
-  }
-  if (maxArgs != kBuiltinArityUnbounded && argc > maxArgs) {
-    pointParseCursorAtName(ctx, fnName);
-    ctx.failCall(CallErrorId::ExactCount, fnName, maxArgs);
-    return false;
-  }
-  return true;
 }
 
 bool MathParser::validateBuiltinCallArity(
@@ -13851,23 +13888,6 @@ bool MathParser::tryResolveUserFunctionForCall(
   return true;
 }
 
-bool MathParser::ensureUserFunctionCompiled(
-    EvalContext& ctx,
-    UserFunction& uf,
-    const std::string& fnName,
-    std::vector<std::string>* callStack) {
-  if (uf.compiledProgramReady) {
-    return true;
-  }
-  std::vector<AstStatement> compiledBody;
-  if (!tryCompileExprToProgram(uf.expr, ctx, callStack, fnName.c_str(), false, &uf.params, compiledBody)) {
-    return false;
-  }
-  uf.compiledProgram = std::move(compiledBody);
-  uf.compiledProgramReady = true;
-  return true;
-}
-
 bool MathParser::ensureHoLambdaProgram(
     EvalContext& ctx,
     const EvalValue& fnArg,
@@ -13922,7 +13942,7 @@ bool MathParser::ensureHoLambdaProgram(
   const std::vector<std::string> boundNames = enclosingParamNamesThen(
       parentScopedVars != nullptr ? &enclosingNames : nullptr, fnArg.lambdaParams);
   std::vector<AstStatement> compiledBody;
-  if (!tryCompileExprToProgram(trimmedBody, ctx, nullptr, nullptr, true, &boundNames, compiledBody)) {
+  if (!tryCompileExprToProgram(trimmedBody, ctx, &boundNames, compiledBody)) {
     return false;
   }
   cache.program = std::move(compiledBody);
@@ -14244,9 +14264,11 @@ MathParser::EvalValue MathParser::evalBuiltinHoUnary(
       return failRemapped(*stack[frIdx]);
     }
     UserFunction* cur = nullptr;
-    // Compile before pushing the call stack (HO timing; differs from idle evalUserFunctionCall).
-    if (!tryResolveUserFunctionForCall(ctx, refName, 1u, callStack, cur) ||
-        !ensureUserFunctionCompiled(ctx, *cur, refName, callStack)) {
+    if (!tryResolveUserFunctionForCall(ctx, refName, 1u, callStack, cur)) {
+      return failRemapped(*stack[frIdx]);
+    }
+    if (cur->compiledProgram.empty()) {
+      ctx.fail(ParseErrorId::InternalEvalError);
       return failRemapped(*stack[frIdx]);
     }
 
@@ -15264,8 +15286,8 @@ MathParser::EvalValue MathParser::evalUserFunctionCall(
       localVars.emplace(cur->params[i], std::move(currentArgs[i]));
     }
 
-    // Compile after pushing the call stack so body syntax sees the active name.
-    if (!ensureUserFunctionCompiled(ctx, *cur, currentName, callStack)) {
+    if (cur->compiledProgram.empty()) {
+      ctx.fail(ParseErrorId::InternalEvalError);
       return makeScalar(0);
     }
 
@@ -15648,9 +15670,8 @@ std::string MathParser::addUserFunction(const std::string& mathExpression) {
   if (!udfErr.empty()) return udfErr;
 
   UserFunction definedFn{fnName, fnParams, fnExpr};
-  if (prepared && prepared.use_count() == 1 && !prepared->statements.empty()) {
-    definedFn.compiledProgram = std::move(prepared->statements);
-    definedFn.compiledProgramReady = true;
+  if (!takePreparedUserFunctionProgram(definedFn, prepared)) {
+    return STR_INTERNAL_EVAL_ERROR;
   }
   upsertUserFunction(std::move(definedFn));
   return "";
@@ -15674,8 +15695,6 @@ const MathParser::UserFunction* MathParser::findUserFunction(const std::string& 
 
 void MathParser::upsertUserFunction(UserFunction uf) {
   removeVariableByName(uf.name);
-  uf.compiledProgram.clear();
-  uf.compiledProgramReady = false;
   auto it = userFunctionIndex_.find(uf.name);
   if (it != userFunctionIndex_.end()) {
     userFunctions_[it->second] = std::move(uf);

@@ -207,21 +207,6 @@ private:
       const char* expectsUnaryFunction);
 #if SMARTMATH_LAMBDA_FUNCTIONS
   using LambdaBodyStop = smartmath_internal::LambdaBodyStop;
-  bool tryConsumeLambdaParameterList(EvalContext& ctx, std::vector<std::string>& outParams, bool quiet) const;
-  bool tryParseLambdaInnerUnwrappedSuffix(
-      EvalContext& ctx,
-      std::vector<std::string>& outParams,
-      smartmath_internal::LambdaBodyRef& outBody,
-      LambdaBodyStop bodyStop,
-      const char* lambdaArgStart,
-      bool quiet) const;
-  bool tryParseWrappedParenLambdaSuffix(
-      EvalContext& ctx,
-      std::vector<std::string>& outParams,
-      smartmath_internal::LambdaBodyRef& outBody,
-      LambdaBodyStop bodyStop,
-      bool quiet) const;
-  bool tryParseLambdaRhsAfterEquals(EvalContext& ctx, std::vector<std::string>& outParams, std::string& outExpr) const;
   std::unique_ptr<Expr> tryParseUnaryLambdaOrFunctionRef(
       EvalContext& ctx,
       const char* expectsOneFunction,
@@ -248,18 +233,6 @@ private:
       EvalContext& ctx,
       const char* expectsOneFunction,
       const char* expectsUnaryFunction);
-#if SMARTMATH_COMPLEX_NUMBERS
-  void applyComplexCaretPrincipalEval(
-      const EvalValue::ScalarValue& lv,
-      const EvalValue::ScalarValue& rv,
-      EvalValue& outS) const;
-#endif
-  bool validateCallArity(
-      EvalContext& ctx,
-      const std::string& fnName,
-      uint8_t minArgs,
-      uint8_t maxArgs,
-      std::size_t argc) const;
   bool validateBuiltinCallArity(
       EvalContext& ctx,
       const std::string& fnName,
@@ -302,9 +275,6 @@ private:
   bool tryCompileExprToProgram(
       const std::string& expr,
       EvalContext& parentCtx,
-      std::vector<std::string>* callStack,
-      const char* validatingUserFunctionName,
-      bool suppressBareFunctionTailHint,
       const std::vector<std::string>* boundBodyParamNames,
       std::vector<AstStatement>& outProgram);
   bool handleUnknownIdentifier(EvalContext& ctx, const std::string& ident, std::string& unknownList) const;
@@ -313,7 +283,6 @@ private:
       const std::unordered_map<std::string, EvalValue>* scopedVars,
       EvalValue& out) const;
   bool isReservedConstantIdent(const std::string& ident) const;
-  std::string validateParameterNames(const std::vector<std::string>& fnParams) const;
   std::string validateUserFunctionDefinitionNames(
       const std::string& fnName,
       const std::vector<std::string>& fnParams) const;
@@ -581,12 +550,6 @@ private:
       std::size_t argc,
       std::vector<std::string>* callStack,
       UserFunction*& outUf);
-  /// Compile uf.expr into uf.compiledProgram when not already ready (call-stack timing is the caller's).
-  bool ensureUserFunctionCompiled(
-      EvalContext& ctx,
-      UserFunction& uf,
-      const std::string& fnName,
-      std::vector<std::string>* callStack);
   void resetCompileState();
   void resetEvaluateState();
   bool prepareEvaluate(EvalContext& ctx);
@@ -604,54 +567,8 @@ private:
   void normalizeCallArgs(std::vector<EvalValue>& args);
   void bindCompiledVariableRefs(CompiledProgramState& state);
 
-#if SMARTMATH_COMPLEX_NUMBERS
-  bool tryApplyComplexBinaryScalars(const EvalValue::ScalarValue& lv, const EvalValue::ScalarValue& rv, char op, EvalValue& outS) const;
-#endif
   /** Unary minus with exact int/uint preservation; the most negative SmInt -> SmFloat. */
 
-  // Ordered binary-scalar strategy steps (Continue / DoneOk / DoneFail).
-  enum class BinaryScalarStep : unsigned char { Continue, DoneOk, DoneFail };
-#if SMARTMATH_TIME_VALUES
-  BinaryScalarStep binaryScalarTryTime(
-      EvalContext& ctx,
-      char op,
-      const EvalValue::ScalarValue& lv,
-      const EvalValue::ScalarValue& rv,
-      EvalValue& outS) const;
-#endif
-  BinaryScalarStep binaryScalarTryPowSpecial(
-      char op,
-      const EvalValue::ScalarValue& lv,
-      const EvalValue::ScalarValue& rv,
-      EvalValue& outS) const;
-#if SMARTMATH_COMPLEX_NUMBERS
-  BinaryScalarStep binaryScalarTryComplex(
-      char op,
-      const EvalValue::ScalarValue& lv,
-      const EvalValue::ScalarValue& rv,
-      EvalValue& outS) const;
-#endif
-  BinaryScalarStep binaryScalarTryPureFloat(
-      char op,
-      const EvalValue::ScalarValue& lv,
-      const EvalValue::ScalarValue& rv,
-      EvalValue& outS) const;
-  BinaryScalarStep binaryScalarTryExactPaths(
-      char op,
-      const EvalValue::ScalarValue& lv,
-      const EvalValue::ScalarValue& rv,
-      EvalValue& outS) const;
-  BinaryScalarStep binaryScalarTryFloatFallback(
-      char op,
-      const EvalValue::ScalarValue& lv,
-      const EvalValue::ScalarValue& rv,
-      EvalValue& outS) const;
-  bool tryCombineBinaryScalars(
-      EvalContext& ctx,
-      char op,
-      const EvalValue::ScalarValue& lv,
-      const EvalValue::ScalarValue& rv,
-      EvalValue& outS) const;
   EvalValue mapBinary(EvalContext& ctx, const EvalValue& a, const EvalValue& b, char op, bool& ok) const;
   UserFunction* findUserFunction(const std::string& fnName);
   const UserFunction* findUserFunction(const std::string& fnName) const;

@@ -21,6 +21,7 @@ bool MathParser::RawResult::CartesianScalar::isZero() const {
 #endif
     return rational.numerator == 0;
   case ScalarKind::SmFloatingPoint:
+  case ScalarKind::Complex:
     break;
   }
   if (std::isnan(floatingPoint)) {

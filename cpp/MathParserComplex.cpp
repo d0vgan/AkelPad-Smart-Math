@@ -1354,10 +1354,12 @@ using smartmath_internal::scalarHasNonzeroImaginaryPart;
 using smartmath_internal::isComplexUnaryTrigBuiltin;
 using smartmath_internal::imagExactMetadataMatchesFloat;
 
-void MathParser::applyComplexCaretPrincipalEval(
+namespace smartmath_internal {
+
+void applyComplexCaretPrincipalEval(
     const EvalValue::ScalarValue& lv,
     const EvalValue::ScalarValue& rv,
-    EvalValue& outS) const {
+    EvalValue& outS) {
   SmFloat ar = 0.0;
   SmFloat ai = 0.0;
   SmFloat br = 0.0;
@@ -1373,9 +1375,13 @@ void MathParser::applyComplexCaretPrincipalEval(
   outS = makeScalarComplexFromFloats(powR, powI);
 }
 
-bool MathParser::tryApplyComplexBinaryScalars(
-    const EvalValue::ScalarValue& lv, const EvalValue::ScalarValue& rv, char op, EvalValue& outS) const {
-  if (!getSupportComplexNumbers()) {
+bool tryApplyComplexBinaryScalars(
+    const EvalValue::ScalarValue& lv,
+    const EvalValue::ScalarValue& rv,
+    char op,
+    EvalValue& outS,
+    bool supportComplexNumbers) {
+  if (!supportComplexNumbers) {
     return false;
   }
   if (op != '+' && op != '-' && op != '*' && op != '/' && op != '^') {
@@ -1413,6 +1419,8 @@ bool MathParser::tryApplyComplexBinaryScalars(
   outS = makeScalarComplexFromFloats(floatR, floatI);
   return true;
 }
+
+}  // namespace smartmath_internal
 
 namespace smartmath_internal {
 

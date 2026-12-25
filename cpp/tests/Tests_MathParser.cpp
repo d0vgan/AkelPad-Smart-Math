@@ -920,6 +920,19 @@ std::vector<TestCase> buildUnitCases() {
                    return false;
                  }
 
+                 c.clear();
+                 c.kind = Kind::Complex;
+                 c.floatingPoint = 0.0;
+                 if (!c.isZero()) {
+                   why = "complex cartesian zero";
+                   return false;
+                 }
+                 c.floatingPoint = 0.5;
+                 if (c.isZero()) {
+                   why = "complex cartesian nonzero";
+                   return false;
+                 }
+
 #if SMARTMATH_FACTORINT
                  c.clear();
                  c.kind = Kind::IntPower;
