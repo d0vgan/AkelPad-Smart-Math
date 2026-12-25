@@ -5058,6 +5058,28 @@ std::vector<TestCase> buildRegressionCases() {
                 elevated.setMaxEvalDepthOverride(0);
                 return true;
               }});
+  t.push_back({"regression/max-eval-depth override lifts bound-body and tail-arg nests", [](std::string& why) {
+                MathParser elevated;
+                MathParser baseline;
+                elevated.setMaxEvalDepthOverride(256);
+                std::string body = "x";
+                for (int i = 0; i < 97; ++i) body = "abs(" + body + ")";
+                const std::string udf = "f(x)=" + body + "; f(1)";
+                const std::string tail = "g(y)=y; f(x)=g(" + body + "); f(1)";
+                if (!expectEvalErrorContains(baseline, udf, "max evaluation depth reached (96)", why)) {
+                  return false;
+                }
+                if (!expectEval(elevated, udf, "1", why)) return false;
+                if (!expectEval(elevated, tail, "1", why)) return false;
+#if SMARTMATH_LAMBDA_FUNCTIONS
+                const std::string lam = "f=x:" + body + "; f(1)";
+                const std::string anon = "filter((1), x:" + body + ")";
+                if (!expectEval(elevated, lam, "1", why)) return false;
+                if (!expectEval(elevated, anon, "(1)", why)) return false;
+#endif
+                elevated.setMaxEvalDepthOverride(0);
+                return true;
+              }});
   t.push_back({"regression/95 nested pow Call within max evaluation depth", [](std::string& why) {
                 MathParser p;
                 std::string expr = "2";
@@ -5939,6 +5961,59 @@ std::vector<TestCase> buildClampNanBoundCases() {
                  if (!expectEval(p, "clamp(inf,inf,nan)", "inf", why)) return false;
                  return expectEval(p, "clamp(1,1,nan)", "1", why);
                }});
+  t.push_back({"regression/named callees see globals rather than caller parameters", [](std::string& why) {
+                {
+                  MathParser p;
+                  if (!expectEval(p, "nscx=1; nsch(y)=nscx; nscf(x)=nsch(0); nscf(9)", "1", why)) return false;
+                }
+                {
+                  MathParser p;
+                  if (!expectEval(p, "nscx=100; nscg(y)=nscx+y; nscf(x)=nscg(1)+x; nscf(10)", "111", why))
+                    return false;
+                }
+                {
+                  MathParser p;
+                  if (!expectEval(p, "nscx=1; nsch()=nscx; nscf(x)=nsch(); nscf(9)", "1", why)) return false;
+                }
+#if SMARTMATH_LAMBDA_FUNCTIONS
+                {
+                  MathParser p;
+                  if (!expectEval(p, "nscx=1; nsch=y:nscx; nscf=x:nsch(0); nscf(9)", "1", why)) return false;
+                }
+                {
+                  MathParser p;
+                  if (!expectEval(p, "nscf(a)=filter((10,20,30), t: t<=a); nscf(20)", "(10, 20)", why))
+                    return false;
+                }
+                {
+                  MathParser p;
+                  if (!expectEvalErrorContains(p, "nsch(y)=nsczz; sortby((1), x: nsch(0))",
+                                              "unknown variable: nsczz", why))
+                    return false;
+                }
+                {
+                  MathParser p;
+                  if (!expectEval(p, "nsczz=5; nsch(y)=nsczz; sortby((1), x: nsch(0))", "(1)", why))
+                    return false;
+                }
+                {
+                  MathParser p;
+                  if (!expectEvalErrorContains(p, "nsch()=nsca; nscf(a)=filter((1), t: nsch()); nscf(9)",
+                                              "unknown variable: nsca", why))
+                    return false;
+                }
+#endif
+                return true;
+              }});
+#if SMARTMATH_TIME_VALUES
+  t.push_back({"regression/time millisecond add/sub stays exact above 2^53", [](std::string& why) {
+                MathParser p;
+                if (!expectEval(p, "1s+1s", "00:02", why)) return false;
+                if (!expectEval(p, "milliseconds(9007199254740993ms+1ms)", "9007199254740994", why))
+                  return false;
+                return expectEval(p, "milliseconds(9007199254740993ms-1ms)", "9007199254740992", why);
+              }});
+#endif
   return t;
 }
 
@@ -7274,6 +7349,16 @@ static const ParityBasicCase kParityBasicFromSmokeCases[] = {
     {ParityBasicCase::Kind::Expected, "repeat((), 2**63)", "()"} ,
     {ParityBasicCase::Kind::Expected, "repeat(1, 3)", "(1, 1, 1)"} ,
     {ParityBasicCase::Kind::Expected, "fact(2**63)", "inf"} ,
+    {ParityBasicCase::Kind::Expected, "nscx=1; nsch(y)=nscx; nscf(x)=nsch(0); nscf(9)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "nscx=100; nscg(y)=nscx+y; nscf(x)=nscg(1)+x; nscf(10)", "111"} ,
+    {ParityBasicCase::Kind::Expected, "nscx=1; nsch()=nscx; nscf(x)=nsch(); nscf(9)", "1"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::Expected, "nscx=1; nsch=y:nscx; nscf=x:nsch(0); nscf(9)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "nscf(a)=filter((10,20,30), t: t<=a); nscf(20)", "(10, 20)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "nsch(y)=nsczz; sortby((1), x: nsch(0))", "unknown variable: nsczz"} ,
+    {ParityBasicCase::Kind::Expected, "nsczz=5; nsch(y)=nsczz; sortby((1), x: nsch(0))", "(1)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "nsch()=nsca; nscf(a)=filter((1), t: nsch()); nscf(9)", "unknown variable: nsca"} ,
+#endif
 };
 
 static const ParityBasicCase kParityTimeFromSmokeCases[] = {
@@ -7497,6 +7582,9 @@ static const ParityBasicCase kParityTimeFromSmokeCases[] = {
 #if SMARTMATH_LAMBDA_FUNCTIONS
     {ParityBasicCase::Kind::ErrorContains, "flam0=():1; flam0[0]", "unknown variable: flam0"} ,
 #endif
+    {ParityBasicCase::Kind::Expected, "1s+1s", "00:02"} ,
+    {ParityBasicCase::Kind::Expected, "milliseconds(9007199254740993ms+1ms)", "9007199254740994"} ,
+    {ParityBasicCase::Kind::Expected, "milliseconds(9007199254740993ms-1ms)", "9007199254740992"} ,
 #include "../../tools/smoke_parity_append_generated.cpp.inc"
 };
 
@@ -7776,11 +7864,15 @@ std::vector<TestCase> buildTimeValuesSupportOptionCases() {
                    why = std::string("got ") + p.getResult() + " err=" + p.getError();
                    return false;
                  }
-                 return expectEval(
-                     p,
-                     "median(9007199254740992ms, 9007199254740994ms) = 9007199254740993ms",
-                     "1",
-                     why);
+                 if (!expectEval(
+                         p,
+                         "median(9007199254740992ms, 9007199254740994ms) = 9007199254740993ms",
+                         "1",
+                         why))
+                   return false;
+                 if (!expectEval(p, "milliseconds(9007199254740993ms+1ms)", "9007199254740994", why))
+                   return false;
+                 return expectEval(p, "milliseconds(9007199254740993ms-1ms)", "9007199254740992", why);
                }});
 #endif
   return t;
@@ -9322,6 +9414,8 @@ std::vector<TestCase> buildComplexNumberSupportOptionCases() {
                      "mod(1+2i, 2)",
                      "ncr(5+5i, 2)",
                      "lcm(2, 1+2i)",
+                     "random(1+2i, 3)",
+                     "random(1, 3+2i)",
                  };
                  for (const char* expr : kExprs) {
                    p.parseAndEvaluate(expr);
@@ -9338,6 +9432,16 @@ std::vector<TestCase> buildComplexNumberSupportOptionCases() {
                    }
                  }
                  return true;
+               }});
+  t.push_back({"complex-opt: random non-finite imag and large complex divide",
+               [](std::string& why) {
+                 MathParser p;
+                 p.setSupportComplexNumbers(true);
+                 if (!expectEvalErrorContains(p, "random(1+inf*i, 2)", "numeric error in random()", why))
+                   return false;
+                 if (!expectEval(p, "random(1+0*i, 1+0*i)", "1", why)) return false;
+                 if (!expectEval(p, "(1+i)/(1e200+1e200*i)", "1e-200", why)) return false;
+                 return expectEval(p, "(1+2i)/2", "0.5+i", why);
                }});
   t.push_back({"complex-opt: coverage extension (Python reference, C3/C4/C5/lexer)",
                [](std::string& why) {

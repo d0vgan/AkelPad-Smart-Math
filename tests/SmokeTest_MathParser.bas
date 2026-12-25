@@ -7,6 +7,8 @@
 #include once "WidthGenericDecimal.bi"
 #include once "HostStackConsume.bi"
 
+common shared smBoundEvalDepthMaxOverride as Integer
+
 type SmokeCase
   expr as String
   setup as String
@@ -1971,15 +1973,17 @@ private sub RunComplexNumberSupportOptionTests()
     end if
   end if
 
-  dim cxUniErr(1 to 5) as String
+  dim cxUniErr(1 to 7) as String
   cxUniErr(1) = "clamp(1+2i, 0, 5)"
   cxUniErr(2) = "gcd(1+2i, 2)"
   cxUniErr(3) = "mod(1+2i, 2)"
   cxUniErr(4) = "ncr(5+5i, 2)"
   cxUniErr(5) = "lcm(2, 1+2i)"
+  cxUniErr(6) = "random(1+2i, 3)"
+  cxUniErr(7) = "random(1, 3+2i)"
 
   dim uei as Integer
-  for uei = 1 to 5
+  for uei = 1 to 7
     if Parser_TryEvaluateEx(cxUniErr(uei), r, rt, ia) then
       print "[complex-opt] FAIL: expected error for """ & cxUniErr(uei) & """ but got """ & rt & """"
       subFail += 1
@@ -1994,6 +1998,44 @@ private sub RunComplexNumberSupportOptionTests()
       end if
     end if
   next uei
+
+  if Parser_TryEvaluateEx("random(1+inf*i, 2)", r, rt, ia) then
+    print "[complex-opt] FAIL: random(1+inf*i, 2) expected numeric error, got """ & rt & """"
+    subFail += 1
+  else
+    dim errRndInf as String = lcase(Parser_GetLastError())
+    if instr(errRndInf, "numeric error in random()") > 0 then
+      print "[complex-opt] PASS: random(1+inf*i, 2) -> numeric error in random()"
+      subPass += 1
+    else
+      print "[complex-opt] FAIL: random(1+inf*i, 2) expected numeric error in random(), got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+
+  if Parser_TryEvaluateEx("random(1+0*i, 1+0*i)", r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[complex-opt] FAIL: random(1+0*i, 1+0*i) expected 1, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: random with zero imag bounds stays real"
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("(1+i)/(1e200+1e200*i)", r, rt, ia) = FALSE orelse ResultCloseEnough(rt, "1e-200") = FALSE then
+    print "[complex-opt] FAIL: (1+i)/(1e200+1e200*i) expected 1e-200, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: large complex divide stays finite -> " & rt
+    subPass += 1
+  end if
+
+  if Parser_TryEvaluateEx("(1+2i)/2", r, rt, ia) = FALSE orelse rt <> "0.5+i" then
+    print "[complex-opt] FAIL: (1+2i)/2 expected 0.5+i, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: (1+2i)/2 -> 0.5+i"
+    subPass += 1
+  end if
 
   dim cxSortRatioOk(1 to 25) as String
   dim cxSortRatioExpect(1 to 25) as String
@@ -3574,6 +3616,20 @@ private sub RunTimeValuesSupportOptionTests()
     print "[time-opt] PASS: large even time median stays exact ms"
     subPass += 1
   end if
+  if Parser_TryEvaluateEx("milliseconds(9007199254740993ms+1ms)", r, rt, ia) = FALSE orelse rt <> "9007199254740994" then
+    print "[time-opt] FAIL: large time add expected 9007199254740994, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[time-opt] PASS: large time add stays exact ms"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("milliseconds(9007199254740993ms-1ms)", r, rt, ia) = FALSE orelse rt <> "9007199254740992" then
+    print "[time-opt] FAIL: large time sub expected 9007199254740992, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[time-opt] PASS: large time sub stays exact ms"
+    subPass += 1
+  end if
 
   g_passed += subPass
   g_failed += subFail
@@ -4710,6 +4766,59 @@ private sub RunMaxEvaluationDepthTests()
   else
     print "[max-depth] PASS: index with UDF index resolves variable base safely"
     subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  '' Bound-body and tail-arg nests honor the elevated soft cap.
+  smBoundEvalDepthMaxOverride = 256
+  dim deepUdfBody as String = "f(x)=" & BuildNestedAbsOnIdent(97, "x") & "; f(1)"
+  if Parser_TryEvaluateEx(deepUdfBody, r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[max-depth] FAIL: 97 abs UDF body under override 256 expected 1, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: 97 abs UDF body under override 256 -> 1"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+  dim deepLamBody as String = "f=x:" & BuildNestedAbsOnIdent(97, "x") & "; f(1)"
+  if Parser_TryEvaluateEx(deepLamBody, r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[max-depth] FAIL: 97 abs lambda-style body under override 256 expected 1, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: 97 abs lambda-style body under override 256 -> 1"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+  dim deepTailArg as String = "g(y)=y; f(x)=g(" & BuildNestedAbsOnIdent(97, "x") & "); f(1)"
+  if Parser_TryEvaluateEx(deepTailArg, r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[max-depth] FAIL: 97 abs tail-arg under override 256 expected 1, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: 97 abs tail-arg under override 256 -> 1"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+  dim deepAnon as String = "filter((1), x:" & BuildNestedAbsOnIdent(97, "x") & ")"
+  if Parser_TryEvaluateEx(deepAnon, r, rt, ia) = FALSE orelse rt <> "(1)" then
+    print "[max-depth] FAIL: 97 abs anonymous lambda under override 256 expected (1), got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: 97 abs anonymous lambda under override 256 -> (1)"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+  smBoundEvalDepthMaxOverride = 0
+  if Parser_TryEvaluateEx(deepUdfBody, r, rt, ia) then
+    print "[max-depth] FAIL: 97 abs UDF body without override expected max depth, got """ & rt & """"
+    subFail += 1
+  else
+    if instr(lcase(Parser_GetLastError()), "max evaluation depth reached (96)") > 0 then
+      print "[max-depth] PASS: 97 abs UDF body without override -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: 97 abs UDF body without override expected max evaluation depth reached (96), got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
   end if
   Parser_ClearVariables()
 
@@ -6360,7 +6469,7 @@ end sub
 
 sub Main()
 #ifdef SM_BASELINE_WIDTHS
-  dim tests(1 to 2302) as SmokeCase
+  dim tests(1 to 2313) as SmokeCase
   ' Inline tag legend:
   ' [spec] = intended language behavior (primary contract)
   ' [regression-lock] = current behavior intentionally locked for compatibility
@@ -8751,6 +8860,17 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2300).expr = "aunpack=(9007199254740993); unpack(aunpack)": tests(2300).expected = "9007199254740993" ' [unpack] exact int
   tests(2301).expr = "unpack(flat(0:30))": tests(2301).expected = "00:30" ' [unpack] time element
   tests(2302).expr = "unpack((),5)": tests(2302).expected = "5" ' [unpack] empty args leave one value
+  tests(2303).expr = "nscx=1; nsch(y)=nscx; nscf(x)=nsch(0); nscf(9)": tests(2303).expected = "1" ' [udf] named callee sees global, not caller param
+  tests(2304).expr = "nscx=1; nsch=y:nscx; nscf=x:nsch(0); nscf(9)": tests(2304).expected = "1" ' [lambda] named lambda-style callee sees global
+  tests(2305).expr = "nscx=100; nscg(y)=nscx+y; nscf(x)=nscg(1)+x; nscf(10)": tests(2305).expected = "111" ' [udf] named callee sees global shadowed by caller param
+  tests(2306).expr = "nscf(a)=filter((10,20,30), t: t<=a); nscf(20)": tests(2306).expected = "(10, 20)" ' [lambda] enclosure still sees caller param
+  tests(2307).expr = "nsch(y)=nsczz; sortby((1), x: nsch(0))": tests(2307).expectedErrContains = "unknown variable: nsczz" ' [udf] named callee does not see lambda param
+  tests(2308).expr = "nsczz=5; nsch(y)=nsczz; sortby((1), x: nsch(0))": tests(2308).expected = "(1)" ' [udf] named callee sees global beside lambda param
+  tests(2309).expr = "nsch()=nsca; nscf(a)=filter((1), t: nsch()); nscf(9)": tests(2309).expectedErrContains = "unknown variable: nsca" ' [udf] zero-param named callee does not see caller param
+  tests(2310).expr = "nscx=1; nsch()=nscx; nscf(x)=nsch(); nscf(9)": tests(2310).expected = "1" ' [udf] zero-param named callee sees global
+  tests(2311).expr = "1s+1s": tests(2311).expected = "00:02" ' [time] duration add
+  tests(2312).expr = "milliseconds(9007199254740993ms+1ms)": tests(2312).expected = "9007199254740994" ' [time] ms add stays exact above 2^53
+  tests(2313).expr = "milliseconds(9007199254740993ms-1ms)": tests(2313).expected = "9007199254740992" ' [time] ms sub stays exact above 2^53
 
   dim uniqueTotal as Integer
   dim duplicateTotal as Integer

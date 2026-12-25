@@ -149,13 +149,20 @@ private sub ScalarPrincipalLnCartesian(byval ar as SmFloat, byval ai as SmFloat,
 end sub
 
 private sub ScalarComplexDivide(byval numR as SmFloat, byval numI as SmFloat, byval denR as SmFloat, byval denI as SmFloat, byref outR as SmFloat, byref outI as SmFloat)
-  dim den as SmFloat = denR * denR + denI * denI
-  if den = 0.0 then
+  '' Smith divide: scale by the larger denominator part so a finite quotient stays finite.
+  if denR = 0.0 andalso denI = 0.0 then
     outR = MakeNaN()
     outI = MakeNaN()
+  elseif abs(denR) >= abs(denI) then
+    dim rDen as SmFloat = denI / denR
+    dim dDen as SmFloat = denR + denI * rDen
+    outR = (numR + numI * rDen) / dDen
+    outI = (numI - numR * rDen) / dDen
   else
-    outR = (numR * denR + numI * denI) / den
-    outI = (numI * denR - numR * denI) / den
+    dim rDen2 as SmFloat = denR / denI
+    dim dDen2 as SmFloat = denR * rDen2 + denI
+    outR = (numR * rDen2 + numI) / dDen2
+    outI = (numI * rDen2 - numR) / dDen2
   end if
 end sub
 

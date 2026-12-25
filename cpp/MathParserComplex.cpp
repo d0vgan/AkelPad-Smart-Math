@@ -220,13 +220,20 @@ void complexPowPrincipal(SmFloat ar, SmFloat ai, SmFloat br, SmFloat bi, SmFloat
 }
 
 void complexDivide(SmFloat numR, SmFloat numI, SmFloat denR, SmFloat denI, SmFloat& outR, SmFloat& outI) {
-  const SmFloat den = denR * denR + denI * denI;
-  if (den == 0.0) {
+  // Smith divide: scale by the larger denominator part so a finite quotient stays finite.
+  if (denR == 0.0 && denI == 0.0) {
     outR = std::numeric_limits<SmFloat>::quiet_NaN();
     outI = std::numeric_limits<SmFloat>::quiet_NaN();
+  } else if (std::fabs(denR) >= std::fabs(denI)) {
+    const SmFloat r = denI / denR;
+    const SmFloat d = denR + denI * r;
+    outR = (numR + numI * r) / d;
+    outI = (numI - numR * r) / d;
   } else {
-    outR = (numR * denR + numI * denI) / den;
-    outI = (numI * denR - numR * denI) / den;
+    const SmFloat r = denR / denI;
+    const SmFloat d = denR * r + denI;
+    outR = (numR * r + numI) / d;
+    outI = (numI * r - numR) / d;
   }
 }
 

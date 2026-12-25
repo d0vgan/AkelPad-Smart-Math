@@ -1545,11 +1545,11 @@ bool trySecondsFieldToMsRounded(SmInt wholeSec, const std::string& fracDigits, S
 }
 
 bool tryAddTimeMsChecked(SmInt a, SmInt b, SmInt& outMs) {
-  return tryRoundHalfUpFloatToSmInt(static_cast<SmFloat>(a) + static_cast<SmFloat>(b), outMs);
+  return tryAddSmIntChecked(a, b, outMs);
 }
 
 bool trySubTimeMsChecked(SmInt a, SmInt b, SmInt& outMs) {
-  return tryRoundHalfUpFloatToSmInt(static_cast<SmFloat>(a) - static_cast<SmFloat>(b), outMs);
+  return trySubSmIntChecked(a, b, outMs);
 }
 
 bool tryProductCoeffUnitMs(SmInt coeff, SmInt factor, SmInt& outDelta) {
@@ -2262,6 +2262,25 @@ bool argsContainNonFinite(const std::vector<EvalValue>& args) {
     if (!found && !std::isfinite(s.scalar)) {
       found = true;
     }
+  });
+  return found;
+}
+
+bool argsContainNonFiniteCartesian(const std::vector<EvalValue>& args) {
+  bool found = false;
+  forEachCallArgScalarValues(args, [&](const EvalValue::ScalarValue& s) {
+    if (found) {
+      return;
+    }
+    if (!std::isfinite(s.scalar)) {
+      found = true;
+      return;
+    }
+#if SMARTMATH_COMPLEX_NUMBERS
+    if (!std::isfinite(scalarNumericImag(s))) {
+      found = true;
+    }
+#endif
   });
   return found;
 }
@@ -12605,7 +12624,7 @@ bool MathParser::validateBuiltinArgs(
   if (hasBuiltinFlag(id, BuiltinFlags::NonCalculating)) {
     return true;
   }
-  if (hasBuiltinFlag(id, BuiltinFlags::FiniteRequired) && argsContainNonFinite(args)) {
+  if (hasBuiltinFlag(id, BuiltinFlags::FiniteRequired) && argsContainNonFiniteCartesian(args)) {
     ctx.failCall(CallErrorId::Numeric, fnName);
     return false;
   }
@@ -14655,6 +14674,11 @@ MathParser::EvalValue MathParser::builtinScalarBinaryFamily(
   }
   switch (id) {
     case BuiltinFunctionId::Random:
+#if SMARTMATH_COMPLEX_NUMBERS
+      if (rejectBuiltinArgsWithComplexImaginary(ctx, getSupportComplexNumbers(), args)) {
+        return makeScalar(0);
+      }
+#endif
       return makeScalarMaybeExact(
           args[0].scalarValue.scalar + (args[1].scalarValue.scalar - args[0].scalarValue.scalar) *
               randomUnitScalar());
@@ -15231,6 +15255,7 @@ MathParser::EvalValue MathParser::runBoundProgram(
     const std::unordered_map<std::string, EvalValue>* localVars,
     bool suppressBareFunctionTailHint) {
   EvalContext sub;
+  sub.maxEvalDepthOverride = ctx.maxEvalDepthOverride;
   sub.evalDepth = ctx.evalDepth + 1;
   sub.userFunctionCallStack = ctx.userFunctionCallStack;
   sub.suppressBareFunctionTailHint = suppressBareFunctionTailHint;
@@ -15333,6 +15358,7 @@ MathParser::EvalValue MathParser::evalUserFunctionCall(
             (bid != BuiltinFunctionId::Count) || tryGetBuiltinFunctionId(leaf->name, bid);
         if (!isBuiltin) {
           EvalContext sub;
+          sub.maxEvalDepthOverride = ctx.maxEvalDepthOverride;
           sub.evalDepth = depth + 1;
           sub.userFunctionCallStack = callStack;
           std::vector<EvalValue> nextArgs;

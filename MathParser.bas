@@ -1155,12 +1155,15 @@ private sub ValueSetTimeMs(byref v as EvalValue, byval totalMs as SmInt)
   erase v.arr
 end sub
 
+declare function TryAddSmInt(byval a as SmInt, byval b as SmInt, byref outV as SmInt) as Boolean
+declare function TrySubSmInt(byval a as SmInt, byval b as SmInt, byref outV as SmInt) as Boolean
+
 private function TryAddTimeMsChecked(byval a as SmInt, byval b as SmInt, byref outMs as SmInt) as Boolean
-  return TryRoundHalfUpFloatToSmInt(SmCFloat(a) + SmCFloat(b), outMs)
+  return TryAddSmInt(a, b, outMs)
 end function
 
 private function TrySubTimeMsChecked(byval a as SmInt, byval b as SmInt, byref outMs as SmInt) as Boolean
-  return TryRoundHalfUpFloatToSmInt(SmCFloat(a) - SmCFloat(b), outMs)
+  return TrySubSmInt(a, b, outMs)
 end function
 
 private function ScalarHasRenderRational(byref sv as ScalarValue) as Boolean
@@ -5692,6 +5695,12 @@ type NestParamsState
   oldExists(any) as Boolean
   oldValues(any) as EvalValue
   paramsBound as Boolean
+  '' Named ROOT/UDF hide currently bound caller params so the body sees globals.
+  hiddenNames(any) as String
+  hiddenExists(any) as Boolean
+  hiddenValues(any) as EvalValue
+  hiddenCount as Integer
+  hiddenBound as Boolean
 end type
 
 type NestMemoState
@@ -6026,6 +6035,110 @@ private sub UnbindParamsShadow(paramNames() as string, byval paramBase as Intege
   next i
 end sub
 
+private function NestParamsHaveName(byval params as NestParamsState ptr, byref canon as String) as Boolean
+  if params = 0 then return FALSE
+  if params->paramsBound = FALSE then return FALSE
+  dim i as Integer
+  for i = 0 to params->pCount - 1
+    if LowerIdentCopyIfNeeded(params->paramNames(i)) = canon then return TRUE
+  next i
+  return FALSE
+end function
+
+private function NestHiddenHasName(byval params as NestParamsState ptr, byref canon as String) as Boolean
+  if params = 0 then return FALSE
+  dim i as Integer
+  for i = 0 to params->hiddenCount - 1
+    if LowerIdentCopyIfNeeded(params->hiddenNames(i)) = canon then return TRUE
+  next i
+  return FALSE
+end function
+
+'' Outermost bound frame that saved this name holds the global snapshot.
+private function NestFindOutermostBoundParam(byref canon as String, byref outParams as NestParamsState ptr, byref outIdx as Integer) as Boolean
+  dim i as Integer
+  for i = 0 to nestStack.Depth() - 1
+    dim frBase as NestFrameBase ptr = cast(NestFrameBase ptr, nestStack.At(i))
+    dim params as NestParamsState ptr = NestParamsOf(frBase)
+    if NestParamsHaveName(params, canon) then
+      dim p as Integer
+      for p = 0 to params->pCount - 1
+        if LowerIdentCopyIfNeeded(params->paramNames(p)) = canon then
+          outParams = params
+          outIdx = p
+          return TRUE
+        end if
+      next p
+    end if
+  next i
+  return FALSE
+end function
+
+private sub NestHideOuterCallableParams(byval params as NestParamsState ptr)
+  if params = 0 then exit sub
+  if params->hiddenBound then return
+  params->hiddenCount = 0
+  dim i as Integer
+  for i = 0 to nestStack.Depth() - 1
+    dim frBase as NestFrameBase ptr = cast(NestFrameBase ptr, nestStack.At(i))
+    dim outer as NestParamsState ptr = NestParamsOf(frBase)
+    if outer <> 0 andalso outer->paramsBound then
+      dim p as Integer
+      for p = 0 to outer->pCount - 1
+        dim canon as String = LowerIdentCopyIfNeeded(outer->paramNames(p))
+        if NestHiddenHasName(params, canon) = FALSE then
+          dim n as Integer = params->hiddenCount
+          if n = 0 then
+            redim params->hiddenNames(0 to 0)
+            redim params->hiddenExists(0 to 0)
+            redim params->hiddenValues(0 to 0)
+          else
+            redim preserve params->hiddenNames(0 to n)
+            redim preserve params->hiddenExists(0 to n)
+            redim preserve params->hiddenValues(0 to n)
+          end if
+          params->hiddenNames(n) = outer->paramNames(p)
+          dim vIdx as Integer = FindVariableIndex(canon)
+          if vIdx >= 0 then
+            params->hiddenExists(n) = TRUE
+            ValueAssignEval(params->hiddenValues(n), variables(vIdx).value)
+          else
+            params->hiddenExists(n) = FALSE
+          end if
+          dim outerParams as NestParamsState ptr = 0
+          dim outerIdx as Integer = 0
+          if NestFindOutermostBoundParam(canon, outerParams, outerIdx) then
+            if outerParams->oldExists(outerIdx) then
+              SetVariable(canon, outerParams->oldValues(outerIdx))
+            else
+              dim vx as Integer = FindVariableIndex(canon)
+              if vx >= 0 then RemoveVariableAtIndex(vx)
+            end if
+          end if
+          params->hiddenCount = n + 1
+        end if
+      next p
+    end if
+  next i
+  params->hiddenBound = TRUE
+end sub
+
+private sub NestRestoreHiddenOuterParams(byval params as NestParamsState ptr)
+  if params = 0 then exit sub
+  if params->hiddenBound = FALSE then return
+  dim i as Integer
+  for i = 0 to params->hiddenCount - 1
+    if params->hiddenExists(i) then
+      SetVariable(params->hiddenNames(i), params->hiddenValues(i))
+    else
+      dim vx as Integer = FindVariableIndex(params->hiddenNames(i))
+      if vx >= 0 then RemoveVariableAtIndex(vx)
+    end if
+  next i
+  params->hiddenBound = FALSE
+  params->hiddenCount = 0
+end sub
+
 private sub NestBindParamsState(byval params as NestParamsState ptr)
   if params = 0 then exit sub
   if params->paramsBound then return
@@ -6039,12 +6152,19 @@ end sub
 
 private sub NestUnbindParamsState(byval params as NestParamsState ptr)
   if params = 0 then exit sub
-  if params->paramsBound = FALSE then return
-  UnbindParamsShadow(params->paramNames(), 0, params->pCount, params->oldExists(), params->oldValues())
-  params->paramsBound = FALSE
+  if params->paramsBound then
+    UnbindParamsShadow(params->paramNames(), 0, params->pCount, params->oldExists(), params->oldValues())
+    params->paramsBound = FALSE
+  end if
+  NestRestoreHiddenOuterParams(params)
 end sub
 
 private sub NestBindFrameParams(byval frBase as NestFrameBase ptr)
+  if frBase <> 0 then
+    if frBase->kind = NEST_KIND_UDF orelse frBase->kind = NEST_KIND_ROOT then
+      NestHideOuterCallableParams(NestParamsOf(frBase))
+    end if
+  end if
   NestBindParamsState(NestParamsOf(frBase))
 end sub
 
@@ -6115,6 +6235,8 @@ end sub
 
 private sub NestFillParamsState(byval params as NestParamsState ptr, paramNames() as string, byval paramBase as Integer, args() as EvalValue, byval argBase as Integer, byval pCount as Integer)
   params->pCount = pCount
+  params->hiddenBound = FALSE
+  params->hiddenCount = 0
   if pCount <= 0 then exit sub
   redim params->paramNames(0 to pCount - 1)
   redim params->args(0 to pCount - 1)
@@ -9289,6 +9411,19 @@ private function ArgsContainNonFinite(args() as EvalValue) as Boolean
   return FALSE
 end function
 
+private function ArgsContainNonFiniteCartesian(args() as EvalValue) as Boolean
+  dim argIdx as Integer = lbound(args)
+  dim elemIdx as Integer = -1
+  dim sv as ScalarValue
+  dim ar as SmFloat, ai as SmFloat
+  while ArgScalarValueWalkNext(args(), argIdx, elemIdx, sv)
+    ScalarLoadCartesian(sv, ar, ai)
+    if IsNonFiniteValue(ar) then return TRUE
+    if Parser_SupportComplexNumbers andalso IsNonFiniteValue(ai) then return TRUE
+  wend
+  return FALSE
+end function
+
 private function ScalarIntegerRepresentableForFormat(byref sv as ScalarValue, byval allowNonFiniteForFormat as Boolean) as Boolean
   dim ar as SmFloat, ai as SmFloat
   ScalarLoadCartesian(sv, ar, ai)
@@ -9347,7 +9482,7 @@ private function ValidateBuiltinCallArgs(byval fnId as Integer, byref fnName as 
   if HasBuiltinFlag(fnId, BUILTIN_FLAG_NON_CALCULATING) then
     return TRUE
   end if
-  if HasBuiltinFlag(fnId, BUILTIN_FLAG_FINITE_REQUIRED) andalso ArgsContainNonFinite(args()) then
+  if HasBuiltinFlag(fnId, BUILTIN_FLAG_FINITE_REQUIRED) andalso ArgsContainNonFiniteCartesian(args()) then
     SetNumericErrorInFunction(fnName)
     return FALSE
   end if
@@ -12171,6 +12306,12 @@ private function TryHandleBuiltinScalarBinary(byval fnId as Integer, byref fnNam
       if args(0).kind <> VK_SCALAR orelse args(1).kind <> VK_SCALAR then
         SetScalarValuesError(fnName)
         return TRUE
+      end if
+      if Parser_SupportComplexNumbers then
+        if EvalValueHasNonzeroImaginary(args(0)) orelse EvalValueHasNonzeroImaginary(args(1)) then
+          SetParseErrorById(PARSE_ERR_INCOMPATIBLE_OPERANDS)
+          return TRUE
+        end if
       end if
       ValueSetScalarMaybeExact(outV, args(0).scalar + (args(1).scalar - args(0).scalar) * rnd)
       return TRUE

@@ -98,6 +98,16 @@ Operator `1:00%2` is `modulo operands must be integer values`. `mod(1+2i, 2)` is
 - `rand` / `random` are seeded from the clock at start-up.
 - C++ draws a full floating-point mantissa per call; keep Basic/C++ statistical contract (`random(a,a)` → `a`, range half-open) without putting RNG implementation text in USAGE.
 - Equal-bound `random` finishes through MaybeExact only. Do not copy the bound's exact metadata. `random(5,5)` is exact `5`; `random(2**30,2**30)` stays float because `|v| >= B`.
+- With complex support on, a nonzero imaginary bound is `incompatible operands` (`random(1+2i, 3)`). A zero imaginary part stays real (`random(1+0*i, 1+0*i)` → `1`).
+- A non-finite real or imaginary bound is `numeric error in random()` (`random(inf, 2)`, `random(1+inf*i, 2)`).
+
+## Complex divide
+
+- Cartesian divide scales by the larger denominator part (Smith) so a finite quotient stays finite when `|den|^2` would overflow. `(1+i)/(1e200+1e200*i)` → `1e-200`. `(1+2i)/2` stays `0.5+i`. A zero denominator stays `nan`.
+
+## Time millisecond add/sub
+
+- Duration add and sub combine exact millisecond `SmInt` totals with the checked integer helpers. Do not round-trip those totals through `SmFloat`. `milliseconds(9007199254740993ms+1ms)` → `9007199254740994`. `1s+1s` stays `00:02`.
 
 ## Where else this lives
 
