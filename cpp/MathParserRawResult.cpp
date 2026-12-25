@@ -21,7 +21,6 @@ bool MathParser::RawResult::CartesianScalar::isZero() const {
 #endif
     return rational.numerator == 0;
   case ScalarKind::SmFloatingPoint:
-  case ScalarKind::Complex:
     break;
   }
   if (std::isnan(floatingPoint)) {
@@ -66,17 +65,6 @@ MathParser::RawResult::CartesianScalar rawCartesianAssignReducedRational(SmInt n
   }
   return out;
 }
-
-#if SMARTMATH_COMPLEX_NUMBERS
-namespace {
-bool rawResultScalarHasNonzeroImaginaryPart(const EvalValue::ScalarValue& s) {
-  if (s.imag != 0.0) {
-    return true;
-  }
-  return s.hasImagExactSmInt() && s.imagExactInt != 0;
-}
-}  // namespace
-#endif
 
 MathParser::RawResult::CartesianScalar toRawCartesianScalar(const EvalValue::ScalarValue& v, bool imagPart) {
   MathParser::RawResult::CartesianScalar out;
@@ -152,7 +140,7 @@ MathParser::RawResult::CartesianScalar toRawCartesianScalar(const EvalValue::Sca
 MathParser::RawResult::Scalar toRawScalar(const EvalValue::ScalarValue& v) {
   MathParser::RawResult::Scalar out;
 #if SMARTMATH_COMPLEX_NUMBERS
-  if (rawResultScalarHasNonzeroImaginaryPart(v)) {
+  if (scalarHasNonzeroImaginaryPart(v)) {
     out.kind = MathParser::RawResult::ScalarKind::Complex;
     out.real = toRawCartesianScalar(v, false);
     out.imag = toRawCartesianScalar(v, true);

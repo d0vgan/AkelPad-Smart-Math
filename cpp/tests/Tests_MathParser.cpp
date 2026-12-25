@@ -6011,7 +6011,28 @@ std::vector<TestCase> buildClampNanBoundCases() {
                 if (!expectEval(p, "1s+1s", "00:02", why)) return false;
                 if (!expectEval(p, "milliseconds(9007199254740993ms+1ms)", "9007199254740994", why))
                   return false;
-                return expectEval(p, "milliseconds(9007199254740993ms-1ms)", "9007199254740992", why);
+                if (!expectEval(p, "milliseconds(9007199254740993ms-1ms)", "9007199254740992", why))
+                  return false;
+                if (!expectEval(p, "-(1:00)", "-01:00", why)) return false;
+                if (!expectEval(p, "-0:30", "-00:30", why)) return false;
+                if (!expectEval(p, "seconds(-(1:00))", "-60", why)) return false;
+                if (!expectEval(p, "isinstance(-(1:00), time)", "1", why)) return false;
+                if (!expectEvalErrorContains(p, "-(0ms-9223372036854775807ms-1ms)",
+                                            "incompatible operands", why))
+                  return false;
+                if (!expectEvalErrorContains(p, "-flat(0ms-9223372036854775807ms-1ms)",
+                                            "incompatible operands", why))
+                  return false;
+                if (!expectEvalErrorContains(p, "tovff(x)=-x; tovff(0ms-9223372036854775807ms-1ms)",
+                                            "incompatible operands", why))
+                  return false;
+#if SMARTMATH_LAMBDA_FUNCTIONS
+                if (!expectEvalErrorContains(p, "tovfl=x:-x; tovfl(0ms-9223372036854775807ms-1ms)",
+                                            "incompatible operands", why))
+                  return false;
+#endif
+                return expectEvalErrorContains(p, "(0ms-9223372036854775807ms-1ms)*(-1)",
+                                              "incompatible operands", why);
               }});
 #endif
   return t;
@@ -7585,6 +7606,23 @@ static const ParityBasicCase kParityTimeFromSmokeCases[] = {
     {ParityBasicCase::Kind::Expected, "1s+1s", "00:02"} ,
     {ParityBasicCase::Kind::Expected, "milliseconds(9007199254740993ms+1ms)", "9007199254740994"} ,
     {ParityBasicCase::Kind::Expected, "milliseconds(9007199254740993ms-1ms)", "9007199254740992"} ,
+    {ParityBasicCase::Kind::Expected, "-(1:00)", "-01:00"} ,
+    {ParityBasicCase::Kind::Expected, "-0:30", "-00:30"} ,
+    {ParityBasicCase::Kind::Expected, "-(0:00)", "00:00"} ,
+    {ParityBasicCase::Kind::Expected, "seconds(-(1:00))", "-60"} ,
+    {ParityBasicCase::Kind::Expected, "isinstance(-(1:00), time)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "tnegf(x)=-x; tnegf(1:00)", "-01:00"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::Expected, "tnegl=x:-x; tnegl(1:00)", "-01:00"} ,
+#endif
+    {ParityBasicCase::Kind::Expected, "-flat(1:00)", "(-01:00)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "-(0ms-9223372036854775807ms-1ms)", "incompatible operands"} ,
+    {ParityBasicCase::Kind::ErrorContains, "-flat(0ms-9223372036854775807ms-1ms)", "incompatible operands"} ,
+    {ParityBasicCase::Kind::ErrorContains, "tovff(x)=-x; tovff(0ms-9223372036854775807ms-1ms)", "incompatible operands"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::ErrorContains, "tovfl=x:-x; tovfl(0ms-9223372036854775807ms-1ms)", "incompatible operands"} ,
+#endif
+    {ParityBasicCase::Kind::ErrorContains, "(0ms-9223372036854775807ms-1ms)*(-1)", "incompatible operands"} ,
 #include "../../tools/smoke_parity_append_generated.cpp.inc"
 };
 
@@ -9443,6 +9481,25 @@ std::vector<TestCase> buildComplexNumberSupportOptionCases() {
                  if (!expectEval(p, "(1+i)/(1e200+1e200*i)", "1e-200", why)) return false;
                  return expectEval(p, "(1+2i)/2", "0.5+i", why);
                }});
+#if SMARTMATH_TIME_VALUES
+  t.push_back({"complex-opt: unary minus of a duration keeps a time value",
+               [](std::string& why) {
+                 MathParser p;
+                 p.setSupportComplexNumbers(true);
+                 if (!expectEval(p, "-(1:00)", "-01:00", why)) return false;
+                 if (!expectEval(p, "-0:30", "-00:30", why)) return false;
+                 if (!expectEval(p, "-(0:00)", "00:00", why)) return false;
+                 if (!expectEval(p, "seconds(-(1:00))", "-60", why)) return false;
+                 if (!expectEval(p, "isinstance(-(1:00), time)", "1", why)) return false;
+                 if (!expectEval(p, "tnegcx(x)=-x; tnegcx(1:00)", "-01:00", why)) return false;
+#if SMARTMATH_LAMBDA_FUNCTIONS
+                 if (!expectEval(p, "tnegcl=x:-x; tnegcl(1:00)", "-01:00", why)) return false;
+#endif
+                 if (!expectEval(p, "-flat(1:00)", "(-01:00)", why)) return false;
+                 return expectEvalErrorContains(p, "-(0ms-9223372036854775807ms-1ms)",
+                                               "incompatible operands", why);
+               }});
+#endif
   t.push_back({"complex-opt: coverage extension (Python reference, C3/C4/C5/lexer)",
                [](std::string& why) {
                  MathParser p;

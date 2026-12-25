@@ -1822,12 +1822,6 @@ bool failIfBodyEffectivelyEmpty(
   return false;
 }
 
-bool failIfBodyEffectivelyEmpty(
-    smartmath_internal::EvalContext& ctx,
-    const std::string& bodyExpr) {
-  return failIfBodyEffectivelyEmpty(ctx, bodyExpr.data(), bodyExpr.size());
-}
-
 // Shared callable call-entry checks (UDF vs lambda keep their own check order).
 bool failExactCallableArity(
     smartmath_internal::EvalContext& ctx,
@@ -2104,6 +2098,12 @@ bool isTruthy(const EvalValue& v) {
     return false;
   }
   return std::fabs(re) > 0.0 || std::fabs(im) > 0.0;
+}
+
+EvalValue applyLogicalAndOr(Expr::BinaryOp op, const EvalValue& l, const EvalValue& r) {
+  const bool value = (op == Expr::BinaryOp::LogicalOr) ? (isTruthy(l) || isTruthy(r))
+                                                       : (isTruthy(l) && isTruthy(r));
+  return makeScalarInt(value ? 1 : 0);
 }
 
 bool isPureSmFloatingScalarPair(const EvalValue::ScalarValue& a, const EvalValue::ScalarValue& b) {
@@ -3374,18 +3374,7 @@ bool identMayBeBareBuiltinName(const std::string& ident) {
   return identMayBeBareBuiltinName(ident.data(), ident.data() + ident.size());
 }
 
-int cmpSignMagnitudeInt(bool aNeg, SmUInt aMag, bool bNeg, SmUInt bMag) {
-  if (aNeg != bNeg) {
-    return aNeg ? -1 : 1;
-  }
-  if (aMag == bMag) {
-    return 0;
-  }
-  if (aNeg) {
-    return (aMag > bMag) ? -1 : 1;
-  }
-  return (aMag < bMag) ? -1 : 1;
-}
+int cmpSignMagnitude(bool aNeg, SmUInt aMag, bool bNeg, SmUInt bMag);
 
 bool tryAbsDiffSignMagnitude(bool aNeg, SmUInt aMag, bool bNeg, SmUInt bMag, SmUInt& dist) {
   if (aNeg == bNeg) {
@@ -3398,7 +3387,7 @@ bool tryAbsDiffSignMagnitude(bool aNeg, SmUInt aMag, bool bNeg, SmUInt bMag, SmU
 // Returns 0 for an empty span, or kUIntMax when the distance does not fit SmUInt.
 SmUInt estimateRangeItemCountSignMag(
     bool startNeg, SmUInt startMag, bool stopNeg, SmUInt stopMag, bool stepNeg, SmUInt stepMag) {
-  const int startVsStop = cmpSignMagnitudeInt(startNeg, startMag, stopNeg, stopMag);
+  const int startVsStop = cmpSignMagnitude(startNeg, startMag, stopNeg, stopMag);
   if (!stepNeg) {
     if (startVsStop >= 0) {
       return 0;
@@ -6464,67 +6453,84 @@ int expandUnpackedArgs(const std::vector<EvalValue>& in, std::vector<EvalValue>&
   return static_cast<int>(out.size());
 }
 
-EvalValue negateEvalValue(const EvalValue& v) {
+bool negateEvalValue(EvalContext& ctx, EvalValue& v) {
   if (v.kind == ValueKind::Array) {
     std::vector<EvalValue> elems;
     elems.reserve(v.arr.size());
     for (std::size_t i = 0; i < v.arr.size(); ++i) {
       EvalValue elem = scalarFromArrayAt(v, i);
-      elems.emplace_back(negateEvalValue(elem));
+      if (!negateEvalValue(ctx, elem)) {
+        return false;
+      }
+      elems.emplace_back(std::move(elem));
     }
-    return makeArrayFromScalars(elems);
+    v = makeArrayFromScalars(elems);
+    return true;
   }
 #if SMARTMATH_TIME_VALUES
   if (v.scalarValue.scalarKind == ScalarKind::Time) {
     const SmInt ms = timeTotalMsFromScalarValue(v.scalarValue);
     if (ms == kIntMin) {
-      return makeScalarTimeMs(kIntMax);
+      ctx.fail(ParseErrorId::IncompatibleOperands);
+      return false;
     }
-    return makeScalarTimeMs(-ms);
+    v = makeScalarTimeMs(-ms);
+    return true;
   }
 #endif
 #if SMARTMATH_COMPLEX_NUMBERS
   if (scalarHasNonzeroImaginaryPart(v.scalarValue)) {
     EvalValue exactNeg{};
     if (tryNegateExactComplexScalar(v.scalarValue, exactNeg)) {
-      return exactNeg;
+      v = std::move(exactNeg);
+      return true;
     }
     SmFloat re = 0.0;
     SmFloat im = 0.0;
     scalarLoadCartesian(v.scalarValue, re, im);
-    return makeScalarComplexFromFloats(-re, -im);
+    v = makeScalarComplexFromFloats(-re, -im);
+    return true;
   }
 #endif
   if (v.scalarValue.hasDecScientificSmIntBoundHigh()) {
     const SmFloat p63 = kFloatSmIntBound;
     if (v.scalarValue.scalar == p63) {
-      return makeScalarInt(kIntMin);
+      v = makeScalarInt(kIntMin);
+      return true;
     }
     if (v.scalarValue.scalar == -p63) {
-      return makeScalarSmUInt(kIntMinMag);
+      v = makeScalarSmUInt(kIntMinMag);
+      return true;
     }
   }
   if (v.scalarValue.hasExactSmInt()) {
     const SmInt x = v.scalarValue.exactInt;
     if (x == kIntMin) {
-      return makeScalarSmUInt(kIntMinMag);
+      v = makeScalarSmUInt(kIntMinMag);
+      return true;
     }
-    return makeScalarInt(-x);
+    v = makeScalarInt(-x);
+    return true;
   }
   if (v.scalarValue.hasExactSmUInt()) {
     const SmUInt u = v.scalarValue.exactUInt;
     if (u == 0) {
-      return makeScalarInt(0);
+      v = makeScalarInt(0);
+      return true;
     }
     if (u == kIntMinMag) {
-      return makeScalarInt(kIntMin);
+      v = makeScalarInt(kIntMin);
+      return true;
     }
     if (u <= static_cast<SmUInt>(kIntMax)) {
-      return makeScalarInt(-static_cast<SmInt>(u));
+      v = makeScalarInt(-static_cast<SmInt>(u));
+      return true;
     }
-    return makeScalarMaybeExact(-static_cast<SmFloat>(u));
+    v = makeScalarMaybeExact(-static_cast<SmFloat>(u));
+    return true;
   }
-  return makeScalarMaybeExact(-v.scalarValue.scalar);
+  v = makeScalarMaybeExact(-v.scalarValue.scalar);
+  return true;
 }
 
 #if SMARTMATH_LAMBDA_FUNCTIONS
@@ -9344,6 +9350,8 @@ std::unique_ptr<MathParser::Expr> MathParser::wrapExprWithTightImagSuffixIfPrese
 }
 #endif
 
+bool identIsBoundBodyParam(const smartmath_internal::EvalContext& ctx, const std::string& ident);
+
 MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::unique_ptr<Expr>& out) {
   // Single-child towers (abs(...), ((...)), iif(1, ..., 0), a[a[...]]) and multi-arg
   // Call spines whose extra arguments are simple atoms (pow(pow(...), 0)) are parsed
@@ -9562,16 +9570,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
         continue;
       }
       ctx.p = after;
-      bool identIsBodyParam = false;
-      if (ctx.boundBodyParamNames != nullptr) {
-        for (const std::string& paramName : *ctx.boundBodyParamNames) {
-          if (paramName == ident) {
-            identIsBodyParam = true;
-            break;
-          }
-        }
-      }
-      if (!identIsBodyParam) {
+      if (!identIsBoundBodyParam(ctx, ident)) {
         if (identMayBeBareBuiltinName(ident) && trySetMissingFunctionCallError(ctx, ident, identStart)) {
           hardError = true;
           break;
@@ -10024,9 +10023,6 @@ std::unique_ptr<MathParser::Expr> MathParser::parsePrimaryNumericLiteral(EvalCon
     lit->literalValue = std::move(litV);
     return lit;
   };
-  auto finishNumericLiteral = [&](std::unique_ptr<Expr> lit) -> std::unique_ptr<Expr> {
-    return lit;
-  };
 
   const char* parsedEnd = nullptr;
   SmUInt parsedUInt = 0;
@@ -10047,9 +10043,9 @@ std::unique_ptr<MathParser::Expr> MathParser::parsePrimaryNumericLiteral(EvalCon
       }
       ctx.p = parsedEnd;
       if (parsedUInt > static_cast<SmUInt>(kIntMax)) {
-        return finishNumericLiteral(emitNumericLiteral(makeScalarSmUInt(parsedUInt)));
+        return emitNumericLiteral(makeScalarSmUInt(parsedUInt));
       }
-      return finishNumericLiteral(emitNumericLiteral(makeScalarInt(static_cast<SmInt>(parsedUInt))));
+      return emitNumericLiteral(makeScalarInt(static_cast<SmInt>(parsedUInt)));
     }
   }
 #if SMARTMATH_TIME_VALUES
@@ -10103,7 +10099,7 @@ std::unique_ptr<MathParser::Expr> MathParser::parsePrimaryNumericLiteral(EvalCon
   // keep full SmUInt/SmInt provenance. Bound H MaybeExact is only for computed float results.
   if (tryParseInputNumberAsInteger(numStart, numEnd, parsedUInt)) {
     ctx.p = numEnd;
-    return finishNumericLiteral(emitNumericLiteral(makeScalarSmUIntPreferInt(parsedUInt)));
+    return emitNumericLiteral(makeScalarSmUIntPreferInt(parsedUInt));
   }
 
   char* end = nullptr;
@@ -10127,7 +10123,7 @@ std::unique_ptr<MathParser::Expr> MathParser::parsePrimaryNumericLiteral(EvalCon
     }
   }
   ctx.p = end;
-  return finishNumericLiteral(emitNumericLiteral(makeScalar(d)));
+  return emitNumericLiteral(makeScalar(d));
 }
 
 std::unique_ptr<MathParser::Expr> MathParser::parseIsInstanceCall(EvalContext& ctx) {
@@ -11053,8 +11049,7 @@ bool MathParser::applyUnaryOpToValue(EvalContext& ctx, char unaryOp, EvalValue& 
     return true;
   }
   if (unaryOp == '-') {
-    v = negateEvalValue(v);
-    return true;
+    return negateEvalValue(ctx, v);
   }
   if (unaryOp == 'N') {
     v = makeScalarInt(isTruthy(v) ? 0 : 1);
@@ -11356,9 +11351,8 @@ MathParser::EvalValue MathParser::evalExprScalar(
       if (ctx.parseError) return r;
       switch (e.binaryOp) {
         case Expr::BinaryOp::LogicalOr:
-          return makeScalarInt((isTruthy(l) || isTruthy(r)) ? 1 : 0);
         case Expr::BinaryOp::LogicalAnd:
-          return makeScalarInt((isTruthy(l) && isTruthy(r)) ? 1 : 0);
+          return applyLogicalAndOr(e.binaryOp, l, r);
         case Expr::BinaryOp::Modulo:
         case Expr::BinaryOp::BitAnd:
         case Expr::BinaryOp::BitOr:
@@ -11628,6 +11622,36 @@ static bool exprContinuesNestSpine(const smartmath_internal::Expr& e) {
   return false;
 }
 
+bool MathParser::snapshotIndexBase(
+    const Expr& indexNode,
+    EvalContext& ctx,
+    const std::unordered_map<std::string, EvalValue>* scopedVars,
+    EvalValue& baseStore) {
+  // Snapshot a variable base before evaluating the index. A UDF/assign in the index
+  // can insert into variables_ and rehash; never keep a map/boundVariable pointer across
+  // that eval (and do not re-use boundVariable afterward).
+  if (indexNode.left->tag == Expr::Tag::Variable) {
+    if (scopedVars != nullptr) {
+      const auto it = scopedVars->find(indexNode.left->name);
+      if (it != scopedVars->end()) {
+        baseStore = it->second;
+        return true;
+      }
+    }
+    if (indexNode.left->boundVariable != nullptr) {
+      baseStore = *indexNode.left->boundVariable;
+      return true;
+    }
+    const auto it = variables_.find(indexNode.left->name);
+    if (it != variables_.end()) {
+      baseStore = it->second;
+      return true;
+    }
+  }
+  baseStore = evalExpr(*indexNode.left, ctx, scopedVars);
+  return !ctx.parseError;
+}
+
 MathParser::EvalValue MathParser::evalNestSpine(
     const Expr& root,
     EvalContext& ctx,
@@ -11654,42 +11678,6 @@ MathParser::EvalValue MathParser::evalNestSpine(
     EvalValue indexBase;
   };
   std::vector<SpineStep> steps;
-  const auto snapshotIndexBase = [&](const Expr& indexNode, EvalValue& baseStore, bool& ready) -> bool {
-    ready = false;
-    if (indexNode.left->tag == Expr::Tag::Variable) {
-      if (scopedVars != nullptr) {
-        const auto it = scopedVars->find(indexNode.left->name);
-        if (it != scopedVars->end()) {
-          baseStore = it->second;
-          ready = true;
-        }
-      }
-      if (!ready && indexNode.left->boundVariable != nullptr) {
-        baseStore = *indexNode.left->boundVariable;
-        ready = true;
-      } else if (!ready) {
-        const auto it = variables_.find(indexNode.left->name);
-        if (it != variables_.end()) {
-          baseStore = it->second;
-          ready = true;
-        }
-      }
-      if (!ready) {
-        baseStore = evalExpr(*indexNode.left, ctx, scopedVars);
-        if (ctx.parseError) {
-          return false;
-        }
-        ready = true;
-      }
-      return true;
-    }
-    baseStore = evalExpr(*indexNode.left, ctx, scopedVars);
-    if (ctx.parseError) {
-      return false;
-    }
-    ready = true;
-    return true;
-  };
   const Expr* cur = &root;
   while (cur != nullptr) {
     if (cur->tag == Expr::Tag::Unary && cur->child) {
@@ -11759,10 +11747,11 @@ MathParser::EvalValue MathParser::evalNestSpine(
       SpineStep indexStep;
       indexStep.node = cur;
       ctx.evalDepth = localDepth;
-      if (!snapshotIndexBase(*cur, indexStep.indexBase, indexStep.indexBaseReady)) {
+      if (!snapshotIndexBase(*cur, ctx, scopedVars, indexStep.indexBase)) {
         restoreDepth();
         return makeScalar(0);
       }
+      indexStep.indexBaseReady = true;
       steps.push_back(std::move(indexStep));
       const Expr* next = cur->right.get();
       if (next == nullptr) {
@@ -12022,47 +12011,13 @@ MathParser::EvalValue MathParser::evalExpr(
       return evalFunctionCall(ctx, e.name, std::move(args), e.builtinFunctionId, scopedVars);
     }
     case Expr::Tag::Index: {
-      // Snapshot a variable base before evaluating the index. A UDF/assign in the index
-      // can insert into variables_ and rehash; never keep a map/boundVariable pointer across
-      // that eval (and do not re-use boundVariable afterward).
       EvalValue baseStore;
-      const EvalValue* basePtr = nullptr;
-      EvalValue idxv;
-      if (e.left->tag == Expr::Tag::Variable) {
-        if (scopedVars != nullptr) {
-          const auto it = scopedVars->find(e.left->name);
-          if (it != scopedVars->end()) {
-            baseStore = it->second;
-            basePtr = &baseStore;
-          }
-        }
-        if (basePtr == nullptr) {
-          if (e.left->boundVariable != nullptr) {
-            baseStore = *e.left->boundVariable;
-            basePtr = &baseStore;
-          } else {
-            const auto it = variables_.find(e.left->name);
-            if (it != variables_.end()) {
-              baseStore = it->second;
-              basePtr = &baseStore;
-            }
-          }
-        }
-        if (basePtr == nullptr) {
-          baseStore = evalExpr(*e.left, ctx, scopedVars);
-          if (ctx.parseError) return baseStore;
-          basePtr = &baseStore;
-        }
-        idxv = evalExpr(*e.right, ctx, scopedVars);
-        if (ctx.parseError) return idxv;
-      } else {
-        baseStore = evalExpr(*e.left, ctx, scopedVars);
-        if (ctx.parseError) return baseStore;
-        idxv = evalExpr(*e.right, ctx, scopedVars);
-        if (ctx.parseError) return idxv;
-        basePtr = &baseStore;
+      if (!snapshotIndexBase(e, ctx, scopedVars, baseStore)) {
+        return baseStore;
       }
-      const EvalValue& base = *basePtr;
+      EvalValue idxv = evalExpr(*e.right, ctx, scopedVars);
+      if (ctx.parseError) return idxv;
+      const EvalValue& base = baseStore;
       if (evalHasUnknownNames(ctx)) {
         return makeScalar(0);
       }
@@ -12153,21 +12108,13 @@ MathParser::EvalValue MathParser::evalExprBinary(
         rightOut = evalExpr(*e.right, ctx, scopedVars);
         return ctx.parseError ? BinaryEvalStatus::RightError : BinaryEvalStatus::Ok;
       };
-      if (e.binaryOp == Expr::BinaryOp::LogicalOr) {
+      if (e.binaryOp == Expr::BinaryOp::LogicalOr || e.binaryOp == Expr::BinaryOp::LogicalAnd) {
         EvalValue l = makeScalar(0), r = makeScalar(0);
         const BinaryEvalStatus evalStatus = evalBinaryOperands(l, r);
         if (evalStatus != BinaryEvalStatus::Ok) {
           return (evalStatus == BinaryEvalStatus::LeftError) ? l : r;
         }
-        return makeScalarInt((isTruthy(l) || isTruthy(r)) ? 1 : 0);
-      }
-      if (e.binaryOp == Expr::BinaryOp::LogicalAnd) {
-        EvalValue l = makeScalar(0), r = makeScalar(0);
-        const BinaryEvalStatus evalStatus = evalBinaryOperands(l, r);
-        if (evalStatus != BinaryEvalStatus::Ok) {
-          return (evalStatus == BinaryEvalStatus::LeftError) ? l : r;
-        }
-        return makeScalarInt((isTruthy(l) && isTruthy(r)) ? 1 : 0);
+        return applyLogicalAndOr(e.binaryOp, l, r);
       }
       if (e.binaryOp == Expr::BinaryOp::Modulo || e.binaryOp == Expr::BinaryOp::BitAnd ||
           e.binaryOp == Expr::BinaryOp::BitOr || e.binaryOp == Expr::BinaryOp::BitXor ||

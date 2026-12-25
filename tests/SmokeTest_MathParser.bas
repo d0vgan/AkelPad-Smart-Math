@@ -2037,6 +2037,69 @@ private sub RunComplexNumberSupportOptionTests()
     subPass += 1
   end if
 
+  if Parser_TryEvaluateEx("-(1:00)", r, rt, ia) = FALSE orelse rt <> "-01:00" then
+    print "[complex-opt] FAIL: -(1:00) expected -01:00, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: -(1:00) keeps a duration"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("-0:30", r, rt, ia) = FALSE orelse rt <> "-00:30" then
+    print "[complex-opt] FAIL: -0:30 expected -00:30, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: -0:30 keeps a duration"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("-(0:00)", r, rt, ia) = FALSE orelse rt <> "00:00" then
+    print "[complex-opt] FAIL: -(0:00) expected 00:00, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: -(0:00) keeps a duration"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("seconds(-(1:00))", r, rt, ia) = FALSE orelse rt <> "-60" then
+    print "[complex-opt] FAIL: seconds(-(1:00)) expected -60, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: seconds(-(1:00)) -> -60"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("isinstance(-(1:00), time)", r, rt, ia) = FALSE orelse rt <> "1" then
+    print "[complex-opt] FAIL: isinstance(-(1:00), time) expected 1, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: isinstance(-(1:00), time) -> 1"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("tnegcx(x)=-x; tnegcx(1:00)", r, rt, ia) = FALSE orelse rt <> "-01:00" then
+    print "[complex-opt] FAIL: tnegcx(x)=-x; tnegcx(1:00) expected -01:00, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: named function unary minus keeps a duration"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("tnegcl=x:-x; tnegcl(1:00)", r, rt, ia) = FALSE orelse rt <> "-01:00" then
+    print "[complex-opt] FAIL: tnegcl=x:-x; tnegcl(1:00) expected -01:00, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: lambda unary minus keeps a duration"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("-(0ms-9223372036854775807ms-1ms)", r, rt, ia) then
+    print "[complex-opt] FAIL: most-negative duration unary minus expected incompatible operands, got """ & rt & """"
+    subFail += 1
+  else
+    dim errTovf as String = lcase(Parser_GetLastError())
+    if instr(errTovf, "incompatible operands") > 0 then
+      print "[complex-opt] PASS: most-negative duration unary minus -> incompatible operands"
+      subPass += 1
+    else
+      print "[complex-opt] FAIL: most-negative duration unary minus expected incompatible operands, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+
   dim cxSortRatioOk(1 to 25) as String
   dim cxSortRatioExpect(1 to 25) as String
   cxSortRatioOk(1) = "sortby((3+4i, 1+2i), abs)": cxSortRatioExpect(1) = "(1+2i, 3+4i)"
@@ -6469,7 +6532,7 @@ end sub
 
 sub Main()
 #ifdef SM_BASELINE_WIDTHS
-  dim tests(1 to 2313) as SmokeCase
+  dim tests(1 to 2326) as SmokeCase
   ' Inline tag legend:
   ' [spec] = intended language behavior (primary contract)
   ' [regression-lock] = current behavior intentionally locked for compatibility
@@ -8871,6 +8934,19 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2311).expr = "1s+1s": tests(2311).expected = "00:02" ' [time] duration add
   tests(2312).expr = "milliseconds(9007199254740993ms+1ms)": tests(2312).expected = "9007199254740994" ' [time] ms add stays exact above 2^53
   tests(2313).expr = "milliseconds(9007199254740993ms-1ms)": tests(2313).expected = "9007199254740992" ' [time] ms sub stays exact above 2^53
+  tests(2314).expr = "-(1:00)": tests(2314).expected = "-01:00" ' [time] unary minus keeps duration
+  tests(2315).expr = "-0:30": tests(2315).expected = "-00:30" ' [time] unary minus of colon literal
+  tests(2316).expr = "-(0:00)": tests(2316).expected = "00:00" ' [time] unary minus of zero duration
+  tests(2317).expr = "seconds(-(1:00))": tests(2317).expected = "-60" ' [time] negated duration stays a time value
+  tests(2318).expr = "isinstance(-(1:00), time)": tests(2318).expected = "1" ' [time] unary minus keeps time type
+  tests(2319).expr = "tnegf(x)=-x; tnegf(1:00)": tests(2319).expected = "-01:00" ' [udf] unary minus of a duration parameter
+  tests(2320).expr = "tnegl=x:-x; tnegl(1:00)": tests(2320).expected = "-01:00" ' [lambda] unary minus of a duration parameter
+  tests(2321).expr = "-flat(1:00)": tests(2321).expected = "(-01:00)" ' [time] unary minus of a duration array
+  tests(2322).expr = "-(0ms-9223372036854775807ms-1ms)": tests(2322).expectedErrContains = "incompatible operands" ' [time] unary minus overflow of most-negative duration
+  tests(2323).expr = "-flat(0ms-9223372036854775807ms-1ms)": tests(2323).expectedErrContains = "incompatible operands" ' [time] unary minus overflow of a duration array
+  tests(2324).expr = "tovff(x)=-x; tovff(0ms-9223372036854775807ms-1ms)": tests(2324).expectedErrContains = "incompatible operands" ' [udf] unary minus overflow of a duration parameter
+  tests(2325).expr = "tovfl=x:-x; tovfl(0ms-9223372036854775807ms-1ms)": tests(2325).expectedErrContains = "incompatible operands" ' [lambda] unary minus overflow of a duration parameter
+  tests(2326).expr = "(0ms-9223372036854775807ms-1ms)*(-1)": tests(2326).expectedErrContains = "incompatible operands" ' [time] duration times -1 overflow stays rejected
 
   dim uniqueTotal as Integer
   dim duplicateTotal as Integer

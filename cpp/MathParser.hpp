@@ -388,6 +388,11 @@ private:
 #endif
 
   EvalValue evalExpr(const Expr& e, EvalContext& ctx, const std::unordered_map<std::string, EvalValue>* scopedVars);
+  bool snapshotIndexBase(
+      const Expr& indexNode,
+      EvalContext& ctx,
+      const std::unordered_map<std::string, EvalValue>* scopedVars,
+      EvalValue& baseStore);
   EvalValue evalExprBinary(
       const Expr& e,
       EvalContext& ctx,

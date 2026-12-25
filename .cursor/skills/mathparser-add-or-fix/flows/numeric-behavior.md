@@ -108,6 +108,7 @@ Operator `1:00%2` is `modulo operands must be integer values`. `mod(1+2i, 2)` is
 ## Time millisecond add/sub
 
 - Duration add and sub combine exact millisecond `SmInt` totals with the checked integer helpers. Do not round-trip those totals through `SmFloat`. `milliseconds(9007199254740993ms+1ms)` → `9007199254740994`. `1s+1s` stays `00:02`.
+- Unary minus of a duration keeps the time kind (`-(1:00)` → `-01:00`). Negating the most-negative millisecond total does not fit `SmInt`, so that case is `incompatible operands`, the same overflow error as multiplying that duration by `-1`.
 
 ## Where else this lives
 

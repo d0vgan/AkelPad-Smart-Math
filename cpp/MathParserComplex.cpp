@@ -200,8 +200,6 @@ void complexPowPrincipal(SmFloat ar, SmFloat ai, SmFloat br, SmFloat bi, SmFloat
             outIm = (-pi) / den;
           }
         }
-        if (std::isfinite(outRe) && std::isfinite(outIm)) {
-        }
         return;
       }
     }

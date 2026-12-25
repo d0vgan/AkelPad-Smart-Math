@@ -606,7 +606,8 @@ namespace smartmath_internal {
     const EvalValue::ScalarValue& rightS,
     EvalValue& outV);
   EvalValue makeRationalReduced(SmInt num, SmUInt den);
-  EvalValue negateEvalValue(const EvalValue& v);
+  struct EvalContext;
+  bool negateEvalValue(EvalContext& ctx, EvalValue& v);
   EvalValue applyAbsScalarValue(const EvalValue::ScalarValue& s);
   void exactCartesianComponentClear(ExactCartesianComponent& c);
   void exactCartesianComponentAssignFromSignedInt(ExactCartesianComponent& c, SmInt n);

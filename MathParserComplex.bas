@@ -1173,8 +1173,6 @@ private sub ScalarComplexPowPrincipal(byval ar as SmFloat, byval ai as SmFloat, 
             outI = (-pi) / den
           end if
         end if
-        if IsNaNValue(outR) = FALSE andalso IsNaNValue(outI) = FALSE then
-        end if
         exit sub
       end if
     end if
