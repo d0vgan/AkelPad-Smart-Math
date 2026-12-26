@@ -270,6 +270,7 @@ namespace smartmath_internal {
     enum : unsigned int {
       fExpandArgs = 0x01u,   // Used by unpack(...): marks values for call-argument expansion.
       fRenderUnsigned = 0x02u, // For hex/oct/bin output: render negative integers as unsigned bit pattern.
+      fExpandCountUnknown = 0x04u, // Unused-arm dummy: expanded call-arg count is not known yet.
       fRenderBaseMask = 0x0000FF00u, // Bit mask for packed RenderBase storage in flags.
       fRenderBaseShift = 8u // Bit shift for packed RenderBase storage in flags.
     };
@@ -291,6 +292,10 @@ namespace smartmath_internal {
     /// When true with hex/oct/bin/dec output, format negative integers as unsigned (two's complement) bit pattern.
     bool hasExpandArgs() const { return (flags & fExpandArgs) != 0; }
     void setExpandArgs(bool v) { flags = v ? (flags | fExpandArgs) : (flags & ~fExpandArgs); }
+    bool hasExpandCountUnknown() const { return (flags & fExpandCountUnknown) != 0; }
+    void setExpandCountUnknown(bool v) {
+      flags = v ? (flags | fExpandCountUnknown) : (flags & ~fExpandCountUnknown);
+    }
     bool hasRenderUnsigned() const { return (flags & fRenderUnsigned) != 0; }
     void setRenderUnsigned(bool v) { flags = v ? (flags | fRenderUnsigned) : (flags & ~fRenderUnsigned); }
     RenderBase getRenderBase() const {

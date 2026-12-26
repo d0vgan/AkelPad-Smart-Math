@@ -414,15 +414,17 @@ private:
       std::vector<EvalValue>&& args,
       BuiltinFunctionId preboundId,
       const std::unordered_map<std::string, EvalValue>* scopedVars);
-  EvalValue evalIif(
-      EvalContext& ctx,
-      const Expr& e,
-      const std::unordered_map<std::string, EvalValue>* scopedVars);
   EvalValue evalIsInstance(
       EvalContext& ctx,
       const Expr& e,
       const std::unordered_map<std::string, EvalValue>* scopedVars);
-  bool checkUnevaluatedCallShapes(EvalContext& ctx, const Expr& e) const;
+  bool exprMayYieldExpandArgs(
+      const Expr& e,
+      const std::unordered_map<std::string, EvalValue>* scopedVars) const;
+  bool checkUnevaluatedCallShapes(
+      EvalContext& ctx,
+      const Expr& e,
+      const std::unordered_map<std::string, EvalValue>* scopedVars) const;
 
   EvalValue builtinRepeat(EvalContext& ctx, const std::string& fnName, const std::vector<EvalValue>& args) const;
   EvalValue builtinRange(EvalContext& ctx, const std::string& fnName, const std::vector<EvalValue>& args) const;

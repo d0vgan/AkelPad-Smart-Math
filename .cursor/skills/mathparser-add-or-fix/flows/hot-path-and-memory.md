@@ -66,18 +66,18 @@ Compile-once, evaluate-many is available on the public API (`compile` then `eval
 
 | Path | Basic | C++ | Notes |
 |---|---|---|---|
-| Unary / paren / single-arg Call / iif / index towers | Heap trampoline EXPR frames | `parseNestTower` + `evalNestSpine` | Production cap 96 (`BOUND_EVAL_DEPTH_MAX` / `kMaxEvalDepth`) |
-| Multi-arg Call spines `pow(pow(...), 0)` | Same trampoline | `parseNestTower` when extra args are simple atoms; extraArgs allocated only after a comma | Wide extra args rewind to recursive descent |
+| Unary / paren / single-arg Call / 1-arg and 3-arg iif / index towers | Heap trampoline EXPR frames | `parseNestTower` + `evalNestSpine` | Production cap 96 (`BOUND_EVAL_DEPTH_MAX` / `kMaxEvalDepth`). 1-arg `iif` expands a sole unpack argument on `evalNestSpine` |
+| Multi-arg Call spines `pow(pow(...), 0)` and `unpack(1, iif(...), 20)` | Same trampoline | `parseNestTower` including wide extra arguments on CallExtra frames; extraArgs allocated only after a comma | Nested extra-arg spines use an eval resume stack, not native `evalNestSpine` recursion |
 | UDF forwarding `abs(g(x))` | Bound UDF frames + trampoline | `evalUserFunctionCall` heap trampoline | Body compile: Basic reparse; C++ definition check fills `compiledProgram` |
 | sortby / filter | `NestHoDrive` HO_CONT frames | `evalBuiltinHoUnary` | Deferred lambda syntax queue; both surfaces |
 | Residual Binary / `**` spines | `nativeExprDepth` | `parseDepth` / `evalExpr` / `evalExprScalar` OS-recursion ceiling `kMaxOsEvalRecursion` | Override does not raise the OS ceiling |
-| Unselected iif arm | Heap EXPR + `syntaxCheck` | `checkUnevaluatedCallShapes` | coding-standards nest matrix |
+| Unselected iif arm | Heap EXPR + `syntaxCheck` | `checkUnevaluatedCallShapes` | Looks up variables and known unpack counts; coding-standards nest matrix |
 | Lambda body reuse | Body text + memo on nest frames | `EvalValue.lambdaProgram` shared `BoundProgram`; `LambdaBodyRef` span into `sourceKeep` | `freezeSourceKeep` on first capture |
 | AST / lambda teardown | FB destroys EvalValue / strings with the value | `Expr::~Expr`, `EvalValue::~EvalValue` | Must stay heap-iterative (see teardown) |
 
 C++ `parsePrimary` always calls `parseNestTower` first. Hot-path identifiers without `(` / `[` return `NotTower` immediately. `primaryMayStartNestTower` and the save/restore of parse state still run on that reject.
 
-C++ `evalExpr` switches to `evalNestSpine` for unary, index, iif, single-arg Call, and multi-arg Call first-arg spines. Hot-path Binary nodes stay in `evalExprScalar` because `programIsScalarOnly` is true.
+C++ `evalExpr` switches to `evalNestSpine` for unary, index, 1-arg and 3-arg iif, single-arg Call other than `iif`, multi-arg Call first-arg spines, and every `unpack` call. Nested extra-arg and iif-condition spines stay on that walk's resume stack. Hot-path Binary nodes stay in `evalExprScalar` because `programIsScalarOnly` is true.
 
 ## Stack safety (occupy, trampolines, teardown)
 
@@ -108,7 +108,7 @@ Stack / correctness (not PerfHotPath speed):
 
 - Host occupy 600 kB without raising `/STACK`.
 - Basic nest trampoline / HO / column / iif `syntaxCheck` restore.
-- C++ `parseNestTower` extra simple-atom args; iterative Expr/EvalValue teardown.
+- C++ `parseNestTower` extra args on CallExtra frames; `evalNestSpine` resume stack for nested extra-arg spines; iterative Expr/EvalValue teardown.
 
 Destructor hot-path (C++):
 

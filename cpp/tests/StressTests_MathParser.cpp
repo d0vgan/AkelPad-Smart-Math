@@ -113,6 +113,56 @@ std::string buildNestedIifExpr(int depth) {
   return expr;
 }
 
+// unpack(1) is a single-arg Call tower. Nested unpack(unpack(...)) stays 1.
+std::string buildNestedUnpackExpr(int depth) {
+  std::string expr = "1";
+  for (int i = 0; i < depth; ++i) {
+    expr = "unpack(" + expr + ")";
+  }
+  return expr;
+}
+
+// range(1, 901) is 1..900. unpack flattens that to 900 call items when expanded.
+std::string buildWideUnpackExpr() {
+  return "unpack(range(1,901))";
+}
+
+// Unused unpack(1/0) must stay unevaluated on every nested 3-arg iif.
+std::string buildNestedIifUnusedUnpackDiv0Expr(int depth) {
+  std::string expr = "1";
+  for (int i = 0; i < depth; ++i) {
+    expr = "iif(1," + expr + ",unpack(1/0))";
+  }
+  return expr;
+}
+
+// Selected unpack-formed arm stays expandable through nested 3-arg iif.
+std::string buildNestedIifSelectedUnpackPowExpr(int depth) {
+  std::string expr = "unpack(2,3)";
+  for (int i = 0; i < depth; ++i) {
+    expr = "iif(1," + expr + ",0)";
+  }
+  return "pow(" + expr + ")";
+}
+
+// 1-arg iif expands a sole unpack of (1, inner, 20) and keeps the inner result.
+std::string buildNestedIifSoleUnpackExpr(int depth) {
+  std::string expr = "iif(unpack(1,10,20))";
+  for (int i = 1; i < depth; ++i) {
+    expr = "iif(unpack(1," + expr + ",20))";
+  }
+  return expr;
+}
+
+// Unused pow of an assigned two-item unpack stays valid on every nested iif.
+std::string buildNestedIifUnusedAssignedPowExpr(int depth) {
+  std::string expr = "10";
+  for (int i = 0; i < depth; ++i) {
+    expr = "iif(1," + expr + ",pow(upv))";
+  }
+  return expr;
+}
+
 std::string buildNestedIndexExpr(int depth) {
   std::string expr = "0";
   for (int i = 0; i < depth; ++i) {
@@ -245,11 +295,63 @@ std::vector<TestCase> buildStressCases() {
                  MaxEvalDepthOverrideGuard guard(p, kStressUdf);
                  return expectEval(p, buildNestedIndexExpr(kStressExpr), "0", why);
                }});
-  // Multi-arg Call first-arg spines heap-parse when extra args are simple atoms.
+  // Multi-arg Call first-arg spines heap-parse, including wide extra arguments.
   t.push_back({"stress/400 nested pow Call with elevated nest cap", [](std::string& why) {
                  MathParser p;
                  MaxEvalDepthOverrideGuard guard(p, kStressUdf);
                  return expectEval(p, buildNestedPowCallExpr(kStressExpr), "1", why);
+               }});
+  t.push_back({"stress/1280 nested unpack with elevated nest cap", [](std::string& why) {
+                 MathParser p;
+                 MaxEvalDepthOverrideGuard guard(p, kStressUdf);
+                 return expectEval(p, buildNestedUnpackExpr(kStressAbsParen), "1", why);
+               }});
+  t.push_back({"stress/wide unpack flatten length 900", [](std::string& why) {
+                 MathParser p;
+                 return expectEval(p, "len(" + buildWideUnpackExpr() + ")", "900", why);
+               }});
+  t.push_back({"stress/wide unpack sum 405450", [](std::string& why) {
+                 MathParser p;
+                 return expectEval(p, "sum(" + buildWideUnpackExpr() + ")", "405450", why);
+               }});
+  t.push_back({"stress/UDF wide unpack sum 405450", [](std::string& why) {
+                 MathParser p;
+                 return expectEval(p, "uwf()=" + buildWideUnpackExpr() + "; sum(uwf())", "405450", why);
+               }});
+#if SMARTMATH_LAMBDA_FUNCTIONS
+  t.push_back({"stress/lambda wide unpack sum 405450", [](std::string& why) {
+                 MathParser p;
+                 p.setSupportLambdaFunctions(true);
+                 return expectEval(p, "uwfl=():" + buildWideUnpackExpr() + "; sum(uwfl())", "405450", why);
+               }});
+#endif
+  t.push_back({"stress/400 nested iif unused unpack(1/0) with elevated nest cap", [](std::string& why) {
+                 MathParser p;
+                 MaxEvalDepthOverrideGuard guard(p, kStressUdf);
+                 return expectEval(p, buildNestedIifUnusedUnpackDiv0Expr(kStressExpr), "1", why);
+               }});
+  t.push_back({"stress/400 nested iif selected unpack pow with elevated nest cap", [](std::string& why) {
+                 MathParser p;
+                 MaxEvalDepthOverrideGuard guard(p, kStressUdf);
+                 return expectEval(p, buildNestedIifSelectedUnpackPowExpr(kStressExpr), "8", why);
+               }});
+  t.push_back({"stress/400 nested 1-arg iif unpack with elevated nest cap", [](std::string& why) {
+                 MathParser p;
+                 MaxEvalDepthOverrideGuard guard(p, kStressUdf);
+                 return expectEval(p, buildNestedIifSoleUnpackExpr(kStressExpr), "10", why);
+               }});
+  t.push_back({"stress/400 nested iif unused assigned unpack with elevated nest cap", [](std::string& why) {
+                 MathParser p;
+                 MaxEvalDepthOverrideGuard guard(p, kStressUdf);
+                 return expectEval(
+                     p, "upv=unpack(1,2); " + buildNestedIifUnusedAssignedPowExpr(kStressExpr), "10",
+                     why);
+               }});
+  t.push_back({"stress/unselected unpack abs arm succeeds under elevated soft cap", [](std::string& why) {
+                 MathParser p;
+                 MaxEvalDepthOverrideGuard guard(p, kStressUdf);
+                 return expectEval(
+                     p, "iif(1, 0, unpack(" + buildNestedAbsExpr(kStressExpr) + "))", "0", why);
                }});
   t.push_back({"stress/400 add-chain hits OS recursion ceiling under elevated soft cap",
                [](std::string& why) {

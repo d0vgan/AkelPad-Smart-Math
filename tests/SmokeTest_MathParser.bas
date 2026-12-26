@@ -6292,6 +6292,30 @@ private sub RunIifRandTests()
     end if
   end if
 
+  Randomize 4
+  if Parser_TryEvaluateEx("rand()", r, rt, ia) = FALSE then
+    print "[iif-rand] FAIL: rand() " & Parser_GetLastError()
+    subFail += 1
+  else
+    saved = rt
+    Randomize 4
+    if Parser_TryEvaluateEx("iif(rand())", r, rt, ia) then
+      print "[iif-rand] FAIL: expected arity error, got """ & rt & """"
+      subFail += 1
+    elseif instr(lcase(Parser_GetLastError()), "expects 3 argument(s)") = 0 then
+      print "[iif-rand] FAIL: " & Parser_GetLastError()
+      subFail += 1
+    elseif Parser_TryEvaluateEx("rand()", r, rt, ia) = FALSE then
+      print "[iif-rand] FAIL: rand after sole arity " & Parser_GetLastError()
+      subFail += 1
+    elseif rt <> saved then
+      print "[iif-rand] FAIL: sole arity call consumed a draw """ & rt & """ expected """ & saved & """"
+      subFail += 1
+    else
+      subPass += 1
+    end if
+  end if
+
   g_passed += subPass
   g_failed += subFail
   print "iif rand sub-tests: passed " & str(subPass) & ", failed " & str(subFail)
@@ -6532,7 +6556,7 @@ end sub
 
 sub Main()
 #ifdef SM_BASELINE_WIDTHS
-  dim tests(1 to 2326) as SmokeCase
+  dim tests(1 to 2424) as SmokeCase
   ' Inline tag legend:
   ' [spec] = intended language behavior (primary contract)
   ' [regression-lock] = current behavior intentionally locked for compatibility
@@ -8947,6 +8971,104 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2324).expr = "tovff(x)=-x; tovff(0ms-9223372036854775807ms-1ms)": tests(2324).expectedErrContains = "incompatible operands" ' [udf] unary minus overflow of a duration parameter
   tests(2325).expr = "tovfl=x:-x; tovfl(0ms-9223372036854775807ms-1ms)": tests(2325).expectedErrContains = "incompatible operands" ' [lambda] unary minus overflow of a duration parameter
   tests(2326).expr = "(0ms-9223372036854775807ms-1ms)*(-1)": tests(2326).expectedErrContains = "incompatible operands" ' [time] duration times -1 overflow stays rejected
+  tests(2327).expr = "clamp(unpack(1,2,3))": tests(2327).expected = "2" ' [unpack] clamp expands unpack like clamp(1,2,3)
+  tests(2328).expr = "range(unpack(1,10,2))": tests(2328).expected = "(1, 3, 5, 7, 9)" ' [unpack] range expands unpack; Python range(1,10,2)
+  tests(2329).expr = "random(unpack(7,7))": tests(2329).expected = "7" ' [unpack] random expands unpack; equal bounds
+  tests(2330).expr = "upcl=unpack(1,2,3); clamp(upcl)": tests(2330).expected = "2" ' [unpack] assignment keeps the expand marker
+  tests(2331).expr = "pow(unpack(1,2))": tests(2331).expected = "1" ' [unpack] pow expands unpack like pow(1,2)
+  tests(2332).expr = "pow((1,2))": tests(2332).expectedErrContains = "expects 2 argument(s)" ' [unpack] a plain array stays one argument
+  tests(2333).expr = "ratio(unpack(0.5))": tests(2333).expected = "1/2" ' [unpack] ratio expands a one-value unpack
+  tests(2334).expr = "ratio(unpack((1,2)))": tests(2334).expectedErrContains = "expects 1 argument(s)" ' [unpack] ratio expands the array into two args
+  tests(2335).expr = "ratio((1,2))": tests(2335).expected = "(1,2)" ' [unpack] a plain array stays element-wise for ratio
+  tests(2336).expr = "filter((1,0,2), x:x)": tests(2336).expected = "(1,2)" ' [lambda] plain array stays the filter input
+  tests(2337).expr = "filter(unpack((1,0,2)), x:x)": tests(2337).expectedErrContains = "expects 2 argument(s)" ' [lambda] filter expands unpack
+  tests(2338).expr = "upff(x)=x; filter(unpack((1,0,2)), upff)": tests(2338).expectedErrContains = "expects 2 argument(s)" ' [udf] named filter function still expands unpack
+  tests(2339).expr = "filter(unpack((1,0,2)), abs)": tests(2339).expectedErrContains = "expects 2 argument(s)" ' [unpack] filter with a builtin still expands unpack
+  tests(2340).expr = "sortby((2,1), abs)": tests(2340).expected = "(1,2)" ' [unpack] plain array stays the sortby input
+  tests(2341).expr = "sortby(unpack((2,1)), abs)": tests(2341).expectedErrContains = "expects 2 argument(s)" ' [unpack] sortby expands unpack
+  tests(2342).expr = "sortby(unpack((2,1)), x:x)": tests(2342).expectedErrContains = "expects 2 argument(s)" ' [lambda] sortby expands unpack
+  tests(2343).expr = "upsf(x)=x; sortby(unpack((2,1)), upsf)": tests(2343).expectedErrContains = "expects 2 argument(s)" ' [udf] named sortby function still expands unpack
+  tests(2344).expr = "isinstance(unpack(1,2))": tests(2344).expectedErrContains = "expects 2 argument(s)" ' [unpack] isinstance keeps two written arguments
+  tests(2345).expr = "upis=unpack(1,2); isinstance(upis)": tests(2345).expectedErrContains = "expects 2 argument(s)" ' [unpack] assigned unpack stays one isinstance argument
+  tests(2346).expr = "iif(unpack(1,10,20))": tests(2346).expected = "10" ' [iif] a sole unpack argument expands to the three iif values
+  tests(2347).expr = "iif(0, unpack(1/0), 20)": tests(2347).expected = "20" ' [iif] unused unpack arm stays unevaluated
+  tests(2348).expr = "iif(1, unpack(10,20), 30)": tests(2348).expected = "(10,20)" ' [iif] selected unpack arm stays one value
+  tests(2349).expr = "iif(unpack(0,10,20))": tests(2349).expected = "20" ' [iif] a sole unpack argument expands to the three iif values
+  tests(2350).expr = "iif(0, 10, unpack(20,30))": tests(2350).expected = "(20,30)" ' [iif] selected false-arm unpack stays one value
+  tests(2351).expr = "upcf(a,b,c)=clamp(a,b,c); upcf(unpack(1,2,3))": tests(2351).expected = "2" ' [udf] user function expands unpack
+  tests(2352).expr = "upclm=(a,b,c):clamp(a,b,c); upclm(unpack(1,2,3))": tests(2352).expected = "2" ' [lambda] lambda-style function expands unpack
+  tests(2353).expr = "pow(unpack(()))": tests(2353).expectedErrContains = "expects 2 argument(s)" ' [unpack] empty unpack array stays one argument
+  tests(2354).expr = "hup()=isinstance(unpack(1,2))": tests(2354).expectedErrContains = "expects 2 argument(s)" ' [udf] isinstance in a user function still requires two written arguments
+  tests(2357).expr = "huplam=():isinstance(unpack(1,2))": tests(2357).expectedErrContains = "expects 2 argument(s)" ' [lambda] isinstance in a lambda-style function still requires two written arguments
+  tests(2355).expr = "iifup()=iif(unpack(1,10,20)); iifup()": tests(2355).expected = "10" ' [udf] iif in a user function expands a sole unpack argument
+  tests(2356).expr = "iiflam=():iif(unpack(1,10,20)); iiflam()": tests(2356).expected = "10" ' [lambda] iif in a lambda-style function expands a sole unpack argument
+  tests(2358).expr = "pow(iif(0, 1, unpack(10, 3)))": tests(2358).expected = "1000" ' [iif] selected unpack arm stays unpack-formed for the outer call
+  tests(2359).expr = "sin(iif(1, pi/2, unpack(pi/2, pi/3)))": tests(2359).expected = "1" ' [iif] unused unpack arm stays unevaluated
+  tests(2360).expr = "upiif=unpack(1,10,20); iif(upiif)": tests(2360).expected = "10" ' [iif] assigned sole unpack argument expands to the three iif values
+  tests(2361).expr = "iif(unpack(1,10))": tests(2361).expectedErrContains = "expects 3 argument(s)" ' [iif] a sole unpack argument still needs three expanded values
+  tests(2362).expr = "powi(a,b)=pow(iif(0, 1, unpack(a, b))); powi(10, 3)": tests(2362).expected = "1000" ' [udf] outer call expands the unpack value returned by iif
+  tests(2363).expr = "sini=():sin(iif(1, pi/2, unpack(pi/2, pi/3))); sini()": tests(2363).expected = "1" ' [lambda] outer call keeps the unused unpack arm of iif unevaluated
+  tests(2364).expr = "powil=(a,b):pow(iif(0, 1, unpack(a, b))); powil(10, 3)": tests(2364).expected = "1000" ' [lambda] outer call expands the unpack value returned by iif
+  tests(2365).expr = "upv=unpack(1,2); iif(1, 10, pow(upv))": tests(2365).expected = "10" ' [iif] unused arm looks up an assigned unpack value
+  tests(2366).expr = "iif(1, 10, iif(iif(1, unpack(1,10,20), 0)))": tests(2366).expected = "10" ' [iif] unused nested iif may return an unpack-formed value
+  tests(2367).expr = "iif(rand())": tests(2367).expectedErrContains = "expects 3 argument(s)" ' [iif] a sole argument that cannot unpack is an arity error
+  tests(2368).expr = "iif(1/0)": tests(2368).expectedErrContains = "expects 3 argument(s)" ' [iif] a sole non-unpack argument is not evaluated before the arity error
+  tests(2369).expr = "iif(pi)": tests(2369).expectedErrContains = "expects 3 argument(s)" ' [iif] a sole constant cannot expand
+  tests(2370).expr = "iif(1, 10, clamp(unpack(1)))": tests(2370).expectedErrContains = "expects 3 argument(s)" ' [iif] unused unpack arity uses the known expanded count
+  tests(2371).expr = "iif(1, 10, pow(unpack(1,2)))": tests(2371).expected = "10" ' [iif] unused unpack with a matching expanded count stays valid
+  tests(2372).expr = "upcl3=unpack(1,2,3); iif(1, 10, clamp(upcl3))": tests(2372).expected = "10" ' [iif] unused assigned unpack uses the known item count
+  tests(2373).expr = "iif(1, 10, iif(unpack(1,10)))": tests(2373).expectedErrContains = "expects 3 argument(s)" ' [iif] unused sole unpack still needs three expanded values
+  tests(2374).expr = "iifyf()=unpack(1,10,20); iif(iifyf())": tests(2374).expected = "10" ' [udf] a sole user-function result can expand into iif
+  tests(2375).expr = "iifyfl=():unpack(1,10,20); iif(iifyfl())": tests(2375).expected = "10" ' [lambda] a sole lambda-style result can expand into iif
+  tests(2376).expr = "uclv(v)=iif(1, 0, clamp(unpack(v))); uclv((1,2,3))": tests(2376).expected = "0" ' [udf] unused unpack of a parameter keeps the definition
+  tests(2377).expr = "uclvl=v:iif(1, 0, clamp(unpack(v))); uclvl((1,2,3))": tests(2377).expected = "0" ' [lambda] unused unpack of a parameter keeps the definition
+  tests(2378).expr = "iif(1, 10, clamp(unpack(1,2,3)))": tests(2378).expected = "10" ' [iif] unused clamp expands a three-item unpack
+  tests(2379).expr = "iif(iif(1, unpack(1,10,20), 0))": tests(2379).expected = "10" ' [iif] a sole nested iif result can expand
+  tests(2380).expr = "uupa=unpack(1,2); iifuupa()=iif(1, 10, pow(uupa)); iifuupa()": tests(2380).expected = "10" ' [udf] unused arm looks up an assigned unpack value
+  tests(2381).expr = "uupa=unpack(1,2); uupal=():iif(1, 10, pow(uupa)); uupal()": tests(2381).expected = "10" ' [lambda] unused arm looks up an assigned unpack value
+  tests(2382).expr = "iif(sin(1))": tests(2382).expectedErrContains = "expects 3 argument(s)" ' [iif] a sole builtin result cannot expand
+  tests(2383).expr = "iif(0, 10, clamp(unpack(1,2,3)))": tests(2383).expected = "2" ' [iif] selected arm expands a known unpack count
+  tests(2384).expr = "upi1=unpack(1); iif(1, 10, clamp(upi1))": tests(2384).expectedErrContains = "expects 3 argument(s)" ' [iif] unused assigned one-item unpack still fails clamp arity
+  tests(2385).expr = "upiifb=unpack(1,10,20); iifbody()=iif(upiifb); iifbody()": tests(2385).expected = "10" ' [udf] iif expands a sole unpack-formed variable
+  tests(2386).expr = "upiifb=unpack(1,10,20); iifbodyl=():iif(upiifb); iifbodyl()": tests(2386).expected = "10" ' [lambda] iif expands a sole unpack-formed variable
+  tests(2387).expr = "iif(unpack(1))": tests(2387).expectedErrContains = "expects 3 argument(s)" ' [iif] a sole one-item unpack is not enough for iif
+  tests(2388).expr = "iif(unpack(()))": tests(2388).expectedErrContains = "expects 3 argument(s)" ' [iif] empty unpack stays one argument
+  tests(2389).expr = "iif(unpack(1,10,20,30))": tests(2389).expectedErrContains = "expects 3 argument(s)" ' [iif] a sole unpack with four items is too many
+  tests(2390).expr = "iif((1,10,20))": tests(2390).expectedErrContains = "expects 3 argument(s)" ' [iif] a plain array stays one argument
+  tests(2391).expr = "upi2=unpack(1,10); iif(upi2)": tests(2391).expectedErrContains = "expects 3 argument(s)" ' [iif] assigned two-item unpack is not enough
+  tests(2392).expr = "upione=unpack(1); iif(upione)": tests(2392).expectedErrContains = "expects 3 argument(s)" ' [iif] assigned one-item unpack is not enough
+  tests(2393).expr = "upemp=unpack(()); iif(upemp)": tests(2393).expectedErrContains = "expects 3 argument(s)" ' [iif] assigned empty unpack stays one argument
+  tests(2394).expr = "upfour=unpack(1,2,3,4); iif(upfour)": tests(2394).expectedErrContains = "expects 3 argument(s)" ' [iif] assigned four-item unpack is too many
+  tests(2395).expr = "iif(1, 10, iif(unpack(1)))": tests(2395).expectedErrContains = "expects 3 argument(s)" ' [iif] unused sole one-item unpack is an arity error
+  tests(2396).expr = "iif(0, iif(unpack(1,10)), 20)": tests(2396).expectedErrContains = "expects 3 argument(s)" ' [iif] unused true-arm sole unpack still needs three values
+  tests(2397).expr = "iif(1, 10, iif(unpack(())))": tests(2397).expectedErrContains = "expects 3 argument(s)" ' [iif] unused sole empty unpack stays one argument
+  tests(2398).expr = "iif(1, 10, iif(unpack(1,2,3,4)))": tests(2398).expectedErrContains = "expects 3 argument(s)" ' [iif] unused sole four-item unpack is too many
+  tests(2399).expr = "upi2b=unpack(1,10); iif(1, 10, iif(upi2b))": tests(2399).expectedErrContains = "expects 3 argument(s)" ' [iif] unused assigned short unpack is an arity error
+  tests(2400).expr = "iif(0, 10, clamp(unpack(1)))": tests(2400).expectedErrContains = "expects 3 argument(s)" ' [iif] selected clamp with one unpack item is an arity error
+  tests(2401).expr = "iif(1, 10, pow(unpack(1)))": tests(2401).expectedErrContains = "expects 2 argument(s)" ' [iif] unused pow with one unpack item is an arity error
+  tests(2402).expr = "iif(1, 10, pow(unpack(1,2,3)))": tests(2402).expectedErrContains = "expects 2 argument(s)" ' [iif] unused pow with three unpack items is an arity error
+  tests(2403).expr = "iif(1, 10, clamp(unpack(1,2,3,4)))": tests(2403).expectedErrContains = "expects 3 argument(s)" ' [iif] unused clamp with four unpack items is an arity error
+  tests(2404).expr = "upvp=unpack(1); iif(1, 10, pow(upvp))": tests(2404).expectedErrContains = "expects 2 argument(s)" ' [iif] unused assigned one-item unpack fails pow arity
+  tests(2405).expr = "pow(unpack(1))": tests(2405).expectedErrContains = "expects 2 argument(s)" ' [unpack] pow with one unpack item is an arity error
+  tests(2406).expr = "clamp(unpack(1,2))": tests(2406).expectedErrContains = "expects 3 argument(s)" ' [unpack] clamp with two unpack items is an arity error
+  tests(2407).expr = "clamp(unpack(1))": tests(2407).expectedErrContains = "expects 3 argument(s)" ' [unpack] clamp with one unpack item is an arity error
+  tests(2408).expr = "pow(unpack(1,2,3))": tests(2408).expectedErrContains = "expects 2 argument(s)" ' [unpack] pow with three unpack items is an arity error
+  tests(2409).expr = "upp1=unpack(1); pow(upp1)": tests(2409).expectedErrContains = "expects 2 argument(s)" ' [unpack] assigned one-item unpack still fails pow arity
+  tests(2410).expr = "iifup2()=unpack(1,10); iif(iifup2())": tests(2410).expectedErrContains = "expects 3 argument(s)" ' [udf] sole user-function unpack with two items is not enough
+  tests(2411).expr = "iifup2l=():unpack(1,10); iif(iifup2l())": tests(2411).expectedErrContains = "expects 3 argument(s)" ' [lambda] sole lambda unpack with two items is not enough
+  tests(2412).expr = "iifupb()=iif(unpack(1,10))": tests(2412).expectedErrContains = "expects 3 argument(s)" ' [udf] definition rejects a short sole unpack in iif
+  tests(2413).expr = "iifupbl=():iif(unpack(1,10))": tests(2413).expectedErrContains = "expects 3 argument(s)" ' [lambda] definition rejects a short sole unpack in iif
+  tests(2414).expr = "iifdefc()=iif(1, 10, clamp(unpack(1)))": tests(2414).expectedErrContains = "expects 3 argument(s)" ' [udf] definition rejects unused clamp with one unpack item
+  tests(2415).expr = "iifdefl=():iif(1, 10, clamp(unpack(1)))": tests(2415).expectedErrContains = "expects 3 argument(s)" ' [lambda] definition rejects unused clamp with one unpack item
+  tests(2416).expr = "iif((1))": tests(2416).expectedErrContains = "expects 3 argument(s)" ' [iif] a grouped scalar cannot expand
+  tests(2417).expr = "iif(-1)": tests(2417).expectedErrContains = "expects 3 argument(s)" ' [iif] a sole unary value cannot expand
+  tests(2418).expr = "iif(abs(1))": tests(2418).expectedErrContains = "expects 3 argument(s)" ' [iif] a sole abs result cannot expand
+  tests(2419).expr = "upcl2=unpack(1,2); clamp(upcl2)": tests(2419).expectedErrContains = "expects 3 argument(s)" ' [unpack] assigned two-item unpack still fails clamp arity
+  tests(2420).expr = "upfew(a,b)=a+b; upfew(unpack(1))": tests(2420).expectedErrContains = "expects 2 argument(s)" ' [udf] unpack with too few items fails the call arity
+  tests(2421).expr = "upfewl=(a,b):a+b; upfewl(unpack(1))": tests(2421).expectedErrContains = "expects 2 argument(s)" ' [lambda] unpack with too few items fails the call arity
+  tests(2422).expr = "iif(0, clamp(unpack(1,2)), 20)": tests(2422).expectedErrContains = "expects 3 argument(s)" ' [iif] unused true-arm clamp with two unpack items is an arity error
+  tests(2423).expr = "iifup3()=unpack(1); iif(iifup3())": tests(2423).expectedErrContains = "expects 3 argument(s)" ' [udf] sole user-function unpack with one item is not enough
+  tests(2424).expr = "iifup3l=():unpack(1); iif(iifup3l())": tests(2424).expectedErrContains = "expects 3 argument(s)" ' [lambda] sole lambda unpack with one item is not enough
 
   dim uniqueTotal as Integer
   dim duplicateTotal as Integer

@@ -7636,6 +7636,134 @@ static const ParityBasicCase kParityTimeFromSmokeCases[] = {
     {ParityBasicCase::Kind::ErrorContains, "tovfl=x:-x; tovfl(0ms-9223372036854775807ms-1ms)", "incompatible operands"} ,
 #endif
     {ParityBasicCase::Kind::ErrorContains, "(0ms-9223372036854775807ms-1ms)*(-1)", "incompatible operands"} ,
+    {ParityBasicCase::Kind::Expected, "clamp(unpack(1,2,3))", "2"} ,
+    {ParityBasicCase::Kind::Expected, "range(unpack(1,10,2))", "(1, 3, 5, 7, 9)"} ,
+    {ParityBasicCase::Kind::Expected, "random(unpack(7,7))", "7"} ,
+    {ParityBasicCase::Kind::Expected, "upcl=unpack(1,2,3); clamp(upcl)", "2"} ,
+    {ParityBasicCase::Kind::Expected, "pow(unpack(1,2))", "1"} ,
+    {ParityBasicCase::Kind::ErrorContains, "pow((1,2))", "expects 2 argument(s)"} ,
+    {ParityBasicCase::Kind::Expected, "ratio(unpack(0.5))", "1/2"} ,
+    {ParityBasicCase::Kind::ErrorContains, "ratio(unpack((1,2)))", "expects 1 argument(s)"} ,
+    {ParityBasicCase::Kind::Expected, "ratio((1,2))", "(1,2)"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::Expected, "filter((1,0,2), x:x)", "(1,2)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "filter(unpack((1,0,2)), x:x)", "expects 2 argument(s)"} ,
+#endif
+    {ParityBasicCase::Kind::ErrorContains, "upff(x)=x; filter(unpack((1,0,2)), upff)", "expects 2 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "filter(unpack((1,0,2)), abs)", "expects 2 argument(s)"} ,
+    {ParityBasicCase::Kind::Expected, "sortby((2,1), abs)", "(1,2)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "sortby(unpack((2,1)), abs)", "expects 2 argument(s)"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::ErrorContains, "sortby(unpack((2,1)), x:x)", "expects 2 argument(s)"} ,
+#endif
+    {ParityBasicCase::Kind::ErrorContains, "upsf(x)=x; sortby(unpack((2,1)), upsf)", "expects 2 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "isinstance(unpack(1,2))", "expects 2 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "upis=unpack(1,2); isinstance(upis)", "expects 2 argument(s)"} ,
+    {ParityBasicCase::Kind::Expected, "iif(unpack(1,10,20))", "10"} ,
+    {ParityBasicCase::Kind::Expected, "iif(0, unpack(1/0), 20)", "20"} ,
+    {ParityBasicCase::Kind::Expected, "iif(1, unpack(10,20), 30)", "(10,20)"} ,
+    {ParityBasicCase::Kind::Expected, "iif(unpack(0,10,20))", "20"} ,
+    {ParityBasicCase::Kind::Expected, "iif(0, 10, unpack(20,30))", "(20,30)"} ,
+    {ParityBasicCase::Kind::Expected, "upcf(a,b,c)=clamp(a,b,c); upcf(unpack(1,2,3))", "2"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::Expected, "upclm=(a,b,c):clamp(a,b,c); upclm(unpack(1,2,3))", "2"} ,
+#endif
+    {ParityBasicCase::Kind::ErrorContains, "pow(unpack(()))", "expects 2 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "hup()=isinstance(unpack(1,2))", "expects 2 argument(s)"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::ErrorContains, "huplam=():isinstance(unpack(1,2))", "expects 2 argument(s)"} ,
+#endif
+    {ParityBasicCase::Kind::Expected, "iifup()=iif(unpack(1,10,20)); iifup()", "10"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::Expected, "iiflam=():iif(unpack(1,10,20)); iiflam()", "10"} ,
+#endif
+    {ParityBasicCase::Kind::Expected, "pow(iif(0, 1, unpack(10, 3)))", "1000"} ,
+    {ParityBasicCase::Kind::Expected, "sin(iif(1, pi/2, unpack(pi/2, pi/3)))", "1"} ,
+    {ParityBasicCase::Kind::Expected, "upiif=unpack(1,10,20); iif(upiif)", "10"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(unpack(1,10))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::Expected, "powi(a,b)=pow(iif(0, 1, unpack(a, b))); powi(10, 3)", "1000"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::Expected, "sini=():sin(iif(1, pi/2, unpack(pi/2, pi/3))); sini()", "1"} ,
+    {ParityBasicCase::Kind::Expected, "powil=(a,b):pow(iif(0, 1, unpack(a, b))); powil(10, 3)", "1000"} ,
+#endif
+    {ParityBasicCase::Kind::Expected, "upv=unpack(1,2); iif(1, 10, pow(upv))", "10"} ,
+    {ParityBasicCase::Kind::Expected, "iif(1, 10, iif(iif(1, unpack(1,10,20), 0)))", "10"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(rand())", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(1/0)", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(pi)", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(1, 10, clamp(unpack(1)))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::Expected, "iif(1, 10, pow(unpack(1,2)))", "10"} ,
+    {ParityBasicCase::Kind::Expected, "upcl3=unpack(1,2,3); iif(1, 10, clamp(upcl3))", "10"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(1, 10, iif(unpack(1,10)))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::Expected, "iifyf()=unpack(1,10,20); iif(iifyf())", "10"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::Expected, "iifyfl=():unpack(1,10,20); iif(iifyfl())", "10"} ,
+#endif
+    {ParityBasicCase::Kind::Expected, "uclv(v)=iif(1, 0, clamp(unpack(v))); uclv((1,2,3))", "0"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::Expected, "uclvl=v:iif(1, 0, clamp(unpack(v))); uclvl((1,2,3))", "0"} ,
+#endif
+    {ParityBasicCase::Kind::Expected, "iif(1, 10, clamp(unpack(1,2,3)))", "10"} ,
+    {ParityBasicCase::Kind::Expected, "iif(iif(1, unpack(1,10,20), 0))", "10"} ,
+    {ParityBasicCase::Kind::Expected, "uupa=unpack(1,2); iifuupa()=iif(1, 10, pow(uupa)); iifuupa()", "10"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::Expected, "uupa=unpack(1,2); uupal=():iif(1, 10, pow(uupa)); uupal()", "10"} ,
+#endif
+    {ParityBasicCase::Kind::ErrorContains, "iif(sin(1))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::Expected, "iif(0, 10, clamp(unpack(1,2,3)))", "2"} ,
+    {ParityBasicCase::Kind::ErrorContains, "upi1=unpack(1); iif(1, 10, clamp(upi1))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::Expected, "upiifb=unpack(1,10,20); iifbody()=iif(upiifb); iifbody()", "10"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::Expected, "upiifb=unpack(1,10,20); iifbodyl=():iif(upiifb); iifbodyl()", "10"} ,
+#endif
+    {ParityBasicCase::Kind::ErrorContains, "iif(unpack(1))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(unpack(()))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(unpack(1,10,20,30))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif((1,10,20))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "upi2=unpack(1,10); iif(upi2)", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "upione=unpack(1); iif(upione)", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "upemp=unpack(()); iif(upemp)", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "upfour=unpack(1,2,3,4); iif(upfour)", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(1, 10, iif(unpack(1)))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(0, iif(unpack(1,10)), 20)", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(1, 10, iif(unpack(())))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(1, 10, iif(unpack(1,2,3,4)))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "upi2b=unpack(1,10); iif(1, 10, iif(upi2b))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(0, 10, clamp(unpack(1)))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(1, 10, pow(unpack(1)))", "expects 2 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(1, 10, pow(unpack(1,2,3)))", "expects 2 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(1, 10, clamp(unpack(1,2,3,4)))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "upvp=unpack(1); iif(1, 10, pow(upvp))", "expects 2 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "pow(unpack(1))", "expects 2 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "clamp(unpack(1,2))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "clamp(unpack(1))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "pow(unpack(1,2,3))", "expects 2 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "upp1=unpack(1); pow(upp1)", "expects 2 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iifup2()=unpack(1,10); iif(iifup2())", "expects 3 argument(s)"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::ErrorContains, "iifup2l=():unpack(1,10); iif(iifup2l())", "expects 3 argument(s)"} ,
+#endif
+    {ParityBasicCase::Kind::ErrorContains, "iifupb()=iif(unpack(1,10))", "expects 3 argument(s)"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::ErrorContains, "iifupbl=():iif(unpack(1,10))", "expects 3 argument(s)"} ,
+#endif
+    {ParityBasicCase::Kind::ErrorContains, "iifdefc()=iif(1, 10, clamp(unpack(1)))", "expects 3 argument(s)"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::ErrorContains, "iifdefl=():iif(1, 10, clamp(unpack(1)))", "expects 3 argument(s)"} ,
+#endif
+    {ParityBasicCase::Kind::ErrorContains, "iif((1))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(-1)", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iif(abs(1))", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "upcl2=unpack(1,2); clamp(upcl2)", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "upfew(a,b)=a+b; upfew(unpack(1))", "expects 2 argument(s)"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::ErrorContains, "upfewl=(a,b):a+b; upfewl(unpack(1))", "expects 2 argument(s)"} ,
+#endif
+    {ParityBasicCase::Kind::ErrorContains, "iif(0, clamp(unpack(1,2)), 20)", "expects 3 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "iifup3()=unpack(1); iif(iifup3())", "expects 3 argument(s)"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::ErrorContains, "iifup3l=():unpack(1); iif(iifup3l())", "expects 3 argument(s)"} ,
+#endif
 #include "../../tools/smoke_parity_append_generated.cpp.inc"
 };
 
@@ -9860,6 +9988,32 @@ std::vector<TestCase> buildIifRandCases() {
                  }
                  if (p.getResult() != saved) {
                    why = "arity call consumed a draw";
+                   return false;
+                 }
+                 return true;
+               }});
+  t.push_back({"iif rand: sole wrong arity draws nothing", [](std::string& why) {
+                 MathParser p;
+                 std::srand(4);
+                 p.parseAndEvaluate("rand()");
+                 if (!p.getError().empty()) {
+                   why = p.getError();
+                   return false;
+                 }
+                 const std::string saved = p.getResult();
+                 std::srand(4);
+                 p.parseAndEvaluate("iif(rand())");
+                 if (p.getError().find("expects 3 argument(s)") == std::string::npos) {
+                   why = p.getError().empty() ? "expected arity error" : p.getError();
+                   return false;
+                 }
+                 p.parseAndEvaluate("rand()");
+                 if (!p.getError().empty()) {
+                   why = p.getError();
+                   return false;
+                 }
+                 if (p.getResult() != saved) {
+                   why = "sole arity call consumed a draw";
                    return false;
                  }
                  return true;

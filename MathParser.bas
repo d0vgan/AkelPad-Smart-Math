@@ -479,6 +479,7 @@ enum EvalFlags
   EVF_EXPAND_ARGS = &h01
   EVF_RENDER_UNSIGNED = &h02
   EVF_RENDER_RATIONAL = &h04
+  EVF_EXPAND_COUNT_UNKNOWN = &h08
   EVF_RENDER_BASE_SHIFT = 8
   EVF_RENDER_BASE_MASK = &h0000FF00
 end enum
@@ -737,6 +738,8 @@ type EvalValue
   declare property exactUInt(byval v as SmUInt)
   declare property expandArgs() as Boolean
   declare property expandArgs(byval v as Boolean)
+  declare property expandCountUnknown() as Boolean
+  declare property expandCountUnknown(byval v as Boolean)
   declare property renderUnsigned() as Boolean
   declare property renderUnsigned(byval v as Boolean)
 end type
@@ -877,6 +880,18 @@ property EvalValue.expandArgs(byval v as Boolean)
     this.flags or= EVF_EXPAND_ARGS
   else
     this.flags and= not CUInt(EVF_EXPAND_ARGS)
+  end if
+end property
+
+property EvalValue.expandCountUnknown() as Boolean
+  return (this.flags and EVF_EXPAND_COUNT_UNKNOWN) <> 0
+end property
+
+property EvalValue.expandCountUnknown(byval v as Boolean)
+  if v then
+    this.flags or= EVF_EXPAND_COUNT_UNKNOWN
+  else
+    this.flags and= not CUInt(EVF_EXPAND_COUNT_UNKNOWN)
   end if
 end property
 
@@ -4018,6 +4033,9 @@ private function TryGetFunctionVariableOverride(byref n as String, byref v as Ev
   for i = gSession.functionVariableCount - 1 to 0 step -1
     if gSession.functionVariableNames(i) = canon then
       ValueSetSmInt(v, 0)
+      '' Definition-time params have no value yet. A later unpack of this dummy
+      '' must not treat the item count as known.
+      if gSession.syntaxCheckDepth > 0 then v.expandCountUnknown = TRUE
       return TRUE
     end if
   next i
@@ -4624,6 +4642,7 @@ private function TryHandleUnknownIdentifier(byref nam as String, byref outV as E
   end if
   if gSession.syntaxCheckDepth = 0 then AppendUniqueName(gSession.unknownVarsText, nam)
   ValueSetSmInt(outV, 0)
+  if gSession.syntaxCheckDepth > 0 then outV.expandCountUnknown = TRUE
   '' Keep parsing ``[...]`` so ``u[0]`` reports the unknown name, not leftover ``[``.
   canIndex = TRUE
   return TRUE
@@ -9880,12 +9899,139 @@ private sub NormalizeCallArgs(args() as EvalValue)
   dim expandedArgs() as EvalValue
   dim expandedCount as Integer = ExpandUnpackedArgs(args(), expandedArgs())
   if expandedCount <= 0 then exit sub
-  erase args
   redim args(0 to expandedCount - 1)
-  for i as Integer = 0 to expandedCount - 1
+  dim i as Integer
+  for i = 0 to expandedCount - 1
     args(i) = expandedArgs(i)
   next i
 end sub
+
+private function CallArgExpandedCount(byref arg as EvalValue, byref known as Boolean) as Integer
+  known = TRUE
+  '' A plain value stays one argument even when its shape is still unknown.
+  if arg.expandArgs = FALSE then return 1
+  if arg.expandCountUnknown then
+    known = FALSE
+    return 1
+  end if
+  if arg.kind = VK_ARRAY then
+    dim n as Integer = ValueArrayLen(arg)
+    '' Empty unpack arrays stay one call argument.
+    if n <= 0 then return 1
+    return n
+  end if
+  return 1
+end function
+
+private function TryKnownExpandedCallArgCount(args() as EvalValue, byval argsCount as Integer, byref expandedCount as Integer) as Boolean
+  expandedCount = 0
+  if argsCount <= 0 then return TRUE
+  dim i as Integer
+  dim known as Boolean
+  for i = 0 to argsCount - 1
+    expandedCount += CallArgExpandedCount(args(i), known)
+    if known = FALSE then return FALSE
+  next i
+  return TRUE
+end function
+
+private sub ValueApplyUnpack(args() as EvalValue, byref outV as EvalValue)
+  dim vals() as ScalarValue
+  dim c as Integer
+  dim i as Integer
+  dim countUnknown as Boolean = FALSE
+  if ubound(args) >= 0 then
+    for i = lbound(args) to ubound(args)
+      if args(i).expandCountUnknown then countUnknown = TRUE
+    next i
+  end if
+  if countUnknown then
+    ValueSetSmInt(outV, 0)
+    outV.expandArgs = TRUE
+    outV.expandCountUnknown = TRUE
+    exit sub
+  end if
+  if ubound(args) = 0 then
+    if args(0).kind = VK_ARRAY andalso ValueArrayLen(args(0)) = 1 then
+      EvalScalarFromScalarValue(args(0).arr(lbound(args(0).arr)), outV)
+    else
+      outV = args(0)
+    end if
+  else
+    c = CollectArgsAsScalarValues(args(), vals())
+    if c <= 0 then
+      ValueInitArrayLike(outV, 0, -1)
+    elseif c = 1 then
+      EvalScalarFromScalarValue(vals(0), outV)
+    else
+      ValueSetArrayFromScalarValues(outV, vals())
+    end if
+  end if
+  outV.expandArgs = TRUE
+end sub
+
+private function TryUnwrapSingleExpandArg(byref valueV as EvalValue, byref fnName as String) as Boolean
+  if valueV.expandArgs = FALSE then return TRUE
+  dim nItems as Integer = 1
+  if valueV.kind = VK_ARRAY then nItems = ValueArrayLen(valueV)
+  if nItems <> 1 then
+    SetExactArgCountError(fnName, 2, nItems + 1)
+    return FALSE
+  end if
+  if valueV.kind = VK_ARRAY then
+    dim elemV as EvalValue
+    ValueGetArrayElemAsScalar(valueV, lbound(valueV.arr), elemV)
+    valueV = elemV
+  end if
+  return TRUE
+end function
+
+'' TRUE when a sole iif argument can be unpack-formed, so the argument must be evaluated.
+private function IifSoleArgMayYieldExpandArgs() as Boolean
+  SkipSpaces()
+  if gSession.pStream = 0 then return FALSE
+  dim ch as UByte = gSession.pStream[0]
+  if IsNumericLiteralStartChar(ch) then return FALSE
+  if ch = CHAR_PLUS orelse ch = CHAR_MINUS orelse ch = CHAR_TILDE orelse ch = CHAR_EXCLAMATION then return FALSE
+  if ch = CHAR_LPAREN then
+    dim openPtr as ZString ptr = gSession.pStream
+    dim depth as Integer = 0
+    dim sawComma as Boolean = FALSE
+    do
+      ch = gSession.pStream[0]
+      if ch = CHAR_NUL then exit do
+      if ch = CHAR_LPAREN then
+        depth += 1
+      elseif ch = CHAR_RPAREN then
+        depth -= 1
+        if depth = 0 then exit do
+      elseif ch = CHAR_COMMA andalso depth = 1 then
+        sawComma = TRUE
+      end if
+      gSession.pStream += 1
+    loop
+    if sawComma then return FALSE
+    dim afterGroup as ZString ptr = gSession.pStream
+    gSession.pStream = openPtr + 1
+    dim innerYield as Boolean = IifSoleArgMayYieldExpandArgs()
+    gSession.pStream = afterGroup
+    return innerYield
+  end if
+  if IsIdentStartChar(ch) then
+    dim nam as String = ConsumeIdentTokenFromStream()
+    SkipSpaces()
+    if gSession.pStream[0] = CHAR_LPAREN then
+      if IdentEqualsNoCase(nam, FB_STR_UNPACK) then return TRUE
+      if IdentEqualsNoCase(nam, FB_STR_IIF) then return TRUE
+      if TryFindBuiltinFunctionId(nam) >= 0 then return FALSE
+      return TRUE
+    end if
+    dim dummy as EvalValue
+    if TryGetConstant(nam, dummy) then return FALSE
+    return TRUE
+  end if
+  return TRUE
+end function
 
 private sub EnsureEvalArgsCapacity(args() as EvalValue, byref argsCount as Integer, byref argsCap as Integer)
   if argsCount < argsCap then exit sub
@@ -12208,23 +12354,7 @@ private function TryHandleBuiltinArrayTransform(byval fnId as Integer, byref fnN
       ValueSetArrayFromScalarValues(outV, vals())
       return TRUE
     case FUNC_UNPACK
-      if ubound(args) = 0 then
-        if args(0).kind = VK_ARRAY andalso ValueArrayLen(args(0)) = 1 then
-          EvalScalarFromScalarValue(args(0).arr(lbound(args(0).arr)), outV)
-        else
-          outV = args(0)
-        end if
-      else
-        c = CollectArgsAsScalarValues(args(), vals())
-        if c <= 0 then
-          ValueInitArrayLike(outV, 0, -1)
-        elseif c = 1 then
-          EvalScalarFromScalarValue(vals(0), outV)
-        else
-          ValueSetArrayFromScalarValues(outV, vals())
-        end if
-      end if
-      outV.expandArgs = TRUE
+      ValueApplyUnpack(args(), outV)
       return TRUE
     case FUNC_UNIQUE
       prep = TrySingleArgPassthroughOrCollect(args(), fnName, FALSE, outV, vals(), c)
@@ -12551,36 +12681,35 @@ private function ParseCallInIifSyntaxCheck(byref fnName as String) as EvalValue
   if NestParseStopped() then return outV
 
   dim fnId as Integer = TryFindBuiltinFunctionId(fnName)
-  dim skipArity as Boolean = FALSE
-  if argsCount > 0 then
-    dim argI as Integer
-    for argI = 0 to argsCount - 1
-      if args(argI).expandArgs then
-        skipArity = TRUE
-        exit for
-      end if
-    next argI
-  end if
-  if gSession.iifDeferCallArity = 0 andalso skipArity = FALSE then
+  dim arityCount as Integer = argsCount
+  dim countKnown as Boolean = TryKnownExpandedCallArgCount(args(), argsCount, arityCount)
+  if gSession.iifDeferCallArity = 0 andalso countKnown then
     if fnId >= 0 then
       dim minArgs as Integer = 0
       dim maxArgs as Integer = 0
       GetBuiltinArity(fnId, minArgs, maxArgs)
       if minArgs >= 0 then
-        if ValidateCallArity(minArgs, maxArgs, argsCount, fnName) = FALSE then return outV
+        if ValidateCallArity(minArgs, maxArgs, arityCount, fnName) = FALSE then return outV
       end if
     else
       dim udfIdx as Integer = FindFunctionIndex(fnName)
       if udfIdx >= 0 then
         dim pCount as Integer = CountedStringArrayLen(userFunctions(udfIdx).params())
-        if pCount <> argsCount then
-          SetExactArgCountError(fnName, pCount, argsCount)
+        if pCount <> arityCount then
+          SetExactArgCountError(fnName, pCount, arityCount)
           return outV
         end if
       end if
     end if
   end if
-  if fnId = FUNC_UNPACK then outV.expandArgs = TRUE
+  if fnId = FUNC_UNPACK then
+    if argsCount = 0 then
+      erase args
+    elseif argsCount > 0 then
+      redim preserve args(0 to argsCount - 1)
+    end if
+    ValueApplyUnpack(args(), outV)
+  end if
   return outV
 end function
 
@@ -12599,7 +12728,8 @@ private function TryConsumeIifArmEnd() as Boolean
 end function
 
 '' iif(condition, expr_if_true, expr_if_false). Both branches are syntax-checked.
-'' Only the selected branch is evaluated.
+'' Only the selected branch is evaluated. A sole unpack-formed argument expands
+'' to the three iif values. Unpack among written iif arguments stays one value.
 private function ParseIifCall() as EvalValue
   dim outV as EvalValue
   ValueSetSmInt(outV, 0)
@@ -12609,8 +12739,44 @@ private function ParseIifCall() as EvalValue
     if ParseIifArgSpans(nested(), nestedCount, TRUE) = FALSE then return outV
     if TryConsumeClosingParenOrSetError() = FALSE then return outV
     if NestParseStopped() then return outV
-    if gSession.iifDeferCallArity = 0 andalso nestedCount <> 3 then
-      SetExactArgCountError(GetFunctionName(FUNC_IIF), 3, nestedCount)
+    if gSession.iifDeferCallArity = 0 then
+      if nestedCount = 1 then
+        dim savedCheckStream as ZString ptr = gSession.pStream
+        gSession.pStream = nested(0)
+        dim nestedArg as EvalValue = NestEval()
+        gSession.pStream = savedCheckStream
+        if NestParseStopped() then return outV
+        dim soleArgs(0 to 0) as EvalValue
+        soleArgs(0) = nestedArg
+        dim soleCount as Integer = 1
+        if nestedArg.expandCountUnknown then
+          '' Param or late-bound name: the expanded count is not known yet.
+        elseif TryKnownExpandedCallArgCount(soleArgs(), 1, soleCount) then
+          if soleCount <> 3 then
+            SetExactArgCountError(GetFunctionName(FUNC_IIF), 3, soleCount)
+          end if
+        elseif nestedArg.expandArgs = FALSE then
+          SetExactArgCountError(GetFunctionName(FUNC_IIF), 3, 1)
+        end if
+      elseif nestedCount <> 3 then
+        SetExactArgCountError(GetFunctionName(FUNC_IIF), 3, nestedCount)
+      elseif nestedCount = 3 then
+        dim savedArmStream as ZString ptr = gSession.pStream
+        gSession.pStream = nested(1)
+        dim trueArm as EvalValue = NestEval()
+        if NestParseStopped() then
+          gSession.pStream = savedArmStream
+          return outV
+        end if
+        gSession.pStream = nested(2)
+        dim falseArm as EvalValue = NestEval()
+        gSession.pStream = savedArmStream
+        if NestParseStopped() then return outV
+        if trueArm.expandArgs orelse falseArm.expandArgs orelse trueArm.expandCountUnknown orelse falseArm.expandCountUnknown then
+          outV.expandArgs = TRUE
+          outV.expandCountUnknown = TRUE
+        end if
+      end if
     end if
     return outV
   end if
@@ -12626,6 +12792,40 @@ private function ParseIifCall() as EvalValue
   if spansOk = FALSE then return outV
   if TryConsumeClosingParenOrSetError() = FALSE then return outV
   dim endPtr as ZString ptr = gSession.pStream
+  if spanCount = 1 then
+    '' Classify first so a sole argument that cannot be unpack-formed is an arity
+    '' error without evaluation, and so a syntax-check walk cannot memoize a dummy.
+    gSession.pStream = spanStart(0)
+    dim mayYield as Boolean = IifSoleArgMayYieldExpandArgs()
+    gSession.pStream = endPtr
+    if mayYield = FALSE then
+      SetExactArgCountError(GetFunctionName(FUNC_IIF), 3, 1)
+      return outV
+    end if
+    gSession.pStream = spanStart(0)
+    dim packed as EvalValue = NestEval()
+    if NestParseStopped() then
+      gSession.pStream = endPtr
+      return packed
+    end if
+    if TryConsumeIifArmEnd() = FALSE then
+      gSession.pStream = endPtr
+      return outV
+    end if
+    gSession.pStream = endPtr
+    dim packedArgs() as EvalValue
+    redim packedArgs(0 to 0)
+    packedArgs(0) = packed
+    NormalizeCallArgs(packedArgs())
+    if EvalArgCount(packedArgs()) <> 3 then
+      SetExactArgCountError(GetFunctionName(FUNC_IIF), 3, EvalArgCount(packedArgs()))
+      return outV
+    end if
+    if EvalValueIsTruthy(packedArgs(0)) then
+      return packedArgs(1)
+    end if
+    return packedArgs(2)
+  end if
   if spanCount <> 3 then
     SetExactArgCountError(GetFunctionName(FUNC_IIF), 3, spanCount)
     return outV
@@ -12756,19 +12956,7 @@ private function ParseIsInstanceCall() as EvalValue
   end if
   if gSession.syntaxCheckDepth > 0 then return outV
 
-  if valueV.expandArgs then
-    dim nItems as Integer = 1
-    if valueV.kind = VK_ARRAY then nItems = ValueArrayLen(valueV)
-    if nItems <> 1 then
-      SetExactArgCountError(fnName, 2, nItems + 1)
-      return outV
-    end if
-    if valueV.kind = VK_ARRAY then
-      dim elemV as EvalValue
-      ValueGetArrayElemAsScalar(valueV, lbound(valueV.arr), elemV)
-      valueV = elemV
-    end if
-  end if
+  if TryUnwrapSingleExpandArg(valueV, fnName) = FALSE then return outV
   if ValueIsInstanceOfType(valueV, typeTok) then
     ValueSetSmInt(outV, 1)
   else
@@ -12810,6 +12998,7 @@ private function ParseFunctionCall(byref fnName as String) as EvalValue
   end if
 
   dim fnId as Integer = TryFindBuiltinFunctionId(fnName)
+  NormalizeCallArgs(args())
   if GetBuiltinCategory(fnId) = BC_SORTBY then
     TryBuiltinSortby(fnName, args(), outV)
   elseif GetBuiltinCategory(fnId) = BC_FILTER then
@@ -12817,7 +13006,6 @@ private function ParseFunctionCall(byref fnName as String) as EvalValue
   elseif GetBuiltinCategory(fnId) = BC_RATIO then
     TryBuiltinRatio(fnName, args(), outV)
   else
-    NormalizeCallArgs(args())
     if ValidateBuiltinCallArgs(fnId, fnName, args()) <> FALSE then
       if ValidateBuiltinCallArity(fnId, fnName, args()) <> FALSE then
         if TryDispatchBuiltinCall(fnId, fnName, args(), outV) = FALSE then

@@ -2586,6 +2586,26 @@ std::unique_ptr<Expr> makePostfixPercentExpr(std::unique_ptr<Expr> child) {
   return w;
 }
 
+std::unique_ptr<Expr> makeCallExpr(
+    std::string name,
+    BuiltinFunctionId id,
+    std::vector<std::unique_ptr<Expr>> args) {
+  auto call = std::make_unique<Expr>();
+  call->tag = Expr::Tag::Call;
+  call->name = std::move(name);
+  call->builtinFunctionId = id;
+  call->elements = std::move(args);
+  return call;
+}
+
+std::unique_ptr<Expr> makeIndexExpr(std::unique_ptr<Expr> base, std::unique_ptr<Expr> index) {
+  auto w = std::make_unique<Expr>();
+  w->tag = Expr::Tag::Index;
+  w->left = std::move(base);
+  w->right = std::move(index);
+  return w;
+}
+
 bool isComparisonBinaryOp(Expr::BinaryOp op) {
   return op == Expr::BinaryOp::CmpLt || op == Expr::BinaryOp::CmpGt ||
          op == Expr::BinaryOp::CmpLe || op == Expr::BinaryOp::CmpGe ||
@@ -7641,7 +7661,7 @@ bool MathParser::tryParseSyntaxCheckedExpression(
   bodyCtx.errorText.clear();
   bodyCtx.unknownVarsText.clear();
   bodyCtx.unknownFuncsText.clear();
-  if (!checkUnevaluatedCallShapes(bodyCtx, *out)) {
+  if (!checkUnevaluatedCallShapes(bodyCtx, *out, nullptr)) {
     if (bodyCtx.errorText.empty()) {
       bodyCtx.fail(STR_FAILED_TO_PARSE_USER_FUNCTION_BODY);
     }
@@ -9401,8 +9421,8 @@ bool identIsBoundBodyParam(const smartmath_internal::EvalContext& ctx, const std
 
 MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::unique_ptr<Expr>& out) {
   // Single-child towers (abs(...), ((...)), iif(1, ..., 0), a[a[...]]) and multi-arg
-  // Call spines whose extra arguments are simple atoms (pow(pow(...), 0)) are parsed
-  // on a heap vector. Wide extra arguments, infix, and slices rewind to recursive descent.
+  // Call spines, including wide extra arguments and unused iif arms, are parsed on a
+  // heap vector. Infix, slices, and a failed extra-arg tower still rewind to recursive descent.
   // Depth matches the simultaneous parseExpression peak: the caller's parseExpression already
   // counted this level; each further wrapper counts one; a bare literal leaf does not, so a
   // tower of exactly maxDepth wrappers succeeds (Basic nest cap) and maxDepth+1 fails.
@@ -9446,13 +9466,14 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
     return NestTowerStatus::NotTower;
   };
 
-  enum class FrameKind { Call, Paren, Index, Iif };
+  enum class FrameKind { Call, CallExtra, Paren, Index };
   struct Frame {
     FrameKind kind = FrameKind::Call;
     std::string name;
     BuiltinFunctionId builtin = BuiltinFunctionId::Count;
-    std::unique_ptr<Expr> cond;
     std::unique_ptr<Expr> base;
+    std::unique_ptr<Expr> firstArg;
+    std::vector<std::unique_ptr<Expr>> extras;
   };
   std::vector<Frame> frames;
 
@@ -9505,9 +9526,36 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
     return c == ')' || c == ']' || c == ',' || c == '\0' || c == ';';
   };
 
+  enum class TowerClose { Ok, Error, NotTower };
+  const auto finishTowerParen = [&]() -> TowerClose {
+    if (*ctx.p == ')') {
+      ++ctx.p;
+      --ctx.parenGroupDepth;
+      return TowerClose::Ok;
+    }
+    if (*ctx.p == '\0' || *ctx.p == ']' || *ctx.p == '}') {
+      ctx.failMissingClosingParenLike();
+      return TowerClose::Error;
+    }
+    return TowerClose::NotTower;
+  };
+  const auto makeTowerCall = [](Frame& fr, std::unique_ptr<Expr> firstArg) {
+    std::vector<std::unique_ptr<Expr>> args;
+    args.reserve(1U + fr.extras.size());
+    args.push_back(std::move(firstArg));
+    for (auto& extra : fr.extras) {
+      args.push_back(std::move(extra));
+    }
+    return makeCallExpr(std::move(fr.name), fr.builtin, std::move(args));
+  };
+
   bool hardError = false;
-  bool abandonTower = false;
-  while (!hardError && !abandonTower) {
+  std::unique_ptr<Expr> leaf;
+  // Wide extra args restart the open/leaf/close cycle on the heap.
+  for (;;) {
+  hardError = false;
+  bool reopenOpen = false;
+  while (!hardError) {
     skipSpaces(ctx.p);
     if (*ctx.p == '(') {
       const char* const open = ctx.p;
@@ -9573,32 +9621,6 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
           break;
         }
       }
-      if (*after == '(' && ident == STR_IIF) {
-        ctx.p = after + 1;
-        ++ctx.parenGroupDepth;
-        std::unique_ptr<Expr> cond;
-        if (!parseSimpleAtom(cond)) {
-          abandonTower = true;
-          break;
-        }
-        skipSpaces(ctx.p);
-        if (*ctx.p != ',') {
-          abandonTower = true;
-          break;
-        }
-        ++ctx.p;
-        if (!frames.empty() && !pushNestedDepth()) {
-          hardError = true;
-          break;
-        }
-        Frame fr;
-        fr.kind = FrameKind::Iif;
-        fr.name = std::move(ident);
-        fr.builtin = BuiltinFunctionId::Iif;
-        fr.cond = std::move(cond);
-        frames.push_back(std::move(fr));
-        continue;
-      }
       if (*after == '(') {
         ctx.p = after + 1;
         if (!frames.empty() && !pushNestedDepth()) {
@@ -9650,15 +9672,11 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
     restoreDepth();
     return NestTowerStatus::Error;
   }
-  if (abandonTower) {
-    return abandonAsOrdinaryParse();
-  }
   if (frames.empty()) {
     restoreCursor();
     return NestTowerStatus::NotTower;
   }
 
-  std::unique_ptr<Expr> leaf;
   {
     const char* const leafStart = ctx.p;
     std::unique_ptr<Expr> simple;
@@ -9687,86 +9705,97 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
       }
       leaf = parseTowerLeaf();
     }
-  }
-  if (ctx.parseError || !leaf) {
-    return abandonAsOrdinaryParse();
+    if (ctx.parseError || !leaf) {
+      return abandonAsOrdinaryParse();
+    }
   }
 
-  for (std::size_t i = frames.size(); i-- > 0;) {
+  while (!frames.empty()) {
     skipSpaces(ctx.p);
-    Frame& fr = frames[i];
+    Frame& fr = frames.back();
     if (fr.kind == FrameKind::Paren) {
       if (*ctx.p == ',') {
         restoreCursor();
         return NestTowerStatus::NotTower;
       }
-      if (*ctx.p != ')') {
-        // First available error: the closer is already missing. Do not rewind into
-        // ordinary parse, which can hit the nest cap before reporting the closer.
-        if (*ctx.p == '\0' || *ctx.p == ']' || *ctx.p == '}') {
-          ctx.failMissingClosingParenLike();
-          restoreDepth();
-          return NestTowerStatus::Error;
-        }
+      // First available error: the closer is already missing. Do not rewind into
+      // ordinary parse, which can hit the nest cap before reporting the closer.
+      const TowerClose closed = finishTowerParen();
+      if (closed == TowerClose::Error) {
+        restoreDepth();
+        return NestTowerStatus::Error;
+      }
+      if (closed != TowerClose::Ok) {
         restoreCursor();
         return NestTowerStatus::NotTower;
       }
-      ++ctx.p;
-      --ctx.parenGroupDepth;
+      frames.pop_back();
+      continue;
+    }
+    if (fr.kind == FrameKind::CallExtra) {
+      if (frames.size() < 2 || frames[frames.size() - 2].kind != FrameKind::Call) {
+        restoreCursor();
+        return NestTowerStatus::NotTower;
+      }
+      frames[frames.size() - 2].extras.push_back(std::move(leaf));
+      frames.pop_back();
       continue;
     }
     if (fr.kind == FrameKind::Call) {
-      if (*ctx.p == ',') {
-        std::vector<std::unique_ptr<Expr>> extraArgs;
+      if (*ctx.p == ',' || !fr.extras.empty()) {
+        if (fr.firstArg == nullptr) {
+          fr.firstArg = std::move(leaf);
+        }
         while (*ctx.p == ',') {
           ++ctx.p;
-          std::unique_ptr<Expr> extra;
-          if (!parseSimpleAtom(extra)) {
-            restoreCursor();
-            return NestTowerStatus::NotTower;
-          }
-          extraArgs.push_back(std::move(extra));
           skipSpaces(ctx.p);
-        }
-        if (*ctx.p != ')') {
-          if (*ctx.p == '\0' || *ctx.p == ']' || *ctx.p == '}') {
-            ctx.failMissingClosingParenLike();
+          std::unique_ptr<Expr> extra;
+          const char* const extraStart = ctx.p;
+          if (parseSimpleAtom(extra)) {
+            skipSpaces(ctx.p);
+            if (closerAfterAtom(*ctx.p)) {
+              fr.extras.push_back(std::move(extra));
+              continue;
+            }
+          }
+          if (ctx.parseError) {
             restoreDepth();
             return NestTowerStatus::Error;
           }
-          restoreCursor();
-          return NestTowerStatus::NotTower;
+          ctx.p = extraStart;
+          Frame extraFr;
+          extraFr.kind = FrameKind::CallExtra;
+          frames.push_back(std::move(extraFr));
+          reopenOpen = true;
+          break;
         }
-        ++ctx.p;
-        --ctx.parenGroupDepth;
-        auto call = std::make_unique<Expr>();
-        call->tag = Expr::Tag::Call;
-        call->name = std::move(fr.name);
-        call->builtinFunctionId = fr.builtin;
-        call->elements.push_back(std::move(leaf));
-        for (auto& extra : extraArgs) {
-          call->elements.push_back(std::move(extra));
+        if (reopenOpen) {
+          break;
         }
-        leaf = std::move(call);
-        continue;
-      }
-      if (*ctx.p != ')') {
-        if (*ctx.p == '\0' || *ctx.p == ']' || *ctx.p == '}') {
-          ctx.failMissingClosingParenLike();
+        const TowerClose closed = finishTowerParen();
+        if (closed == TowerClose::Error) {
           restoreDepth();
           return NestTowerStatus::Error;
         }
+        if (closed != TowerClose::Ok) {
+          restoreCursor();
+          return NestTowerStatus::NotTower;
+        }
+        leaf = makeTowerCall(fr, std::move(fr.firstArg));
+        frames.pop_back();
+        continue;
+      }
+      const TowerClose closed = finishTowerParen();
+      if (closed == TowerClose::Error) {
+        restoreDepth();
+        return NestTowerStatus::Error;
+      }
+      if (closed != TowerClose::Ok) {
         restoreCursor();
         return NestTowerStatus::NotTower;
       }
-      ++ctx.p;
-      --ctx.parenGroupDepth;
-      auto call = std::make_unique<Expr>();
-      call->tag = Expr::Tag::Call;
-      call->name = std::move(fr.name);
-      call->builtinFunctionId = fr.builtin;
-      call->elements.push_back(std::move(leaf));
-      leaf = std::move(call);
+      leaf = makeTowerCall(fr, std::move(leaf));
+      frames.pop_back();
       continue;
     }
     if (fr.kind == FrameKind::Index) {
@@ -9781,43 +9810,18 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
       }
       ++ctx.p;
       ctx.leaveArrayIndexBracket();
-      auto w = std::make_unique<Expr>();
-      w->tag = Expr::Tag::Index;
-      w->left = std::move(fr.base);
-      w->right = std::move(leaf);
-      leaf = std::move(w);
+      leaf = makeIndexExpr(std::move(fr.base), std::move(leaf));
+      frames.pop_back();
       continue;
     }
-    if (*ctx.p != ',') {
-      restoreCursor();
-      return NestTowerStatus::NotTower;
-    }
-    ++ctx.p;
-    std::unique_ptr<Expr> elseAtom;
-    if (!parseSimpleAtom(elseAtom)) {
-      restoreCursor();
-      return NestTowerStatus::NotTower;
-    }
-    skipSpaces(ctx.p);
-    if (*ctx.p != ')') {
-      if (*ctx.p == '\0' || *ctx.p == ']' || *ctx.p == '}') {
-        ctx.failMissingClosingParenLike();
-        restoreDepth();
-        return NestTowerStatus::Error;
-      }
-      restoreCursor();
-      return NestTowerStatus::NotTower;
-    }
-    ++ctx.p;
-    --ctx.parenGroupDepth;
-    auto call = std::make_unique<Expr>();
-    call->tag = Expr::Tag::Call;
-    call->name = fr.name.empty() ? std::string(STR_IIF) : std::move(fr.name);
-    call->builtinFunctionId = BuiltinFunctionId::Iif;
-    call->elements.push_back(std::move(fr.cond));
-    call->elements.push_back(std::move(leaf));
-    call->elements.push_back(std::move(elseAtom));
-    leaf = std::move(call);
+    ctx.fail(ParseErrorId::InternalEvalError);
+    restoreDepth();
+    return NestTowerStatus::Error;
+  }
+  if (reopenOpen) {
+    continue;
+  }
+  break;
   }
 
   restoreDepth();
@@ -10253,13 +10257,10 @@ std::unique_ptr<MathParser::Expr> MathParser::parseIsInstanceCall(EvalContext& c
   auto typeExpr = std::make_unique<Expr>();
   typeExpr->tag = Expr::Tag::TypeName;
   typeExpr->name = std::move(typeName);
-  auto call = std::make_unique<Expr>();
-  call->tag = Expr::Tag::Call;
-  call->name = fnName;
-  call->builtinFunctionId = BuiltinFunctionId::IsInstance;
-  call->elements.push_back(std::move(value));
-  call->elements.push_back(std::move(typeExpr));
-  return call;
+  std::vector<std::unique_ptr<Expr>> args;
+  args.push_back(std::move(value));
+  args.push_back(std::move(typeExpr));
+  return makeCallExpr(fnName, BuiltinFunctionId::IsInstance, std::move(args));
 }
 
 bool identIsBoundBodyParam(const smartmath_internal::EvalContext& ctx, const std::string& ident) {
@@ -10349,15 +10350,9 @@ std::unique_ptr<MathParser::Expr> MathParser::parsePrimaryIdentifierOrCall(EvalC
     return nullptr;
   }
   ++ctx.p;
-  auto call = std::make_unique<Expr>();
-  call->tag = Expr::Tag::Call;
-  call->name = std::move(ident);
   BuiltinFunctionId id = BuiltinFunctionId::Count;
-  if (tryGetBuiltinFunctionId(call->name, id)) {
-    call->builtinFunctionId = id;
-  }
-  call->elements = std::move(args);
-  return call;
+  tryGetBuiltinFunctionId(ident, id);
+  return makeCallExpr(std::move(ident), id, std::move(args));
 }
 
 std::unique_ptr<MathParser::Expr> MathParser::parseOneBracket(EvalContext& ctx, std::unique_ptr<Expr> base) {
@@ -10414,11 +10409,7 @@ std::unique_ptr<MathParser::Expr> MathParser::parseOneBracket(EvalContext& ctx, 
     } else if (*ctx.p == ']') {
       ++ctx.p;
       ctx.leaveArrayIndexBracket();
-      auto w = std::make_unique<Expr>();
-      w->tag = Expr::Tag::Index;
-      w->left = std::move(base);
-      w->right = std::move(startExpr);
-      return w;
+      return makeIndexExpr(std::move(base), std::move(startExpr));
     } else {
       ctx.leaveArrayIndexBracket();
       ctx.failMissingClosingBracketAfterIndex();
@@ -10907,20 +10898,16 @@ bool MathParser::tryAppendTrailingFormatterSugarStatement(
   if (!sugarOk) {
     return true;
   }
-  auto callExpr = std::make_unique<Expr>();
-  callExpr->tag = Expr::Tag::Call;
-  callExpr->name = ident;
   BuiltinFunctionId id = BuiltinFunctionId::Count;
-  if (tryGetBuiltinFunctionId(callExpr->name, id)) {
-    callExpr->builtinFunctionId = id;
-  }
+  tryGetBuiltinFunctionId(ident, id);
   auto ansExpr = std::make_unique<Expr>();
   ansExpr->tag = Expr::Tag::Variable;
   ansExpr->name = STR_ANS;
-  callExpr->elements.emplace_back(std::move(ansExpr));
+  std::vector<std::unique_ptr<Expr>> args;
+  args.emplace_back(std::move(ansExpr));
   AstStatement st;
   st.kind = AstStatement::Kind::Expr;
-  st.expr = std::move(callExpr);
+  st.expr = makeCallExpr(ident, id, std::move(args));
   out.emplace_back(std::move(st));
   ctx.p = sugarEnd;
   handled = true;
@@ -11319,28 +11306,32 @@ MathParser::EvalValue MathParser::evalSmIntBinaryOp(
   return out;
 }
 
+struct OsRecursionGuard {
+  EvalContext& ctx;
+  bool armed = false;
+  explicit OsRecursionGuard(EvalContext& c) : ctx(c) {
+    if (ctx.osEvalRecursion >= kMaxOsEvalRecursion) {
+      ctx.failMaxEvaluationDepth();
+      return;
+    }
+    ++ctx.osEvalRecursion;
+    armed = true;
+  }
+  ~OsRecursionGuard() {
+    if (armed) {
+      --ctx.osEvalRecursion;
+    }
+  }
+  OsRecursionGuard(const OsRecursionGuard&) = delete;
+  OsRecursionGuard& operator=(const OsRecursionGuard&) = delete;
+};
+
 MathParser::EvalValue MathParser::evalExprScalar(
     const Expr& e,
     EvalContext& ctx,
     const std::unordered_map<std::string, EvalValue>* scopedVars) {
   // Same fixed OS-recursion ceiling as evalExpr (scalar-only programs skip evalExpr).
-  struct OsRecursionGuard {
-    EvalContext& ctx;
-    bool armed = false;
-    explicit OsRecursionGuard(EvalContext& c) : ctx(c) {
-      if (ctx.osEvalRecursion >= kMaxOsEvalRecursion) {
-        ctx.failMaxEvaluationDepth();
-        return;
-      }
-      ++ctx.osEvalRecursion;
-      armed = true;
-    }
-    ~OsRecursionGuard() {
-      if (armed) {
-        --ctx.osEvalRecursion;
-      }
-    }
-  } osGuard{ctx};
+  OsRecursionGuard osGuard{ctx};
   if (!osGuard.armed) {
     return makeScalar(0);
   }
@@ -11508,7 +11499,135 @@ MathParser::EvalValue MathParser::evalExprScalar(
   }
 }
 
-bool MathParser::checkUnevaluatedCallShapes(EvalContext& ctx, const Expr& e) const {
+namespace {
+
+struct UnevalShape {
+  bool expandArgs = false;
+  bool expandCountUnknown = false;
+  bool isArray = false;
+  std::size_t arrayLen = 0;
+};
+
+UnevalShape unevalShapeFromValue(const EvalValue& v) {
+  UnevalShape s;
+  s.expandArgs = v.hasExpandArgs();
+  s.expandCountUnknown = v.hasExpandCountUnknown();
+  if (v.kind == ValueKind::Array) {
+    s.isArray = true;
+    s.arrayLen = v.arr.size();
+  }
+  return s;
+}
+
+bool unevalFlattenCount(const UnevalShape& s, std::size_t& count) {
+  if (s.expandCountUnknown) {
+    return false;
+  }
+  count = s.isArray ? s.arrayLen : 1u;
+  return true;
+}
+
+bool unevalCallArgExpandedCount(const UnevalShape& s, std::size_t& count) {
+  if (!s.expandArgs) {
+    count = 1u;
+    return true;
+  }
+  if (s.expandCountUnknown) {
+    return false;
+  }
+  if (s.isArray) {
+    count = (s.arrayLen == 0u) ? 1u : s.arrayLen;
+    return true;
+  }
+  count = 1u;
+  return true;
+}
+
+UnevalShape unevalUnpackShape(const std::vector<UnevalShape>& args) {
+  UnevalShape out;
+  out.expandArgs = true;
+  bool countUnknown = args.empty();
+  std::size_t flat = 0;
+  for (const UnevalShape& arg : args) {
+    std::size_t n = 0;
+    if (!unevalFlattenCount(arg, n)) {
+      countUnknown = true;
+      break;
+    }
+    flat += n;
+  }
+  if (countUnknown) {
+    out.expandCountUnknown = true;
+    return out;
+  }
+  if (args.size() == 1u) {
+    if (args[0].isArray && args[0].arrayLen == 1u) {
+      return out;
+    }
+    out.isArray = args[0].isArray;
+    out.arrayLen = args[0].arrayLen;
+    return out;
+  }
+  if (flat == 0u) {
+    out.isArray = true;
+    out.arrayLen = 0u;
+  } else if (flat > 1u) {
+    out.isArray = true;
+    out.arrayLen = flat;
+  }
+  return out;
+}
+
+} // namespace
+
+bool MathParser::exprMayYieldExpandArgs(
+    const Expr& e,
+    const std::unordered_map<std::string, EvalValue>* scopedVars) const {
+  // Same sole-iif rule as Basic: evaluate only when the argument can be unpack-formed.
+  switch (e.tag) {
+    case Expr::Tag::Literal:
+    case Expr::Tag::TypeName:
+      return false;
+    case Expr::Tag::Variable: {
+      EvalValue resolved;
+      if (tryResolveVariableValue(e, scopedVars, resolved)) {
+        return true;
+      }
+      return !isReservedConstantIdent(e.name);
+    }
+    case Expr::Tag::Unary:
+      return false;
+    case Expr::Tag::Binary:
+      return e.left ? exprMayYieldExpandArgs(*e.left, scopedVars) : false;
+    case Expr::Tag::PostfixPercent:
+      return e.child ? exprMayYieldExpandArgs(*e.child, scopedVars) : false;
+    case Expr::Tag::ArrayOrParens:
+      if (e.elements.size() != 1u || !e.elements[0]) {
+        return false;
+      }
+      return exprMayYieldExpandArgs(*e.elements[0], scopedVars);
+    case Expr::Tag::Call:
+      if (e.builtinFunctionId == BuiltinFunctionId::Unpack ||
+          e.builtinFunctionId == BuiltinFunctionId::Iif) {
+        return true;
+      }
+      if (e.builtinFunctionId != BuiltinFunctionId::Count) {
+        return false;
+      }
+      return true;
+    case Expr::Tag::Index:
+    case Expr::Tag::Slice:
+    case Expr::Tag::FunctionRef:
+      return true;
+    default:
+      return true;
+  }
+}
+
+bool MathParser::checkUnevaluatedCallShapes(
+    EvalContext& ctx,
+    const Expr& e,
+    const std::unordered_map<std::string, EvalValue>* scopedVars) const {
   // Explicit heap stack: an unevaluated iif arm can be a deep tower (/analyze, host stack).
   // Soft-cap slots mirror Basic unselected-arm EXPR nest charging.
   struct Item {
@@ -11530,7 +11649,26 @@ bool MathParser::checkUnevaluatedCallShapes(EvalContext& ctx, const Expr& e) con
   };
   const int savedDepth = ctx.evalDepth;
   std::vector<Item> stack;
+  std::unordered_map<const Expr*, UnevalShape> shapes;
   stack.push_back(Item{&e, false, false});
+  const auto childShape = [&](const Expr* child) -> UnevalShape {
+    if (child == nullptr) {
+      return UnevalShape{};
+    }
+    const auto it = shapes.find(child);
+    return (it == shapes.end()) ? UnevalShape{} : it->second;
+  };
+  const auto knownExpandedArgc = [&](const Expr& call, std::size_t& argc) -> bool {
+    argc = 0;
+    for (const auto& ch : call.elements) {
+      std::size_t n = 0;
+      if (!unevalCallArgExpandedCount(childShape(ch.get()), n)) {
+        return false;
+      }
+      argc += n;
+    }
+    return true;
+  };
   while (!stack.empty()) {
     Item& top = stack.back();
     const Expr* cur = top.expr;
@@ -11561,15 +11699,58 @@ bool MathParser::checkUnevaluatedCallShapes(EvalContext& ctx, const Expr& e) con
       }
       continue;
     }
-    bool directUnpack = false;
-    if (cur->tag == Expr::Tag::Call) {
+    UnevalShape shape;
+    if (cur->tag == Expr::Tag::Variable) {
+      EvalValue resolved;
+      if (tryResolveVariableValue(*cur, scopedVars, resolved)) {
+        shape = unevalShapeFromValue(resolved);
+      } else if (!isReservedConstantIdent(cur->name)) {
+        shape.expandCountUnknown = true;
+      }
+    } else if (cur->tag == Expr::Tag::Unary && cur->unaryOp == '+' && cur->child) {
+      shape = childShape(cur->child.get());
+    } else if (cur->tag == Expr::Tag::ArrayOrParens) {
+      if (cur->elements.size() == 1u && cur->elements[0]) {
+        shape = childShape(cur->elements[0].get());
+      } else {
+        shape.isArray = true;
+        bool flatKnown = true;
+        std::size_t flat = 0;
+        for (const auto& ch : cur->elements) {
+          std::size_t n = 0;
+          if (!ch || !unevalFlattenCount(childShape(ch.get()), n)) {
+            flatKnown = false;
+            break;
+          }
+          flat += n;
+        }
+        if (!flatKnown) {
+          shape.expandCountUnknown = true;
+        } else {
+          shape.arrayLen = flat;
+        }
+      }
+    } else if (cur->tag == Expr::Tag::Call && cur->builtinFunctionId == BuiltinFunctionId::Unpack) {
+      std::vector<UnevalShape> argShapes;
+      argShapes.reserve(cur->elements.size());
       for (const auto& ch : cur->elements) {
-        if (ch && ch->tag == Expr::Tag::Call && ch->builtinFunctionId == BuiltinFunctionId::Unpack) {
-          directUnpack = true;
-          break;
+        argShapes.push_back(childShape(ch.get()));
+      }
+      shape = unevalUnpackShape(argShapes);
+    } else if (cur->tag == Expr::Tag::Call && cur->builtinFunctionId == BuiltinFunctionId::Iif) {
+      if (cur->elements.size() == 3u) {
+        const UnevalShape trueArm = childShape(cur->elements[1].get());
+        const UnevalShape falseArm = childShape(cur->elements[2].get());
+        if (trueArm.expandArgs || falseArm.expandArgs || trueArm.expandCountUnknown ||
+            falseArm.expandCountUnknown) {
+          shape.expandArgs = true;
+          shape.expandCountUnknown = true;
         }
       }
     }
+    std::size_t expandedArgc = cur->elements.size();
+    const bool argcKnown =
+        (cur->tag != Expr::Tag::Call) || knownExpandedArgc(*cur, expandedArgc);
     const bool charged = top.chargedDepth;
     stack.pop_back();
     if (charged) {
@@ -11579,7 +11760,38 @@ bool MathParser::checkUnevaluatedCallShapes(EvalContext& ctx, const Expr& e) con
       ctx.evalDepth = savedDepth;
       return false;
     }
-    if (cur->tag != Expr::Tag::Call || directUnpack) {
+    shapes[cur] = shape;
+    if (cur->tag != Expr::Tag::Call) {
+      continue;
+    }
+    if (cur->builtinFunctionId == BuiltinFunctionId::Iif) {
+      if (cur->elements.size() == 1u) {
+        const UnevalShape sole = childShape(cur->elements[0].get());
+        if (sole.expandCountUnknown) {
+          continue;
+        }
+        std::size_t soleCount = 1u;
+        if (unevalCallArgExpandedCount(sole, soleCount)) {
+          if (soleCount != 3u &&
+              !validateCallArity(ctx, getFunctionName(BuiltinFunctionId::Iif), 3, 3, soleCount)) {
+            ctx.evalDepth = savedDepth;
+            return false;
+          }
+        } else if (!sole.expandArgs &&
+                   !validateCallArity(ctx, getFunctionName(BuiltinFunctionId::Iif), 3, 3, 1)) {
+          ctx.evalDepth = savedDepth;
+          return false;
+        }
+        continue;
+      }
+      if (!validateCallArity(
+              ctx, getFunctionName(BuiltinFunctionId::Iif), 3, 3, cur->elements.size())) {
+        ctx.evalDepth = savedDepth;
+        return false;
+      }
+      continue;
+    }
+    if (!argcKnown) {
       continue;
     }
     if (cur->builtinFunctionId != BuiltinFunctionId::Count) {
@@ -11589,7 +11801,7 @@ bool MathParser::checkUnevaluatedCallShapes(EvalContext& ctx, const Expr& e) con
         continue;
       }
       if (!validateCallArity(
-              ctx, getFunctionName(cur->builtinFunctionId), minArgs, maxArgs, cur->elements.size())) {
+              ctx, getFunctionName(cur->builtinFunctionId), minArgs, maxArgs, expandedArgc)) {
         ctx.evalDepth = savedDepth;
         return false;
       }
@@ -11599,7 +11811,7 @@ bool MathParser::checkUnevaluatedCallShapes(EvalContext& ctx, const Expr& e) con
     if (!uf) {
       continue;
     }
-    if (uf->params.size() != cur->elements.size()) {
+    if (uf->params.size() != expandedArgc) {
       pointParseCursorAtName(ctx, cur->name);
       ctx.failCall(CallErrorId::ExactCount, cur->name, uf->params.size());
       ctx.evalDepth = savedDepth;
@@ -11608,6 +11820,21 @@ bool MathParser::checkUnevaluatedCallShapes(EvalContext& ctx, const Expr& e) con
   }
   ctx.evalDepth = savedDepth;
   return !ctx.parseError;
+}
+
+static bool tryUnwrapSingleExpandArg(EvalContext& ctx, EvalValue& value, const std::string& fnName) {
+  if (!value.hasExpandArgs()) {
+    return true;
+  }
+  const std::size_t nItems = (value.kind == ValueKind::Array) ? value.arr.size() : 1u;
+  if (nItems != 1u) {
+    ctx.failCall(CallErrorId::ExactCount, fnName, 2);
+    return false;
+  }
+  if (value.kind == ValueKind::Array) {
+    value = scalarFromArrayAt(value, 0);
+  }
+  return true;
 }
 
 MathParser::EvalValue MathParser::evalIsInstance(
@@ -11623,40 +11850,12 @@ MathParser::EvalValue MathParser::evalIsInstance(
   if (ctx.parseError) {
     return value;
   }
-  if (value.hasExpandArgs()) {
-    const std::size_t nItems = (value.kind == ValueKind::Array) ? value.arr.size() : 1u;
-    if (nItems != 1u) {
-      ctx.failCall(CallErrorId::ExactCount, getFunctionName(BuiltinFunctionId::IsInstance), 2);
-      return makeScalar(0);
-    }
-    if (value.kind == ValueKind::Array) {
-      value = scalarFromArrayAt(value, 0);
-    }
+  if (!tryUnwrapSingleExpandArg(ctx, value, getFunctionName(BuiltinFunctionId::IsInstance))) {
+    return makeScalar(0);
   }
   const bool match = valueIsInstanceOfType(
       value, e.elements[1]->name, getSupportComplexNumbers(), getSupportTimeValues());
   return makeScalarInt(match ? 1 : 0);
-}
-
-MathParser::EvalValue MathParser::evalIif(
-    EvalContext& ctx,
-    const Expr& e,
-    const std::unordered_map<std::string, EvalValue>* scopedVars) {
-  if (e.elements.size() != 3 || !e.elements[0] || !e.elements[1] || !e.elements[2]) {
-    ctx.failCall(CallErrorId::ExactCount, getFunctionName(BuiltinFunctionId::Iif), 3);
-    return makeScalar(0);
-  }
-  EvalValue cond = evalExpr(*e.elements[0], ctx, scopedVars);
-  if (ctx.parseError) {
-    return cond;
-  }
-  const bool takeTrue = isTruthy(cond);
-  const Expr& other = takeTrue ? *e.elements[2] : *e.elements[1];
-  const Expr& selected = takeTrue ? *e.elements[1] : *e.elements[2];
-  if (!checkUnevaluatedCallShapes(ctx, other)) {
-    return makeScalar(0);
-  }
-  return evalExpr(selected, ctx, scopedVars);
 }
 
 static bool exprContinuesNestSpine(const smartmath_internal::Expr& e) {
@@ -11674,6 +11873,69 @@ static bool exprContinuesNestSpine(const smartmath_internal::Expr& e) {
     return true;
   }
   return false;
+}
+
+static bool exprUsesNestSpine(const smartmath_internal::Expr& e) {
+  if (e.tag == smartmath_internal::Expr::Tag::Unary && e.child) {
+    return true;
+  }
+  if (e.tag == smartmath_internal::Expr::Tag::Index && e.left && e.right) {
+    return true;
+  }
+  if (e.tag != smartmath_internal::Expr::Tag::Call || e.elements.empty() || !e.elements[0]) {
+    return false;
+  }
+  if (e.builtinFunctionId == BuiltinFunctionId::Iif) {
+    return e.elements.size() == 1 || e.elements.size() == 3;
+  }
+  if (e.elements.size() == 1) {
+    return true;
+  }
+  if (e.builtinFunctionId == BuiltinFunctionId::IsInstance) {
+    return false;
+  }
+  return e.builtinFunctionId == BuiltinFunctionId::Unpack || exprContinuesNestSpine(*e.elements[0]);
+}
+
+static bool tryClassifyIndexValue(EvalContext& ctx, const EvalValue& idxv, SmInt& idx) {
+  if (idxv.kind != ValueKind::Scalar) {
+    ctx.fail(ParseErrorId::ArrayIndexMustBeScalar);
+    return false;
+  }
+  const ArrayIndexIntKind idxKind = classifyArrayIndexInt(idxv.scalarValue, idx);
+  if (idxKind != ArrayIndexIntKind::Ok) {
+    ctx.fail(idxKind == ArrayIndexIntKind::OutOfSignedRange
+                 ? ParseErrorId::ArrayIndexOutOfRange
+                 : ParseErrorId::ArrayIndexMustBeInteger);
+    return false;
+  }
+  return true;
+}
+
+static bool tryResolveIndexedArray(EvalContext& ctx, const EvalValue& base, SmInt idx, SmInt& realIdx) {
+  if (base.kind != ValueKind::Array) {
+    ctx.fail(ParseErrorId::IndexingRequiresArray);
+    return false;
+  }
+  if (!tryResolveArrayIndex(static_cast<SmInt>(base.arr.size()), idx, realIdx)) {
+    ctx.fail(ParseErrorId::ArrayIndexOutOfRange);
+    return false;
+  }
+  return true;
+}
+
+static bool tryResolveIndexValue(
+    EvalContext& ctx, const EvalValue& base, const EvalValue& idxv, EvalValue& out) {
+  SmInt idx = 0;
+  if (!tryClassifyIndexValue(ctx, idxv, idx)) {
+    return false;
+  }
+  SmInt realIdx = 0;
+  if (!tryResolveIndexedArray(ctx, base, idx, realIdx)) {
+    return false;
+  }
+  out = scalarFromArrayAt(base, static_cast<std::size_t>(realIdx));
+  return true;
 }
 
 bool MathParser::snapshotIndexBase(
@@ -11710,10 +11972,10 @@ MathParser::EvalValue MathParser::evalNestSpine(
     const Expr& root,
     EvalContext& ctx,
     const std::unordered_map<std::string, EvalValue>* scopedVars) {
-  // Unary, single-arg builtin calls, multi-arg Call first-arg spines, iif, and index
-  // towers share one heap walk. User-function calls are not charged here:
-  // evalUserFunctionCall already counts them, so f(x)=abs(g(x)) stays one soft-cap
-  // slot per hop (Basic UDF nest).
+  // Unary, Call, iif, and index towers share one heap walk. Nested extra-arg and
+  // iif-condition spines stay on a resume stack so unpack(1, iif(...), 20) cannot
+  // OS-recurse. User-function calls are not charged here: evalUserFunctionCall
+  // already counts them, so f(x)=abs(g(x)) stays one soft-cap slot per hop.
   const int savedDepth = ctx.evalDepth;
   int localDepth = savedDepth;
   const auto charge = [&]() -> bool {
@@ -11731,183 +11993,355 @@ MathParser::EvalValue MathParser::evalNestSpine(
     bool indexBaseReady = false;
     EvalValue indexBase;
   };
-  std::vector<SpineStep> steps;
-  const Expr* cur = &root;
-  while (cur != nullptr) {
-    if (cur->tag == Expr::Tag::Unary && cur->child) {
-      if (!charge()) {
-        restoreDepth();
-        return makeScalar(0);
-      }
-      steps.push_back(SpineStep{cur, false, {}});
-      const Expr* next = cur->child.get();
-      if (next == nullptr) {
-        restoreDepth();
-        ctx.fail(ParseErrorId::InternalEvalError);
-        return makeScalar(0);
-      }
-      cur = next;
-      continue;
-    }
-    if (cur->tag == Expr::Tag::Call && cur->builtinFunctionId == BuiltinFunctionId::Iif &&
-        cur->elements.size() == 3 && cur->elements[0] && cur->elements[1] && cur->elements[2]) {
-      if (!charge()) {
-        restoreDepth();
-        return makeScalar(0);
-      }
-      ctx.evalDepth = localDepth;
-      EvalValue cond = evalExpr(*cur->elements[0], ctx, scopedVars);
-      if (ctx.parseError) {
-        restoreDepth();
-        return cond;
-      }
-      const bool takeTrue = isTruthy(cond);
-      const Expr& other = takeTrue ? *cur->elements[2] : *cur->elements[1];
-      const Expr& selected = takeTrue ? *cur->elements[1] : *cur->elements[2];
-      if (!checkUnevaluatedCallShapes(ctx, other)) {
-        restoreDepth();
-        return makeScalar(0);
-      }
-      cur = &selected;
-      continue;
-    }
-    // Single-arg Calls, or multi-arg Calls whose first arg continues a nest spine
-    // (e.g. pow(pow(...), c)). iif is handled above. isinstance and flat multi-arg
-    // Calls stay on the ordinary evalExpr Call path.
-    if (cur->tag == Expr::Tag::Call && !cur->elements.empty() && cur->elements[0] &&
-        !(cur->builtinFunctionId == BuiltinFunctionId::Iif && cur->elements.size() == 3) &&
-        !(cur->builtinFunctionId == BuiltinFunctionId::IsInstance) &&
-        (cur->elements.size() == 1 || exprContinuesNestSpine(*cur->elements[0]))) {
-      const bool userCall = (cur->builtinFunctionId == BuiltinFunctionId::Count);
-      if (!userCall && !charge()) {
-        restoreDepth();
-        return makeScalar(0);
-      }
-      steps.push_back(SpineStep{cur, false, {}});
-      const Expr* next = cur->elements[0].get();
-      if (next == nullptr) {
-        restoreDepth();
-        ctx.fail(ParseErrorId::InternalEvalError);
-        return makeScalar(0);
-      }
-      cur = next;
-      continue;
-    }
-    if (cur->tag == Expr::Tag::Index && cur->left && cur->right) {
-      if (!charge()) {
-        restoreDepth();
-        return makeScalar(0);
-      }
-      SpineStep indexStep;
-      indexStep.node = cur;
-      ctx.evalDepth = localDepth;
-      if (!snapshotIndexBase(*cur, ctx, scopedVars, indexStep.indexBase)) {
-        restoreDepth();
-        return makeScalar(0);
-      }
-      indexStep.indexBaseReady = true;
-      steps.push_back(std::move(indexStep));
-      const Expr* next = cur->right.get();
-      if (next == nullptr) {
-        restoreDepth();
-        ctx.fail(ParseErrorId::InternalEvalError);
-        return makeScalar(0);
-      }
-      cur = next;
-      continue;
-    }
-    break;
-  }
+  enum class ResumeKind { IifCond, FlatCallArg, ExtraCallArg };
+  enum class UnwindStatus { Finished, Nested, Error };
+  struct Resume {
+    ResumeKind kind = ResumeKind::FlatCallArg;
+    const Expr* node = nullptr;
+    std::size_t argIndex = 0;
+    std::size_t unwindIndex = 0;
+    int localDepth = 0;
+    std::vector<EvalValue> args;
+    std::vector<SpineStep> steps;
+  };
 
-  if (cur == nullptr) {
-    restoreDepth();
+  std::vector<SpineStep> steps;
+  std::vector<Resume> resumes;
+  const Expr* cur = &root;
+  EvalValue spineValue;
+  bool haveSpineValue = false;
+  EvalValue v;
+  bool failed = false;
+
+  const auto failInternal = [&]() {
     ctx.fail(ParseErrorId::InternalEvalError);
-    return makeScalar(0);
-  }
-  ctx.evalDepth = localDepth;
-  EvalValue v = evalExpr(*cur, ctx, scopedVars);
-  if (ctx.parseError) {
+    failed = true;
+  };
+
+  const auto startNested = [&](Resume resume, const Expr& nested) {
+    resume.steps = std::move(steps);
+    resume.localDepth = localDepth;
+    resumes.push_back(std::move(resume));
+    steps.clear();
+    cur = &nested;
+    haveSpineValue = false;
+    ctx.evalDepth = localDepth;
+  };
+
+  const auto applyOneArgIif = [&](EvalValue packed) -> bool {
+    std::vector<EvalValue> args;
+    args.push_back(std::move(packed));
+    normalizeCallArgs(args);
+    if (args.size() != 3) {
+      ctx.failCall(CallErrorId::ExactCount, getFunctionName(BuiltinFunctionId::Iif), 3);
+      return false;
+    }
+    v = isTruthy(args[0]) ? std::move(args[1]) : std::move(args[2]);
+    return true;
+  };
+
+  const auto continueWalkAfterIifCond = [&](const Expr& iifNode, const EvalValue& cond) -> bool {
+    const bool takeTrue = isTruthy(cond);
+    const Expr& other = takeTrue ? *iifNode.elements[2] : *iifNode.elements[1];
+    const Expr& selected = takeTrue ? *iifNode.elements[1] : *iifNode.elements[2];
+    if (!checkUnevaluatedCallShapes(ctx, other, scopedVars)) {
+      return false;
+    }
+    cur = &selected;
+    haveSpineValue = false;
+    return true;
+  };
+
+  const auto finishRemainingArgs = [&](Resume& resume) -> UnwindStatus {
+    while (resume.argIndex < resume.node->elements.size()) {
+      if (!resume.node->elements[resume.argIndex]) {
+        failInternal();
+        return UnwindStatus::Error;
+      }
+      if (exprUsesNestSpine(*resume.node->elements[resume.argIndex])) {
+        const Expr& nested = *resume.node->elements[resume.argIndex];
+        startNested(std::move(resume), nested);
+        return UnwindStatus::Nested;
+      }
+      resume.args.emplace_back(evalExpr(*resume.node->elements[resume.argIndex], ctx, scopedVars));
+      if (ctx.parseError) {
+        return UnwindStatus::Error;
+      }
+      ++resume.argIndex;
+    }
+    const bool userCall = (resume.node->builtinFunctionId == BuiltinFunctionId::Count);
+    ctx.evalDepth = userCall ? savedDepth : localDepth;
+    v = evalFunctionCall(
+        ctx, resume.node->name, std::move(resume.args), resume.node->builtinFunctionId, scopedVars);
+    if (ctx.parseError) {
+      return UnwindStatus::Error;
+    }
+    return UnwindStatus::Finished;
+  };
+
+  const auto unwindFrom = [&](std::size_t fromIndex) -> UnwindStatus {
+    std::size_t unwindIndex = fromIndex;
+    while (unwindIndex > 0) {
+      --unwindIndex;
+      const SpineStep& stepSlot = steps[unwindIndex];
+      const Expr* step = stepSlot.node;
+      if (step == nullptr) {
+        failInternal();
+        return UnwindStatus::Error;
+      }
+      if (step->tag == Expr::Tag::Unary) {
+        if (!applyUnaryOpToValue(ctx, step->unaryOp, v)) {
+          return UnwindStatus::Error;
+        }
+        continue;
+      }
+      if (step->tag == Expr::Tag::Call && step->builtinFunctionId == BuiltinFunctionId::Iif &&
+          step->elements.size() == 1) {
+        if (!applyOneArgIif(std::move(v))) {
+          return UnwindStatus::Error;
+        }
+        continue;
+      }
+      if (step->tag == Expr::Tag::Call) {
+        const bool userCall = (step->builtinFunctionId == BuiltinFunctionId::Count);
+        ctx.evalDepth = userCall ? savedDepth : localDepth;
+        Resume resume;
+        resume.kind = ResumeKind::ExtraCallArg;
+        resume.node = step;
+        resume.argIndex = 1;
+        resume.unwindIndex = unwindIndex;
+        resume.args.reserve(step->elements.size());
+        resume.args.push_back(std::move(v));
+        const UnwindStatus argStatus = finishRemainingArgs(resume);
+        if (argStatus != UnwindStatus::Finished) {
+          return argStatus;
+        }
+        continue;
+      }
+      ctx.evalDepth = localDepth;
+      EvalValue baseStore = stepSlot.indexBase;
+      if (!stepSlot.indexBaseReady) {
+        baseStore = evalExpr(*step->left, ctx, scopedVars);
+        if (ctx.parseError) {
+          return UnwindStatus::Error;
+        }
+      }
+      if (evalHasUnknownNames(ctx)) {
+        return UnwindStatus::Error;
+      }
+      if (!tryResolveIndexValue(ctx, baseStore, v, v)) {
+        return UnwindStatus::Error;
+      }
+    }
+    return UnwindStatus::Finished;
+  };
+
+  for (;;) {
+    while (cur != nullptr) {
+      if (cur->tag == Expr::Tag::Unary && cur->child) {
+        if (!charge()) {
+          restoreDepth();
+          return makeScalar(0);
+        }
+        steps.push_back(SpineStep{cur, false, {}});
+        const Expr* next = cur->child.get();
+        if (next == nullptr) {
+          restoreDepth();
+          ctx.fail(ParseErrorId::InternalEvalError);
+          return makeScalar(0);
+        }
+        cur = next;
+        continue;
+      }
+      if (cur->tag == Expr::Tag::Call && cur->builtinFunctionId == BuiltinFunctionId::Iif &&
+          cur->elements.size() == 1 && cur->elements[0]) {
+        if (!charge()) {
+          restoreDepth();
+          return makeScalar(0);
+        }
+        if (!exprMayYieldExpandArgs(*cur->elements[0], scopedVars)) {
+          ctx.failCall(CallErrorId::ExactCount, getFunctionName(BuiltinFunctionId::Iif), 3);
+          restoreDepth();
+          return makeScalar(0);
+        }
+        steps.push_back(SpineStep{cur, false, {}});
+        cur = cur->elements[0].get();
+        continue;
+      }
+      if (cur->tag == Expr::Tag::Call && cur->builtinFunctionId == BuiltinFunctionId::Iif &&
+          cur->elements.size() == 3 && cur->elements[0] && cur->elements[1] && cur->elements[2]) {
+        if (!charge()) {
+          restoreDepth();
+          return makeScalar(0);
+        }
+        ctx.evalDepth = localDepth;
+        if (exprUsesNestSpine(*cur->elements[0])) {
+          Resume resume;
+          resume.kind = ResumeKind::IifCond;
+          resume.node = cur;
+          startNested(std::move(resume), *cur->elements[0]);
+          continue;
+        }
+        EvalValue cond = evalExpr(*cur->elements[0], ctx, scopedVars);
+        if (ctx.parseError) {
+          restoreDepth();
+          return cond;
+        }
+        if (!continueWalkAfterIifCond(*cur, cond)) {
+          restoreDepth();
+          return makeScalar(0);
+        }
+        continue;
+      }
+      // Single-arg Calls, or multi-arg Calls whose first arg continues a nest spine
+      // (e.g. pow(pow(...), c)). iif is handled above. isinstance stays on evalExpr.
+      if (cur->tag == Expr::Tag::Call && !cur->elements.empty() && cur->elements[0] &&
+          !(cur->builtinFunctionId == BuiltinFunctionId::Iif) &&
+          !(cur->builtinFunctionId == BuiltinFunctionId::IsInstance) &&
+          (cur->elements.size() == 1 || exprContinuesNestSpine(*cur->elements[0]))) {
+        const bool userCall = (cur->builtinFunctionId == BuiltinFunctionId::Count);
+        if (!userCall && !charge()) {
+          restoreDepth();
+          return makeScalar(0);
+        }
+        steps.push_back(SpineStep{cur, false, {}});
+        const Expr* next = cur->elements[0].get();
+        if (next == nullptr) {
+          restoreDepth();
+          ctx.fail(ParseErrorId::InternalEvalError);
+          return makeScalar(0);
+        }
+        cur = next;
+        continue;
+      }
+      // Multi-arg Calls whose first arg is not a spine still heap-evaluate every argument
+      // so unpack(1, iif(...), 20) does not OS-recurse through nested iif.
+      if (cur->tag == Expr::Tag::Call && cur->elements.size() >= 2 &&
+          !(cur->builtinFunctionId == BuiltinFunctionId::Iif) &&
+          !(cur->builtinFunctionId == BuiltinFunctionId::IsInstance)) {
+        const bool userCall = (cur->builtinFunctionId == BuiltinFunctionId::Count);
+        if (!userCall && !charge()) {
+          restoreDepth();
+          return makeScalar(0);
+        }
+        ctx.evalDepth = userCall ? savedDepth : localDepth;
+        Resume resume;
+        resume.kind = ResumeKind::FlatCallArg;
+        resume.node = cur;
+        resume.args.reserve(cur->elements.size());
+        const UnwindStatus argStatus = finishRemainingArgs(resume);
+        if (argStatus == UnwindStatus::Error) {
+          restoreDepth();
+          return makeScalar(0);
+        }
+        if (argStatus == UnwindStatus::Nested) {
+          continue;
+        }
+        spineValue = std::move(v);
+        haveSpineValue = true;
+        break;
+      }
+      if (cur->tag == Expr::Tag::Index && cur->left && cur->right) {
+        if (!charge()) {
+          restoreDepth();
+          return makeScalar(0);
+        }
+        SpineStep indexStep;
+        indexStep.node = cur;
+        ctx.evalDepth = localDepth;
+        if (!snapshotIndexBase(*cur, ctx, scopedVars, indexStep.indexBase)) {
+          restoreDepth();
+          return makeScalar(0);
+        }
+        indexStep.indexBaseReady = true;
+        steps.push_back(std::move(indexStep));
+        const Expr* next = cur->right.get();
+        if (next == nullptr) {
+          restoreDepth();
+          ctx.fail(ParseErrorId::InternalEvalError);
+          return makeScalar(0);
+        }
+        cur = next;
+        continue;
+      }
+      break;
+    }
+
+    if (cur == nullptr && !haveSpineValue) {
+      restoreDepth();
+      ctx.fail(ParseErrorId::InternalEvalError);
+      return makeScalar(0);
+    }
+    ctx.evalDepth = localDepth;
+    v = haveSpineValue ? spineValue : evalExpr(*cur, ctx, scopedVars);
+    if (ctx.parseError) {
+      restoreDepth();
+      return v;
+    }
+
+    const UnwindStatus walked = unwindFrom(steps.size());
+    if (walked == UnwindStatus::Error || failed) {
+      restoreDepth();
+      return makeScalar(0);
+    }
+    if (walked == UnwindStatus::Nested) {
+      continue;
+    }
+
+    bool restartWalk = false;
+    while (!resumes.empty()) {
+      Resume resume = std::move(resumes.back());
+      resumes.pop_back();
+      steps = std::move(resume.steps);
+      localDepth = resume.localDepth;
+      ctx.evalDepth = localDepth;
+      if (resume.node == nullptr) {
+        restoreDepth();
+        ctx.fail(ParseErrorId::InternalEvalError);
+        return makeScalar(0);
+      }
+      if (resume.kind == ResumeKind::IifCond) {
+        if (resume.node->elements.size() != 3 || !resume.node->elements[1] || !resume.node->elements[2]) {
+          restoreDepth();
+          ctx.fail(ParseErrorId::InternalEvalError);
+          return makeScalar(0);
+        }
+        if (!continueWalkAfterIifCond(*resume.node, v)) {
+          restoreDepth();
+          return makeScalar(0);
+        }
+        restartWalk = true;
+        break;
+      }
+      resume.args.push_back(std::move(v));
+      ++resume.argIndex;
+      const UnwindStatus argStatus = finishRemainingArgs(resume);
+      if (argStatus == UnwindStatus::Error || failed) {
+        restoreDepth();
+        return makeScalar(0);
+      }
+      if (argStatus == UnwindStatus::Nested) {
+        restartWalk = true;
+        break;
+      }
+      const std::size_t continueUnwind =
+          (resume.kind == ResumeKind::ExtraCallArg) ? resume.unwindIndex : steps.size();
+      const UnwindStatus unwound = unwindFrom(continueUnwind);
+      if (unwound == UnwindStatus::Error || failed) {
+        restoreDepth();
+        return makeScalar(0);
+      }
+      if (unwound == UnwindStatus::Nested) {
+        restartWalk = true;
+        break;
+      }
+    }
+    if (restartWalk) {
+      continue;
+    }
     restoreDepth();
     return v;
   }
-
-  for (std::size_t i = steps.size(); i-- > 0;) {
-    const SpineStep& stepSlot = steps[i];
-    const Expr* step = stepSlot.node;
-    if (step->tag == Expr::Tag::Unary) {
-      if (!applyUnaryOpToValue(ctx, step->unaryOp, v)) {
-        restoreDepth();
-        return makeScalar(0);
-      }
-      continue;
-    }
-    if (step->tag == Expr::Tag::Call) {
-      const bool userCall = (step->builtinFunctionId == BuiltinFunctionId::Count);
-      ctx.evalDepth = userCall ? savedDepth : localDepth;
-      std::vector<EvalValue> args;
-      args.reserve(step->elements.size());
-      args.push_back(std::move(v));
-      for (std::size_t ai = 1; ai < step->elements.size(); ++ai) {
-        if (!step->elements[ai]) {
-          ctx.fail(ParseErrorId::InternalEvalError);
-          restoreDepth();
-          return makeScalar(0);
-        }
-        args.emplace_back(evalExpr(*step->elements[ai], ctx, scopedVars));
-        if (ctx.parseError) {
-          restoreDepth();
-          return makeScalar(0);
-        }
-      }
-      v = evalFunctionCall(ctx, step->name, std::move(args), step->builtinFunctionId, scopedVars);
-      if (ctx.parseError) {
-        restoreDepth();
-        return v;
-      }
-      continue;
-    }
-    ctx.evalDepth = localDepth;
-    EvalValue baseStore = stepSlot.indexBase;
-    if (!stepSlot.indexBaseReady) {
-      baseStore = evalExpr(*step->left, ctx, scopedVars);
-      if (ctx.parseError) {
-        restoreDepth();
-        return baseStore;
-      }
-    }
-    if (evalHasUnknownNames(ctx)) {
-      restoreDepth();
-      return makeScalar(0);
-    }
-    if (v.kind != ValueKind::Scalar) {
-      ctx.fail(ParseErrorId::ArrayIndexMustBeScalar);
-      restoreDepth();
-      return makeScalar(0);
-    }
-    SmInt idx = 0;
-    const ArrayIndexIntKind idxKind = classifyArrayIndexInt(v.scalarValue, idx);
-    if (idxKind != ArrayIndexIntKind::Ok) {
-      ctx.fail(idxKind == ArrayIndexIntKind::OutOfSignedRange
-                   ? ParseErrorId::ArrayIndexOutOfRange
-                   : ParseErrorId::ArrayIndexMustBeInteger);
-      restoreDepth();
-      return makeScalar(0);
-    }
-    if (baseStore.kind != ValueKind::Array) {
-      ctx.fail(ParseErrorId::IndexingRequiresArray);
-      restoreDepth();
-      return makeScalar(0);
-    }
-    SmInt realIdx = 0;
-    if (!tryResolveArrayIndex(static_cast<SmInt>(baseStore.arr.size()), idx, realIdx)) {
-      ctx.fail(ParseErrorId::ArrayIndexOutOfRange);
-      restoreDepth();
-      return makeScalar(0);
-    }
-    v = scalarFromArrayAt(baseStore, static_cast<std::size_t>(realIdx));
-  }
-  restoreDepth();
-  return v;
 }
 
 MathParser::EvalValue MathParser::evalExpr(
@@ -11915,38 +12349,12 @@ MathParser::EvalValue MathParser::evalExpr(
     EvalContext& ctx,
     const std::unordered_map<std::string, EvalValue>* scopedVars) {
   // Fixed OS-recursion ceiling (independent of soft-cap override).
-  struct OsRecursionGuard {
-    EvalContext& ctx;
-    bool armed = false;
-    explicit OsRecursionGuard(EvalContext& c) : ctx(c) {
-      if (ctx.osEvalRecursion >= kMaxOsEvalRecursion) {
-        ctx.failMaxEvaluationDepth();
-        return;
-      }
-      ++ctx.osEvalRecursion;
-      armed = true;
-    }
-    ~OsRecursionGuard() {
-      if (armed) {
-        --ctx.osEvalRecursion;
-      }
-    }
-  } osGuard{ctx};
+  OsRecursionGuard osGuard{ctx};
   if (!osGuard.armed) {
     return makeScalar(0);
   }
 
-  const bool nestSpine =
-      (e.tag == Expr::Tag::Unary && e.child) ||
-      (e.tag == Expr::Tag::Index && e.left && e.right) ||
-      (e.tag == Expr::Tag::Call && e.builtinFunctionId == BuiltinFunctionId::Iif &&
-       e.elements.size() == 3) ||
-      (e.tag == Expr::Tag::Call && e.elements.size() == 1 && e.elements[0]) ||
-      (e.tag == Expr::Tag::Call && e.elements.size() >= 2 && e.elements[0] &&
-       e.builtinFunctionId != BuiltinFunctionId::Iif &&
-       e.builtinFunctionId != BuiltinFunctionId::IsInstance &&
-       exprContinuesNestSpine(*e.elements[0]));
-  if (nestSpine) {
+  if (exprUsesNestSpine(e)) {
     return evalNestSpine(e, ctx, scopedVars);
   }
   // Soft-cap for residual recursive AST walks (``**`` spines, flat left-assoc chains).
@@ -12049,7 +12457,9 @@ MathParser::EvalValue MathParser::evalExpr(
     }
     case Expr::Tag::Call: {
       if (e.builtinFunctionId == BuiltinFunctionId::Iif) {
-        return evalIif(ctx, e, scopedVars);
+        // 1-arg and 3-arg iif already took evalNestSpine.
+        ctx.failCall(CallErrorId::ExactCount, getFunctionName(BuiltinFunctionId::Iif), 3);
+        return makeScalar(0);
       }
       if (e.builtinFunctionId == BuiltinFunctionId::IsInstance) {
         return evalIsInstance(ctx, e, scopedVars);
@@ -12057,7 +12467,8 @@ MathParser::EvalValue MathParser::evalExpr(
       std::vector<EvalValue> args;
       args.reserve(e.elements.size());
       for (const auto& ch : e.elements) {
-        args.emplace_back(evalExpr(*ch, ctx, scopedVars));
+        args.emplace_back(ch && exprUsesNestSpine(*ch) ? evalNestSpine(*ch, ctx, scopedVars)
+                                                       : evalExpr(*ch, ctx, scopedVars));
         if (ctx.parseError) {
           return makeScalar(0);
         }
@@ -12075,28 +12486,11 @@ MathParser::EvalValue MathParser::evalExpr(
       if (evalHasUnknownNames(ctx)) {
         return makeScalar(0);
       }
-      if (idxv.kind != ValueKind::Scalar) {
-        ctx.fail(ParseErrorId::ArrayIndexMustBeScalar);
+      EvalValue indexed;
+      if (!tryResolveIndexValue(ctx, base, idxv, indexed)) {
         return makeScalar(0);
       }
-      SmInt idx = 0;
-      const ArrayIndexIntKind idxKind = classifyArrayIndexInt(idxv.scalarValue, idx);
-      if (idxKind != ArrayIndexIntKind::Ok) {
-        ctx.fail(idxKind == ArrayIndexIntKind::OutOfSignedRange
-                     ? ParseErrorId::ArrayIndexOutOfRange
-                     : ParseErrorId::ArrayIndexMustBeInteger);
-        return makeScalar(0);
-      }
-      if (base.kind != ValueKind::Array) {
-        ctx.fail(ParseErrorId::IndexingRequiresArray);
-        return makeScalar(0);
-      }
-      SmInt realIdx = 0;
-      if (!tryResolveArrayIndex(static_cast<SmInt>(base.arr.size()), idx, realIdx)) {
-        ctx.fail(ParseErrorId::ArrayIndexOutOfRange);
-        return makeScalar(0);
-      }
-      return scalarFromArrayAt(base, static_cast<std::size_t>(realIdx));
+      return indexed;
     }
     case Expr::Tag::Slice: {
       EvalValue base = evalExpr(*e.left, ctx, scopedVars);
@@ -12268,20 +12662,7 @@ bool MathParser::tryEvalSliceBounds(
       outBound = 0;
       return true;
     }
-    if (bv.kind != ValueKind::Scalar) {
-      ctx.fail(ParseErrorId::ArrayIndexMustBeScalar);
-      return false;
-    }
-    const ArrayIndexIntKind boundKind = classifyArrayIndexInt(bv.scalarValue, outBound);
-    if (boundKind == ArrayIndexIntKind::OutOfSignedRange) {
-      ctx.fail(ParseErrorId::ArrayIndexOutOfRange);
-      return false;
-    }
-    if (boundKind != ArrayIndexIntKind::Ok) {
-      ctx.fail(ParseErrorId::ArrayIndexMustBeInteger);
-      return false;
-    }
-    return true;
+    return tryClassifyIndexValue(ctx, bv, outBound);
   };
 
   bounds = SliceBoundValues{};
@@ -12348,22 +12729,11 @@ bool MathParser::tryEvalElementAssign(EvalContext& ctx, const AstStatement& st, 
   if (unresolved()) {
     return false;
   }
-  if (idxv.kind != ValueKind::Scalar) {
-    ctx.fail(ParseErrorId::ArrayIndexMustBeScalar);
-    return false;
-  }
   SmInt idx = 0;
-  const ArrayIndexIntKind idxKind = classifyArrayIndexInt(idxv.scalarValue, idx);
-  if (idxKind == ArrayIndexIntKind::OutOfSignedRange) {
-    ctx.fail(ParseErrorId::ArrayIndexOutOfRange);
+  if (!tryClassifyIndexValue(ctx, idxv, idx)) {
     return false;
   }
-  if (idxKind != ArrayIndexIntKind::Ok) {
-    ctx.fail(ParseErrorId::ArrayIndexMustBeInteger);
-    return false;
-  }
-  if (!tryResolveArrayIndex(static_cast<SmInt>(slot.arr.size()), idx, resolved)) {
-    ctx.fail(ParseErrorId::ArrayIndexOutOfRange);
+  if (!tryResolveIndexedArray(ctx, slot, idx, resolved)) {
     return false;
   }
 
@@ -14259,7 +14629,7 @@ MathParser::EvalValue MathParser::evalBuiltinHoUnary(
       continue;
     }
 
-    // UDF path — trampoline when the body is a single sortby/filter call.
+    // UDF path: trampoline when the body is a single sortby/filter call.
     if (failCallableEvalDepth(ctx, refName, stack[frIdx]->evalDepth)) {
       return failRemapped(*stack[frIdx]);
     }

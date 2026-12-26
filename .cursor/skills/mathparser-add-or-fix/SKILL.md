@@ -49,6 +49,7 @@ Ask concise clarifying questions if ambiguous.
 | Adds/changes a builtin **function** or an **operator** | `.cursor/skills/mathparser-add-or-fix/flows/implement-function.md` |
 | Analyzes, verifies, tests, corrects, optimizes, refactors, or changes a **user-defined function** or a **lambda** (either surface, including a shared body or parameter helper) | `.cursor/skills/mathparser-add-or-fix/flows/user-functions-and-lambdas.md` |
 | Adds/changes a function or operator, or changes array / `()` results, errors, tests, or docs | `.cursor/skills/mathparser-add-or-fix/flows/empty-array-policy.md` |
+| Adds/changes a function call, `unpack`, or how any function receives arguments, including `ratio`, `filter`, and `sortby`, the `isinstance` exception, or the `iif` rules for a sole unpack argument versus unpack among written `iif` arguments | `.cursor/skills/mathparser-add-or-fix/flows/unpack-expansion.md` |
 | Adds a builtin **constant** | `.cursor/skills/mathparser-add-or-fix/flows/implement-constant.md` |
 | Fixes a defect / changes existing results or errors | `.cursor/skills/mathparser-add-or-fix/flows/fix-behavior.md` |
 | Edits Basic/C++ parser **implementation** | `.cursor/skills/mathparser-add-or-fix/flows/coding-standards.md` |

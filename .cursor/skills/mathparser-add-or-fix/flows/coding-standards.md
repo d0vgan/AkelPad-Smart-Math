@@ -57,8 +57,8 @@ Basic owns one unified heap trampoline (`NestRunTrampoline` / `NestHoDrive`). C+
 
 | Shape | Parse | Eval soft-cap | Notes |
 |---|---|---|---|
-| Unary / paren / single-arg Call / iif / index towers | `parseNestTower` | `evalNestSpine` | Production soft-cap is the limit |
-| Multi-arg Call spines (`pow(pow(...),c)`) | `parseNestTower` when extra args are simple atoms | `evalNestSpine` (first-arg spine; size-1 `ArrayOrParens` transparent) | Heap parse keeps elevated towers off the native stack. Wide extra arguments still rewind to recursive descent. Do **not** enlarge `/STACK` for analyze-stress (build-gates) |
+| Unary / paren / single-arg Call / 1-arg and 3-arg iif / index towers | `parseNestTower` | `evalNestSpine` | Production soft-cap is the limit. 1-arg `iif` expands a sole unpack argument on `evalNestSpine` |
+| Multi-arg Call spines (`pow(pow(...),c)`, `unpack(1, iif(...), 20)`) | `parseNestTower`, including wide extra arguments on CallExtra frames | `evalNestSpine` (first-arg spine, or heap-eval of every argument when the first arg is not a spine; size-1 `ArrayOrParens` transparent) | Heap parse and the eval resume stack keep elevated towers off the native stack. Nested extra-arg spines must not recurse `evalNestSpine` on the OS stack. Do **not** enlarge `/STACK` for analyze-stress (build-gates) |
 | UDF forwarding / `abs(g(x))` wraps | body compile | `evalUserFunctionCall` trampoline | Shared `applyUnaryOpToValue` with spine |
 | sortby / filter (lambda + UDF keys) | deferred lambda syntax queue | `evalBuiltinHoUnary` | Index-based HO frames; both surfaces. C++ `Expr` / `EvalValue` teardown heap-walks unique_ptr towers and uniquely owned nested `lambdaProgram` ASTs so occupy + `/analyze` cannot overflow on destructor recursion. Empty nodes return immediately; the walk uses an 8-slot inline worklist and spills to heap only when that frontier grows. Cost and remaining ideas: hot-path-and-memory |
 | Residual Binary / bushy AST | `parseDepth` | OS-recursion ceiling (`kMaxOsEvalRecursion`) | Override does **not** raise the OS ceiling |

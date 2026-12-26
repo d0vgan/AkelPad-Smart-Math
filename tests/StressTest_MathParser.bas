@@ -144,6 +144,61 @@ private function BuildNestedIifExpr(byval depth as Integer) as String
   return expr
 end function
 
+'' unpack(1) is a single-arg Call tower. Nested unpack(unpack(...)) stays 1.
+private function BuildNestedUnpackExpr(byval depth as Integer) as String
+  dim expr as String = "1"
+  dim i as Integer
+  for i = 1 to depth
+    expr = "unpack(" & expr & ")"
+  next i
+  return expr
+end function
+
+'' range(1, 901) is 1..900. unpack flattens that to 900 call items when expanded.
+private function BuildWideUnpackExpr() as String
+  return "unpack(range(1,901))"
+end function
+
+'' Unused unpack(1/0) must stay unevaluated on every nested 3-arg iif.
+private function BuildNestedIifUnusedUnpackDiv0Expr(byval depth as Integer) as String
+  dim expr as String = "1"
+  dim i as Integer
+  for i = 1 to depth
+    expr = "iif(1," & expr & ",unpack(1/0))"
+  next i
+  return expr
+end function
+
+'' Selected unpack-formed arm stays expandable through nested 3-arg iif.
+private function BuildNestedIifSelectedUnpackPowExpr(byval depth as Integer) as String
+  dim expr as String = "unpack(2,3)"
+  dim i as Integer
+  for i = 1 to depth
+    expr = "iif(1," & expr & ",0)"
+  next i
+  return "pow(" & expr & ")"
+end function
+
+'' 1-arg iif expands a sole unpack of (1, inner, 20) and keeps the inner result.
+private function BuildNestedIifSoleUnpackExpr(byval depth as Integer) as String
+  dim expr as String = "iif(unpack(1,10,20))"
+  dim i as Integer
+  for i = 2 to depth
+    expr = "iif(unpack(1," & expr & ",20))"
+  next i
+  return expr
+end function
+
+'' Unused pow of an assigned two-item unpack stays valid on every nested iif.
+private function BuildNestedIifUnusedAssignedPowExpr(byval depth as Integer) as String
+  dim expr as String = "10"
+  dim i as Integer
+  for i = 1 to depth
+    expr = "iif(1," & expr & ",pow(upv))"
+  next i
+  return expr
+end function
+
 private function BuildNestedIndexExpr(byval depth as Integer) as String
   dim expr as String = "0"
   dim i as Integer
@@ -296,7 +351,7 @@ private sub RunNestStackStressTests()
   end if
   Parser_ClearVariables()
 
-  '' Multi-arg Call first-arg spines heap-parse; extra args are simple atoms.
+  '' Multi-arg Call first-arg spines heap-parse, including wide extra arguments.
   smBoundEvalDepthMaxOverride = STRESS_DEPTH
   t0 = timer
   if Parser_TryEvaluateEx(BuildNestedPowCallExpr(STRESS_EXPR), r, rt, ia) = FALSE orelse rt <> "1" then
@@ -306,6 +361,130 @@ private sub RunNestStackStressTests()
   else
     elapsed = timer - t0
     print "[stress] PASS: stress " & str(STRESS_EXPR) & " nested pow Call succeeds (" & FormatSeconds5(elapsed) & " s)"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  '' Nested unpack is a single-arg Call tower; same depth as nested abs.
+  smBoundEvalDepthMaxOverride = STRESS_DEPTH
+  t0 = timer
+  if Parser_TryEvaluateEx(BuildNestedUnpackExpr(STRESS_DEPTH), r, rt, ia) = FALSE orelse rt <> "1" then
+    elapsed = timer - t0
+    print "[stress] FAIL: stress " & str(STRESS_DEPTH) & " nested unpack expected 1, got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    elapsed = timer - t0
+    print "[stress] PASS: stress " & str(STRESS_DEPTH) & " nested unpack succeeds (" & FormatSeconds5(elapsed) & " s)"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  '' Wide flatten stays under the 1000-item produced cap: range(1,901) is 900 items.
+  dim wideUnpack as String = BuildWideUnpackExpr()
+  t0 = timer
+  if Parser_TryEvaluateEx("len(" & wideUnpack & ")", r, rt, ia) = FALSE orelse rt <> "900" then
+    elapsed = timer - t0
+    print "[stress] FAIL: wide unpack len expected 900, got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    elapsed = timer - t0
+    print "[stress] PASS: wide unpack len -> 900 (" & FormatSeconds5(elapsed) & " s)"
+    subPass += 1
+  end if
+
+  t0 = timer
+  if Parser_TryEvaluateEx("sum(" & wideUnpack & ")", r, rt, ia) = FALSE orelse rt <> "405450" then
+    elapsed = timer - t0
+    print "[stress] FAIL: wide unpack sum expected 405450, got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    elapsed = timer - t0
+    print "[stress] PASS: wide unpack sum -> 405450 (" & FormatSeconds5(elapsed) & " s)"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  t0 = timer
+  if Parser_TryEvaluateEx("uwf()=" & wideUnpack & "; sum(uwf())", r, rt, ia) = FALSE orelse rt <> "405450" then
+    elapsed = timer - t0
+    print "[stress] FAIL: UDF wide unpack sum expected 405450, got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    elapsed = timer - t0
+    print "[stress] PASS: UDF wide unpack sum -> 405450 (" & FormatSeconds5(elapsed) & " s)"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  t0 = timer
+  if Parser_TryEvaluateEx("uwfl=():" & wideUnpack & "; sum(uwfl())", r, rt, ia) = FALSE orelse rt <> "405450" then
+    elapsed = timer - t0
+    print "[stress] FAIL: lambda wide unpack sum expected 405450, got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    elapsed = timer - t0
+    print "[stress] PASS: lambda wide unpack sum -> 405450 (" & FormatSeconds5(elapsed) & " s)"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  smBoundEvalDepthMaxOverride = STRESS_DEPTH
+  t0 = timer
+  if Parser_TryEvaluateEx(BuildNestedIifUnusedUnpackDiv0Expr(STRESS_EXPR), r, rt, ia) = FALSE orelse rt <> "1" then
+    elapsed = timer - t0
+    print "[stress] FAIL: stress " & str(STRESS_EXPR) & " nested iif unused unpack(1/0) expected 1, got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    elapsed = timer - t0
+    print "[stress] PASS: stress " & str(STRESS_EXPR) & " nested iif unused unpack(1/0) succeeds (" & FormatSeconds5(elapsed) & " s)"
+    subPass += 1
+  end if
+
+  t0 = timer
+  if Parser_TryEvaluateEx(BuildNestedIifSelectedUnpackPowExpr(STRESS_EXPR), r, rt, ia) = FALSE orelse rt <> "8" then
+    elapsed = timer - t0
+    print "[stress] FAIL: stress " & str(STRESS_EXPR) & " nested iif selected unpack pow expected 8, got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    elapsed = timer - t0
+    print "[stress] PASS: stress " & str(STRESS_EXPR) & " nested iif selected unpack pow succeeds (" & FormatSeconds5(elapsed) & " s)"
+    subPass += 1
+  end if
+
+  t0 = timer
+  if Parser_TryEvaluateEx(BuildNestedIifSoleUnpackExpr(STRESS_EXPR), r, rt, ia) = FALSE orelse rt <> "10" then
+    elapsed = timer - t0
+    print "[stress] FAIL: stress " & str(STRESS_EXPR) & " nested 1-arg iif unpack expected 10, got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    elapsed = timer - t0
+    print "[stress] PASS: stress " & str(STRESS_EXPR) & " nested 1-arg iif unpack succeeds (" & FormatSeconds5(elapsed) & " s)"
+    subPass += 1
+  end if
+
+  t0 = timer
+  if Parser_TryEvaluateEx("upv=unpack(1,2); " & BuildNestedIifUnusedAssignedPowExpr(STRESS_EXPR), r, rt, ia) = FALSE orelse rt <> "10" then
+    elapsed = timer - t0
+    print "[stress] FAIL: stress " & str(STRESS_EXPR) & " nested iif unused assigned unpack expected 10, got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    elapsed = timer - t0
+    print "[stress] PASS: stress " & str(STRESS_EXPR) & " nested iif unused assigned unpack succeeds (" & FormatSeconds5(elapsed) & " s)"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
+  '' Unselected unpack of a deep abs tower heap-nests under the elevated cap.
+  smBoundEvalDepthMaxOverride = STRESS_DEPTH
+  dim unselUnpack as String = "iif(1, 0, unpack(" & BuildNestedAbsExpr(STRESS_EXPR) & "))"
+  t0 = timer
+  if Parser_TryEvaluateEx(unselUnpack, r, rt, ia) = FALSE orelse rt <> "0" then
+    elapsed = timer - t0
+    print "[stress] FAIL: unselected unpack abs " & str(STRESS_EXPR) & " under override expected 0, got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    elapsed = timer - t0
+    print "[stress] PASS: unselected unpack abs " & str(STRESS_EXPR) & " under override -> 0 (" & FormatSeconds5(elapsed) & " s)"
     subPass += 1
   end if
   Parser_ClearVariables()
