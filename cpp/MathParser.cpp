@@ -9235,7 +9235,8 @@ bool MathParser::drainDeferredLambdaSyntaxChecks(
   }
   publishCheckedLambdaProgram(slot, std::move(parsed));
   for (std::size_t qi = 0; qi < deferred.size(); ++qi) {
-    const auto& item = deferred[qi];
+    // Copy before parseOne: a nested lambda check can push_back and reallocate deferred.
+    const EvalContext::DeferredLambdaSyntaxCheck item = deferred[qi];
     const std::vector<std::string> nestedBound =
         enclosingParamNamesThen(&item.enclosingBoundNames, item.params);
     EvalContext nestedCtx;
@@ -9712,8 +9713,9 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
 
   while (!frames.empty()) {
     skipSpaces(ctx.p);
-    Frame& fr = frames.back();
-    if (fr.kind == FrameKind::Paren) {
+    // Index only: frames.push_back on a wide extra arg would dangle a Frame&.
+    const std::size_t fi = frames.size() - 1U;
+    if (frames[fi].kind == FrameKind::Paren) {
       if (*ctx.p == ',') {
         restoreCursor();
         return NestTowerStatus::NotTower;
@@ -9732,7 +9734,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
       frames.pop_back();
       continue;
     }
-    if (fr.kind == FrameKind::CallExtra) {
+    if (frames[fi].kind == FrameKind::CallExtra) {
       if (frames.size() < 2 || frames[frames.size() - 2].kind != FrameKind::Call) {
         restoreCursor();
         return NestTowerStatus::NotTower;
@@ -9741,10 +9743,10 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
       frames.pop_back();
       continue;
     }
-    if (fr.kind == FrameKind::Call) {
-      if (*ctx.p == ',' || !fr.extras.empty()) {
-        if (fr.firstArg == nullptr) {
-          fr.firstArg = std::move(leaf);
+    if (frames[fi].kind == FrameKind::Call) {
+      if (*ctx.p == ',' || !frames[fi].extras.empty()) {
+        if (frames[fi].firstArg == nullptr) {
+          frames[fi].firstArg = std::move(leaf);
         }
         while (*ctx.p == ',') {
           ++ctx.p;
@@ -9754,7 +9756,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
           if (parseSimpleAtom(extra)) {
             skipSpaces(ctx.p);
             if (closerAfterAtom(*ctx.p)) {
-              fr.extras.push_back(std::move(extra));
+              frames[fi].extras.push_back(std::move(extra));
               continue;
             }
           }
@@ -9781,7 +9783,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
           restoreCursor();
           return NestTowerStatus::NotTower;
         }
-        leaf = makeTowerCall(fr, std::move(fr.firstArg));
+        leaf = makeTowerCall(frames[fi], std::move(frames[fi].firstArg));
         frames.pop_back();
         continue;
       }
@@ -9794,11 +9796,11 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
         restoreCursor();
         return NestTowerStatus::NotTower;
       }
-      leaf = makeTowerCall(fr, std::move(leaf));
+      leaf = makeTowerCall(frames[fi], std::move(leaf));
       frames.pop_back();
       continue;
     }
-    if (fr.kind == FrameKind::Index) {
+    if (frames[fi].kind == FrameKind::Index) {
       if (*ctx.p != ']') {
         if (*ctx.p == '\0' || *ctx.p == ')' || *ctx.p == '}') {
           ctx.failMissingClosingBracketAfterIndex();
@@ -9810,7 +9812,7 @@ MathParser::NestTowerStatus MathParser::parseNestTower(EvalContext& ctx, std::un
       }
       ++ctx.p;
       ctx.leaveArrayIndexBracket();
-      leaf = makeIndexExpr(std::move(fr.base), std::move(leaf));
+      leaf = makeIndexExpr(std::move(frames[fi].base), std::move(leaf));
       frames.pop_back();
       continue;
     }

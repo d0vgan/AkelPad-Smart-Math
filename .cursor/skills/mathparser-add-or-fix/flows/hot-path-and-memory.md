@@ -108,7 +108,8 @@ Stack / correctness (not PerfHotPath speed):
 
 - Host occupy 600 kB without raising `/STACK`.
 - Basic nest trampoline / HO / column / iif `syntaxCheck` restore.
-- C++ `parseNestTower` extra args on CallExtra frames; `evalNestSpine` resume stack for nested extra-arg spines; iterative Expr/EvalValue teardown.
+- C++ `parseNestTower` extra args on CallExtra frames; close loop indexes `frames[fi]` so a wide extra-arg `push_back` cannot dangle a `Frame&`; `evalNestSpine` resume stack for nested extra-arg spines; iterative Expr/EvalValue teardown.
+- Basic deferred lambda syntax drain copies queue body/param/enclosing strings before a nested check can `redim preserve` those arrays.
 
 Destructor hot-path (C++):
 

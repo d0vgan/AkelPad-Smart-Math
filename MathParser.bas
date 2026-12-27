@@ -10545,14 +10545,18 @@ private function SyntaxCheckInlineLambdaBody(byref body as string, fnParams() as
 
   dim qi as Integer = 0
   do while ok andalso qi < gSession.syntaxCheckDeferredCount
+    '' Copy queue slots first: nested checks can redim preserve these arrays.
+    dim nestedBody as String = gSession.syntaxCheckDeferredBodies(qi)
+    dim nestedParamList as String = gSession.syntaxCheckDeferredParamLists(qi)
     dim nestedParams() as String
-    SyntaxCheckSplitDeferredParams(gSession.syntaxCheckDeferredParamLists(qi), nestedParams())
+    SyntaxCheckSplitDeferredParams(nestedParamList, nestedParams())
 #ifdef __FB_FUNC_VARS_OVERRIDE_GLOBALS__
+    dim nestedEnclosingList as String = gSession.syntaxCheckDeferredEnclosing(qi)
     dim enclosing() as String
-    SyntaxCheckSplitDeferredParams(gSession.syntaxCheckDeferredEnclosing(qi), enclosing())
+    SyntaxCheckSplitDeferredParams(nestedEnclosingList, enclosing())
     SyntaxCheckSetFunctionVariableNames(enclosing())
 #endif
-    ok = SyntaxCheckBodyWithParams(gSession.syntaxCheckDeferredBodies(qi), nestedParams(), errText, bodyCol, TRUE)
+    ok = SyntaxCheckBodyWithParams(nestedBody, nestedParams(), errText, bodyCol, TRUE)
     qi += 1
   loop
 
