@@ -51,6 +51,8 @@ These call-site differences stay. Do not merge them away:
 
 Any other divergence between the two surfaces is a candidate to collapse into the shared helper. Basic and C++ still mirror each other (parity skill); sharing code inside one language does not replace that mirror.
 
+Deferred lambda / UDF body queues must not keep a pointer, reference, or `byref` alias into a slot that a nested check can reallocate (`push_back` / `redim preserve`). Copy the body, params, and enclosing names first (coding-standards "Undefined behavior and memory safety").
+
 ## Tests and docs
 
 - For a body or parameter rule, add the classic definition, the lambda-style definition of the same body, and the anonymous `sortby` or `filter` form when that form can express the rule.

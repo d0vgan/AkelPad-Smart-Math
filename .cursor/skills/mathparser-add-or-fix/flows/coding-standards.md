@@ -70,9 +70,17 @@ C++ keeps a typed enum for the same choice (`FloatModuloStatus` from `tryApplyFl
 
 For a new operator or builtin, or a touched path whose behavior changes: whether `inf` / `-inf` / `nan` are accepted or rejected is a raise-concerns decision (standard math and typical calculator behavior). After the user decides, keep Basic/C++ parity and lock the decision with tests (including error text when rejecting). Settled per-function NaN rules (e.g. `sign(nan)`, `median` with any `nan`) and related numeric edge behavior live in `numeric-behavior.md` — do not expand them into `USAGE_AND_SYNTAX.md` function bullets (usage-docs "Audience").
 
-## Undefined behavior
+## Undefined behavior and memory safety
 
-No UB in C++ or Basic. Reuse the existing helpers below instead of writing new checks:
+No UB in C++ or Basic. Dangling pointers are evil and must not happen. Treat them as the same class of defect as stack corruption, heap/memory corruption, null-pointer dereference, out-of-range indexing, use-after-free, and every other form of undefined behavior. A path that "usually works" because the old buffer was not reused yet is still a defect. Raise every such finding per raise-concerns.
+
+Do not keep a pointer, reference, iterator, C++ `T&` / `T*`, Basic `byref` alias, `StrPtr`, `c_str()`, or `data()` into a container, string, or array across any operation that can reallocate, move, grow, shrink, `redim`, `redim preserve`, `erase`, `push_back`, `emplace_back`, `insert`, `resize`, or rehash that storage. Copy the needed value, or keep an index, then grow. After growth, look the element up again. Index a `vector` / array after `push_back`; do not hold `back()` or `operator[]` by reference across that growth.
+
+C++ examples that are defects: `const auto& item = vec[i];` then `vec.push_back(...)` then use `item`; `T& top = vec.back();` then `vec.push_back(...)` then use `top`; `Frame& fr = frames.back();` then `frames.push_back(...)`.
+
+Basic examples that are defects: pass `arr(i)` `byref` into a call that can `redim preserve arr`; keep `StrPtr(s)` after `s` or its owning string array can move.
+
+Reuse the existing helpers below instead of writing new checks:
 
 | Need | C++ | Basic |
 |---|---|---|

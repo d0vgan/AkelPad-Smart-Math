@@ -15,7 +15,7 @@ Authoritative detail: `.cursor/skills/mathparser-add-or-fix/flows/coding-standar
 - **Line endings:** keep the file's existing newline sequence (coding-standards "Line endings"). Do not convert it. Restore endings when they no longer match, without changing the bytes of each line.
 - Prefer existing helpers; extend shared compare helpers for scalar compare/order/dedupe — no site-local float `<` / `==` for scalars.
 - Exact-int / exact-uint metadata: provenance preserve vs Bound-H MaybeExact promote — do not conflate (coding-standards).
-- No UB: use the checked overflow / sign-magnitude / float-to-int helpers from coding-standards.
+- No UB: use the checked overflow / sign-magnitude / float-to-int helpers from coding-standards. Dangling pointers are evil and must not happen, same as stack corruption, memory corruption, null dereference, out-of-range indexing, and other UB (coding-standards "Undefined behavior and memory safety").
 - C++: a `MathParser` method only when it reads/writes session state (cpp-class-design). Basic stays procedural; do not restructure `MathParser.bas` to match C++ types.
 - SmartMath (`SmartMath*.bas`, plugin/format/copy paths) stays the AkelPad integration layer; keep Compile32/Compile64 and formatter/copy regression in mind when plugin behavior changes (build-gates inventories).
 - Design-practices: report better approaches for **existing** architecture; apply suitable approaches automatically to **new** code, within skill hard constraints.

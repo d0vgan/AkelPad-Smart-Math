@@ -4,7 +4,7 @@ Load when analyzing, planning, or editing parser compile/eval, nest/stack, AST t
 
 Keep this document current in the same task that changes a mapped path (see "Keep this document current"). Do not seed numbers from live parser output as test expectations. Perf probes measure cost only.
 
-Architecture while analyzing: design-practices. Stack overflow, AV, UAF: raise-concerns. Nest shapes and occupy rules that belong to coding: coding-standards "Soft-cap depth 128" and the nest-shapes matrix. Gates: build-gates "Performance" and the occupy /analyze stress rules.
+Architecture while analyzing: design-practices. Stack overflow, AV, UAF, dangling pointer / dangling reference / dangling `byref` / stale `StrPtr`: raise-concerns. Nest shapes and occupy rules that belong to coding: coding-standards "Soft-cap depth 128", "Undefined behavior and memory safety", and the nest-shapes matrix. Gates: build-gates "Performance" and the occupy /analyze stress rules.
 
 ## How to use this as a start
 
@@ -80,6 +80,8 @@ C++ `parsePrimary` always calls `parseNestTower` first. Hot-path identifiers wit
 C++ `evalExpr` switches to `evalNestSpine` for unary, index, 1-arg and 3-arg iif, single-arg Call other than `iif`, multi-arg Call first-arg spines, and every `unpack` call. Nested extra-arg and iif-condition spines stay on that walk's resume stack. Hot-path Binary nodes stay in `evalExprScalar` because `programIsScalarOnly` is true.
 
 ## Stack safety (occupy, trampolines, teardown)
+
+Dangling pointers are evil and must not happen, same as stack overflow and heap corruption (coding-standards "Undefined behavior and memory safety"). Do not hold a `Frame&`, `Item&`, `byref` queue slot, or `StrPtr` across `push_back` / `redim preserve` of that storage. Copy or index first.
 
 Test harnesses consume **600 kB** of the native stack before MathParser (`tests/HostStackConsume.bi`, `cpp/tests/HostStackConsume.hpp`). Parameter name: `bytesToConsume`. Callers: Basic smoke/stress, C++ tests/stress. **Default linker stack stays unchanged.** Never enlarge `/STACK` to hide occupy or `/analyze` overflow.
 
@@ -199,7 +201,7 @@ Basic `ParserSession` (`gSession`): per-evaluation cursor, errors, nest counters
 - Basic: `tools/RunPerfBaseline.bat`.
 - Run sequentially on an idle machine. Report medians. A consistent slowdown beyond run-to-run noise is a regression (build-gates "Performance"). Basic 300k can move inside a noisy band; prefer the 1M median plus a rerun.
 - Isolate a suspected C++ cost with a temporary rebuild (destructor-only vs parse-only) before changing unrelated paths.
-- Stack: smoke/stress/analyze-stress with occupy. A stack overflow is a parser bug, not a `/STACK` request.
+- Stack: smoke/stress/analyze-stress with occupy. A stack overflow is a parser bug, not a `/STACK` request. A dangling pointer, dangling reference, or dangling `byref` alias is also a parser bug, not a "usually works" leftover.
 
 Do not copy PerfHotPath numbers into smoke expected values.
 
