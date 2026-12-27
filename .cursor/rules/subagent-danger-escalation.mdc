@@ -5,11 +5,11 @@ alwaysApply: true
 
 # Subagent / Task danger escalation
 
-When any subagent or Task returns findings, vulnerabilities, crashes, UB, or "suspicious" items:
+When any subagent or Task returns findings, vulnerabilities, crashes, use-after-free, dangling pointers, undefined behavior, or "suspicious" items:
 
 1. **Before** summarizing into a plan or saying "no follow-up," open the user-visible reply with a **Dangerous / suspicious findings** section that lists every **high** and **medium** item (severity, one-line impact, location).
 2. Do **not** bury them in tables or defer them to a later plan as the first mention.
-3. Treat crash / AV / stack-overflow / UAF / dangling pointer / dangling reference / dangling `byref` the same as raise-concerns (`.cursor/skills/mathparser-add-or-fix/flows/raise-concerns.md`): state impact, proposed fix with before/after examples, and **wait** if a policy choice is needed.
+3. Treat crash / access violation / stack overflow / use-after-free / dangling pointer / dangling reference / dangling `byref` the same as raise-concerns (`.cursor/skills/mathparser-add-or-fix/flows/raise-concerns.md`): state impact, proposed fix with before/after examples, and **wait** if a policy choice is needed.
 4. Only then offer a plan or implementation.
 5. **Low** items may follow in a shorter list.
 6. If a subagent reports findings and the parent would otherwise only acknowledge completion, still raise the danger list.

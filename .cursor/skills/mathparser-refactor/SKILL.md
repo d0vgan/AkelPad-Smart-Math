@@ -56,7 +56,7 @@ All of it within the hard constraints below.
 - Do not change `()` results. Behavior changes go through mathparser-add-or-fix and its empty-array policy.
 - No user-visible error message drift unless explicitly requested.
 - C++: follow cpp-class-design, including its cleanup order (one cluster at a time). Leave Basic's procedure layout as it is.
-- No UB; no dangling pointers, dangling references, dangling `byref` aliases, or stale `StrPtr` / `c_str()` / `data()` (coding-standards "Undefined behavior and memory safety"); keep Basic/C++ parity; string constants per coding-standards.
+- No UB; no use-after-free, dangling pointers, dangling references, dangling `byref` aliases, or stale `StrPtr` / `c_str()` / `data()` (coding-standards "Undefined behavior and memory safety"); keep Basic/C++ parity; string constants per coding-standards.
 - ASCII rule: comments in source/header/test files use only bytes `\x00-\x7F` (coding-standards / smoke-tests). Replace any non-ASCII character in a comment before finishing.
 - Line endings: keep each file's existing newline sequence; restore a mismatch without rewriting line bytes (coding-standards "Line endings").
 - No runtime slowdown: avoid extra allocations/copies on hot paths. Do not replace iterator-style walks with eager flattening unless semantics require it. Start from `hot-path-and-memory.md` (applied optimizations, remaining ideas, Basic/C++ map). Keep that file current when a mapped path changes.

@@ -96,7 +96,7 @@ Follow in order. Skip a step only when its trigger does not apply.
 - No unrelated behavior changes; C++ artifacts under `cpp/` only.
 - C++ additions follow cpp-class-design; Basic structure is unchanged.
 - Hot-path, nest/stack, teardown, or memory-layout changes kept `hot-path-and-memory.md` current when the map would otherwise mislead.
-- No dangling pointers, dangling references, dangling `byref` aliases, or stale `StrPtr` / `c_str()` / `data()`; same ban as stack corruption, memory corruption, null dereference, out-of-range indexing, and other UB (coding-standards "Undefined behavior and memory safety").
+- No use-after-free, dangling pointers, dangling references, dangling `byref` aliases, or stale `StrPtr` / `c_str()` / `data()`; same ban as stack corruption, heap/memory corruption, null-pointer dereference, out-of-range indexing, and other undefined behavior (coding-standards "Undefined behavior and memory safety").
 
 ## Response Format For Completion
 

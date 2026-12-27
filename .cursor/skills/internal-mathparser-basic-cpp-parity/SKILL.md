@@ -21,7 +21,7 @@ All C++ artifacts (sources, test batches, tools) stay under `cpp/`.
 - Preserve intent, not only syntax.
 - Implement equivalent logic in the other language; do not call or depend on the other language's runtime, binaries, or test harness.
 - **Independent test sources:** C++ tests build and run without any Basic test source, and Basic tests without C++ sources or binaries. A convenience helper that reads the other side's files must be optional and must not fail when they are missing.
-- No UB; no dangling pointers, dangling references, dangling `byref` aliases, or stale `StrPtr` / `c_str()` / `data()` (coding-standards "Undefined behavior and memory safety").
+- No UB; no use-after-free, dangling pointers, dangling references, dangling `byref` aliases, or stale `StrPtr` / `c_str()` / `data()` (coding-standards "Undefined behavior and memory safety").
 
 ## Structure may diverge
 

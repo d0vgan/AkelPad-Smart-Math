@@ -72,7 +72,7 @@ For a new operator or builtin, or a touched path whose behavior changes: whether
 
 ## Undefined behavior and memory safety
 
-No UB in C++ or Basic. Dangling pointers are evil and must not happen. Treat them as the same class of defect as stack corruption, heap/memory corruption, null-pointer dereference, out-of-range indexing, use-after-free, and every other form of undefined behavior. A path that "usually works" because the old buffer was not reused yet is still a defect. Raise every such finding per raise-concerns.
+No UB in C++ or Basic. Dangling pointers and use-after-free are evil and must not happen. Treat them as the same class of defect as stack corruption, heap/memory corruption, null-pointer dereference, out-of-range indexing, and every other form of undefined behavior. A path that "usually works" because the old buffer was not reused yet is still a defect. Raise every such finding per raise-concerns.
 
 Do not keep a pointer, reference, iterator, C++ `T&` / `T*`, Basic `byref` alias, `StrPtr`, `c_str()`, or `data()` into a container, string, or array across any operation that can reallocate, move, grow, shrink, `redim`, `redim preserve`, `erase`, `push_back`, `emplace_back`, `insert`, `resize`, or rehash that storage. Copy the needed value, or keep an index, then grow. After growth, look the element up again. Index a `vector` / array after `push_back`; do not hold `back()` or `operator[]` by reference across that growth.
 

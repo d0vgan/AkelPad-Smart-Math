@@ -22,7 +22,7 @@ Prefer a return status when only the caller, or a short chain, needs the code. U
 ## Interaction with other rules
 
 - Behavior, limits, and mathematical mismatches still go through raise-concerns; design-pattern reports are separate and do not wait on raise-concerns unless the better design would change user-visible results or errors.
-- Dangling pointers, dangling references, dangling `byref` aliases, and stale `StrPtr` / `c_str()` / `data()` are defects, not style nits. Raise them per raise-concerns, same as stack corruption, memory corruption, null dereference, out-of-range indexing, and other UB (coding-standards "Undefined behavior and memory safety").
+- Use-after-free, dangling pointers, dangling references, dangling `byref` aliases, and stale `StrPtr` / `c_str()` / `data()` are defects, not style nits. Raise them per raise-concerns, same as stack corruption, heap/memory corruption, null-pointer dereference, out-of-range indexing, and other undefined behavior (coding-standards "Undefined behavior and memory safety").
 - `mathparser-refactor` stays behavior-preserving: applying a better design to **new** code in a refactor must not change results or error text unless the user explicitly requested a behavior change (then use add-or-fix).
 - C++ shape still follows cpp-class-design; Basic stays procedural. Prefer patterns that fit those layouts (Facade, Strategy, Template Method, shared helpers) over forcing OOP onto Basic.
 
