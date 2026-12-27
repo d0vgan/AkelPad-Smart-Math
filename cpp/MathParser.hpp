@@ -130,7 +130,6 @@ public:
 private:
   using BuiltinFunctionId = smartmath_internal::BuiltinFunctionId;
 
-  using AggregateFoldMode = smartmath_internal::AggregateFoldMode;
   using BuiltinCategory = smartmath_internal::BuiltinCategory;
   using UnaryScalarKind = smartmath_internal::UnaryScalarKind;
   using OperatorNameId = smartmath_internal::OperatorNameId;
@@ -334,14 +333,6 @@ private:
       EvalContext& ctx,
       std::vector<AstStatement>& out,
       bool& handled);
-  EvalValue builtinMapBinaryTwoArg(
-      EvalContext& ctx,
-      const std::string& fnName,
-      BuiltinFunctionId id,
-      const std::vector<EvalValue>& args,
-      bool rejectComplexOperands,
-      bool numericErrorOnMapFailure) const;
-
   bool tryCompileSingleExpressionProgram(EvalContext& ctx, std::vector<AstStatement>& out);
   bool parseProgram(EvalContext& ctx, std::vector<AstStatement>& out);
   std::unique_ptr<Expr> parseExpression(EvalContext& ctx);
@@ -428,46 +419,6 @@ private:
       const std::unordered_map<std::string, EvalValue>* scopedVars,
       bool rootIsIifArm = false) const;
 
-  EvalValue builtinRepeat(EvalContext& ctx, const std::string& fnName, const std::vector<EvalValue>& args) const;
-  EvalValue builtinRange(EvalContext& ctx, const std::string& fnName, const std::vector<EvalValue>& args) const;
-  EvalValue builtinAggregateFamily(
-      EvalContext& ctx,
-      const std::string& fnName,
-      BuiltinFunctionId id,
-      const std::vector<EvalValue>& args) const;
-  EvalValue aggregateFoldByMode(
-      EvalContext& ctx,
-      const std::string& fnName,
-      BuiltinFunctionId id,
-      const std::vector<EvalValue>& args,
-      AggregateFoldMode mode) const;
-#if SMARTMATH_COMPLEX_NUMBERS
-  EvalValue foldAggregateComplex(
-      EvalContext& ctx,
-      const std::string& fnName,
-      BuiltinFunctionId id,
-      const std::vector<EvalValue>& args,
-      std::size_t itemCount) const;
-#endif
-#if SMARTMATH_TIME_VALUES
-  EvalValue foldAggregateTime(
-      EvalContext& ctx,
-      const std::string& fnName,
-      BuiltinFunctionId id,
-      const std::vector<EvalValue>& args,
-      std::size_t itemCount) const;
-#endif
-  EvalValue foldAggregateReal(
-      EvalContext& ctx,
-      const std::string& fnName,
-      BuiltinFunctionId id,
-      const std::vector<EvalValue>& args,
-      std::size_t itemCount) const;
-  EvalValue builtinSortFamily(
-      EvalContext& ctx,
-      const std::string& fnName,
-      BuiltinFunctionId id,
-      const std::vector<EvalValue>& args) const;
   bool prepareUnaryCallableScalars(
       EvalContext& ctx,
       const std::string& fnName,
@@ -497,7 +448,6 @@ private:
       const std::string& fnName,
       const std::vector<EvalValue>& args,
       const std::unordered_map<std::string, EvalValue>* scopedVars);
-  EvalValue builtinRatio(EvalContext& ctx, const std::string& fnName, const std::vector<EvalValue>& args) const;
   bool isEligibleUnaryFunctionName(
       const std::string& funcName,
       std::string& outErr,
@@ -512,36 +462,6 @@ private:
       const std::vector<EvalValue>& sortKeys,
       std::vector<int>& orderIdx) const;
 
-  bool tryBuiltinRatioScalar(EvalContext& ctx, const EvalValue::ScalarValue& sv, EvalValue& outV) const;
-  EvalValue builtinTimeUnit(
-      EvalContext& ctx,
-      const std::string& fnName,
-      BuiltinFunctionId id,
-      const std::vector<EvalValue>& args) const;
-  EvalValue builtinBaseFormat(
-      EvalContext& ctx,
-      const std::string& fnName,
-      BuiltinFunctionId id,
-      const std::vector<EvalValue>& args) const;
-  EvalValue builtinPow(EvalContext& ctx, const std::vector<EvalValue>& args) const;
-  EvalValue builtinScalarBinaryFamily(
-      EvalContext& ctx,
-      const std::string& fnName,
-      BuiltinFunctionId id,
-      const std::vector<EvalValue>& args) const;
-#if SMARTMATH_FACTORINT
-  EvalValue builtinFactorint(
-      EvalContext& ctx,
-      const std::string& fnName,
-      const std::vector<EvalValue>& args) const;
-  bool tryGetFactorintInput(const EvalValue& v, bool& isNegative, smartmath::SmUInt& absU) const;
-#endif
-  EvalValue builtinPolarCart(
-      EvalContext& ctx,
-      const std::string& fnName,
-      BuiltinFunctionId id,
-      const std::vector<EvalValue>& args) const;
-  EvalValue builtinLog(EvalContext& ctx, const std::vector<EvalValue>& args) const;
   EvalValue evalUserFunctionCall(
       EvalContext& ctx,
       const std::string& fnName,

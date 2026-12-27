@@ -45,17 +45,7 @@ MathParser::RawResult::CartesianScalar rawCartesianAssignReducedRational(SmInt n
   MathParser::RawResult::CartesianScalar out;
   SmInt n = num;
   SmUInt d = den;
-  const SmUInt nMag = uintMagnitudeOfSmInt(n);
-  const SmUInt g = gcdSmUInt(nMag, d);
-  if (g > 1u) {
-    d /= g;
-    const SmUInt reducedMag = nMag / g;
-    if (n < 0) {
-      n = (reducedMag == kIntMinMag) ? kIntMin : -static_cast<SmInt>(reducedMag);
-    } else {
-      n = static_cast<SmInt>(reducedMag);
-    }
-  }
+  reduceSignedRational(n, d);
   if (d == 1u) {
     out.kind = MathParser::RawResult::ScalarKind::SmInt;
     out.intValue = n;

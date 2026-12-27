@@ -23,6 +23,7 @@ using smartmath_internal::setFactorintTermValue;
 using smartmath_internal::tryExtractExactSmIntFromFloatStrict;
 using smartmath_internal::tryPowSmUIntChecked;
 using smartmath_internal::EvalValue;
+using smartmath_internal::ScalarKind;
 using smartmath_internal::ValueKind;
 using smartmath_internal::rejectBuiltinArgsWithComplexImaginary;
 using smartmath_internal::tryNormalizeUnaryScalarInput;
@@ -656,10 +657,10 @@ bool exceedsFactorDomain(U, std::false_type) {
 }
 }  // namespace
 
-bool MathParser::tryGetFactorintInput(
+bool tryGetFactorintInput(
     const EvalValue& v,
     bool& isNegative,
-    SmUInt& absU) const {
+    SmUInt& absU) {
   if (v.kind != ValueKind::Scalar) {
     return false;
   }
@@ -774,19 +775,24 @@ bool buildFactorintFromAbsU(
   return true;
 }
 
-MathParser::EvalValue MathParser::builtinFactorint(
+namespace smartmath_internal {
+
+EvalValue builtinFactorint(
     EvalContext& ctx,
     const std::string& fnName,
-    const std::vector<EvalValue>& args) const {
+    const std::vector<EvalValue>& args,
+    bool supportComplex) {
   EvalValue factorIn = makeScalar(0);
   if (!tryNormalizeUnaryScalarInput(args[0], factorIn)) {
     ctx.failCall(CallErrorId::ScalarValues, fnName);
     return makeScalar(0);
   }
 #if SMARTMATH_COMPLEX_NUMBERS
-  if (rejectBuiltinArgsWithComplexImaginary(ctx, getSupportComplexNumbers(), {factorIn})) {
+  if (rejectBuiltinArgsWithComplexImaginary(ctx, supportComplex, {factorIn})) {
     return makeScalar(0);
   }
+#else
+  (void)supportComplex;
 #endif
   bool isNegative = false;
   SmUInt absU = 0;
@@ -810,5 +816,7 @@ MathParser::EvalValue MathParser::builtinFactorint(
   }
   return out;
 }
+
+}  // namespace smartmath_internal
 
 #endif  // SMARTMATH_FACTORINT

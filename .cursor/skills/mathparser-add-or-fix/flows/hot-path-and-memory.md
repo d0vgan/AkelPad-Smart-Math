@@ -112,6 +112,7 @@ Stack / correctness (not PerfHotPath speed):
 - Basic nest trampoline / HO / column / iif `syntaxCheck` restore.
 - C++ `parseNestTower` extra args on CallExtra frames; close loop indexes `frames[fi]` so a wide extra-arg `push_back` cannot dangle a `Frame&`; `evalNestSpine` resume stack for nested extra-arg spines; iterative Expr/EvalValue teardown.
 - Basic deferred lambda syntax drain copies queue body/param/enclosing strings before a nested check can `redim preserve` those arrays.
+- Basic trampoline pop, memo store/find, UDF/lambda param bind, and sortby/filter HO copies use `ValueAssignEval` so a scalar keeps only the scalar payload. `NestMemoSlot` reads a memo hit in place; an iif arm memo hit checks the slot and skips the unused `EvalValue` copy.
 
 Destructor hot-path (C++):
 
@@ -137,7 +138,7 @@ Evaluate:
 
 - Keep `evalExprScalar` for scalar-only programs; do not force the general `evalExpr` on the hot path.
 - `evalNestSpine` allocates a `vector<SpineStep>` per spine; hot path usually misses this, towers hit it.
-- Basic: trampoline + ROOT frame + possible `Mid` copy on every evaluate. A fused non-nest fast path would be a large design change; report it, do not apply unasked (design-practices).
+- Basic: trampoline + ROOT frame + possible `Mid` copy on every evaluate. A fused non-nest fast path would be a large design change; report it, do not apply unasked (design-practices). Details: "Basic non-nest fast path (not applied)".
 
 Teardown:
 
@@ -148,13 +149,96 @@ Teardown:
 Basic interpreter:
 
 - Memo arrays start at 8 slots (`NestMemoStore`); hot path `myconst1 + i` usually does not memo.
-- `EvalValue` copies (FB assignment) on frame pop / `ans` / raw commit. Prefer `byref` where a copy is not required.
+- `EvalValue` copies still happen on `ans` / raw commit and on function-return of a nest result. Prefer `byref` where a copy is not required.
 - `needResultText` false on the Raw path already skips `ValueToString`.
 
 Lambda / HO (not PerfHotPath mixed-scalar):
 
 - C++ `lambda-stress` mode in `PerfHotPath_MathParser.cpp`.
 - Reuse `BoundProgram` / `lambdaProgram`; do not reparse a checked lambda body every element.
+
+## Basic non-nest fast path (not applied)
+
+Report this; do not apply it unless the user asks. `1+1` would still return `2`.
+
+### Current cost
+
+`myconst1 + i` and `1+1` never push child EXPR frames. `NestAdvanceExprSpan` marks nest only when it sees `(` or `[`, and `NestEvalEx` then calls `NestParseFrameBody` on the current frame.
+
+Every evaluate still enters `NestRunOwnedExprTail` -> `NestRun` -> `NestRunBound` -> `NestNewRoot` -> `NestRunTrampoline`. That allocates a ROOT frame, saves and restores trampoline session state, reparses the body, then pops and copies the result. For `myconst1 + i` that work is bookkeeping around a parse that did not need a heap nest.
+
+C++ already has the analogous cheap reject: hot-path identifiers skip tower machinery and stay on `evalExprScalar`. Basic has no equivalent top-level skip. Assignment and index RHS use `NestRunFromStreamToEnd`, which also always calls `NestRun`.
+
+### Proposed shape
+
+Keep the trampoline for anything that can nest. Add a conservative pre-scan, then parse nest-free tails without ROOT:
+
+```
+' current
+NestRunOwnedExprTail -> NestRun -> NestNewRoot -> NestRunTrampoline -> NestParseFrameBody
+
+' proposed
+if tail has no '(' and no '[':
+  NestParseFrameBody          ' yield stays off because NestDepth() = 0
+else:
+  NestRunOwnedExprTail        ' unchanged trampoline
+```
+
+`abs(1)`, `(1+1)`, `a[1]`, `iif(...)`, UDF calls, and `sortby` / `filter` stay on the trampoline.
+
+The scan must be conservative. If a nested `abs(abs(...))` slipped onto the no-ROOT path, `NestCanYield()` would be false (`NestDepth() <= 0`) and `NestEvalEx` would OS-recurse. That is the stack-overflow path the trampoline exists to prevent.
+
+UDF and lambda bodies stay on `NestRunBound`. Those surfaces share one callable path; a top-level scalar skip must not invent a second body evaluator. Idle syntax check (`SyntaxCheckBodyWithParams` / `NestDriveOwnedSyntaxBody`) also stays on the trampoline.
+
+### New code / helpers
+
+Yes. Existing helpers can be reused, but they do not already form this path.
+
+Reuse: `NestAdvanceExprSpan`, `NestParseFrameBody`, leftover-token / deferred-error / `ans` / raw-result handling already around `NestRunOwnedExprTail`.
+
+New Basic code still needed:
+
+- a dispatch helper on `NestRunOwnedExprTail` and `NestRunFromStreamToEnd`
+- the same leftover / error-column / semicolon rules `NestRunTrampolineAt` currently applies after ROOT `NestParseFrameBody`
+- `rootEvalStart` / `rootEvalLen` setup the ROOT frame currently does
+- fallback to the current trampoline whenever the scan sees nest
+
+C++ parser code is a parity no-op unless a test expectation changes.
+
+### Size estimate
+
+Rough, not a quote:
+
+| Area | Lines |
+|---|---|
+| `MathParser.bas` | 100-150 |
+| Smoke tests, Basic + C++ | 60-120 |
+| This file, after the path lands | 10-20 |
+| Stress sources | 0 |
+| C++ parser | 0 |
+| All in | about 170-290 |
+
+`MathParser.bas` split: nest scan 15-25; root-finish helper 25-40; fast-path runner 40-70; entry dispatch 20-40; declarations 2-4. Some of that can move out of `NestRunTrampolineAt` rather than being duplicated.
+
+### Functions affected
+
+Must change: `NestRunOwnedExprTail`, `NestRunFromStreamToEnd`, `NestRunTrampolineAt` (leftover/semicolon handling extracted or kept in sync).
+
+Likely touched, small: `TryEvaluateStatementCore` only if the fast path cannot keep the current `NestRunOwnedExprTail` error contract; `ResetTopLevelEvaluationState` only if the fast path needs the same `rootEvalStart` / `rootEvalLen` setup.
+
+Reuse, probably no body change: `NestParseFrameBody`, `NestAdvanceExprSpan`, `NestCanYield` / `NestEvalEx`, `FinalizeDeferredEvalErrors`, `SetAnsValue`, `CommitLastRawResult`.
+
+Leave on the trampoline: `NestRun`, `NestRunBound`, `NestRunTrampoline`, `EvaluateBoundBody`, `EvaluateUserFunction`, lambda push, `SyntaxCheckBodyWithParams` / `NestDriveOwnedSyntaxBody`, `NestHoDrive` / sortby / filter.
+
+### Tests
+
+Regular smoke: yes. `1+1 -> 2` already locks the result, not the new branch or the fallback. Add mirrored Basic/C++ cases for nest-free success and errors (`1+1`, leftover junk, unknown name, error column) and mandatory trampoline fallback (`(1+1)`, `abs(1)`, `a[1+1]`, `iif(1,2,3)`, a UDF call, a lambda / `sortby` / `filter` call). Keep existing cheap-reject, nest-trampoline-mix, max-depth 95/96/97, and unselected-`iif` cases as the fallback net. Sticky nested-error then nest-free follow-up (`2+2`) stays covered.
+
+Stress: no new cases required. Deep `abs` / paren / `sortby` towers must still miss the fast path. After the change, run the existing Basic and C++ stress suites, including analyze-stress. Add a stress case only if the fast path itself creates a new deep shape.
+
+Perf: lock correctness with smoke; measure the win with `tools/RunPerfBaseline.bat`. Record a baseline before the first edit. Do not put those timings into expected test values.
+
+The risky part is matching ROOT leftover, error-column, and deferred-error behavior, and keeping every `(` / `[` / UDF / lambda / HO shape on the trampoline.
 
 ## Memory
 
@@ -184,13 +268,14 @@ Basic `ParserSession` (`gSession`): per-evaluation cursor, errors, nest counters
 - C++ lambda body as span into `sourceKeep`, program shared by `shared_ptr`.
 - Basic `NestTryPushExprSpan`: nested spans without a string copy.
 - Basic `NestRunOwnedExprTail`: no copy when the tail is the whole buffer.
+- Basic trampoline pop / memo / HO / bound-param copies use `ValueAssignEval`; memo hits can be read through `NestMemoSlot`.
 - Scalar-only C++ eval skips array machinery unless a variable is an array.
 
 ### Ways to optimize memory (candidates)
 
 - Shrink hot-path `Expr` if a scalar-only node can omit unused fields. ABI / parser-wide layout; report before doing (design-practices).
 - Pool or arena AST nodes for compile-every-time hosts. Large change; measure compile allocations first.
-- Avoid `EvalValue` copies in Basic trampoline pop / memo store when the consumer only reads a scalar.
+- Remaining Basic `EvalValue` copies on nest function-return, `ans`, and raw commit.
 - Do not keep compiled C++ AST longer than needed; `resetCompileState` already drops it on the next compile. A long-lived `MathParser` holds `lastResult_` and `compiled_`.
 - Teardown spill `vector` only for bushy frontiers (array constructors, multi-arg calls). Unary towers should stay on the inline list.
 - Do not put a large teardown worklist on the native stack.

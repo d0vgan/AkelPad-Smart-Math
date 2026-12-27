@@ -2,10 +2,12 @@
 #include "MathParserInternal.hpp"
 
 using smartmath_internal::gcdSmUInt;
+using smartmath_internal::reduceSignedRational;
 using smartmath_internal::isWithinExactIntFromFloatRange;
 using smartmath_internal::tryExtractExactSmIntFromFloatStrict;
 using smartmath_internal::tryExtractExactSmIntFromFloatForPromote;
 using smartmath_internal::makeArrayFromScalars;
+using smartmath_internal::makeArrayFromScalarValues;
 using smartmath_internal::makeInlineLambdaValue;
 using smartmath_internal::applyUnaryBodyRemapFailure;
 using smartmath_internal::pointParseCursorAtName;
@@ -85,6 +87,7 @@ using smartmath_internal::CmpScalarIncompatiblePolicy;
 using smartmath_internal::scalarValueIsTime;
 using smartmath_internal::evalValueInvolvesTime;
 using smartmath_internal::cmpScalarValuesForCompare;
+using smartmath_internal::scalarSortLess;
 using smartmath_internal::lexCompareEvalValuesWalk;
 using smartmath_internal::tryLexicographicCompareEvalValues;
 using smartmath_internal::tryEvalComparisonOp;
@@ -2208,12 +2211,12 @@ std::size_t forEachCallArgScalarValues(const std::vector<EvalValue>& args, Visit
   return forEachCallArgScalarValuesPtr(args.data(), args.size(), std::forward<Visitor>(visit));
 }
 
-std::size_t countFlattenedScalars(const std::vector<EvalValue>& args) {
-  return forEachCallArgScalarValues(args, [](const EvalValue::ScalarValue&) {});
+std::size_t countFlattenedScalars(const EvalValue* args, std::size_t argc) {
+  return forEachCallArgScalarValuesPtr(args, argc, [](const EvalValue::ScalarValue&) {});
 }
 
-std::size_t countFlattenedScalarCapacity(const EvalValue* args, std::size_t argc) {
-  return forEachCallArgScalarValuesPtr(args, argc, [](const EvalValue::ScalarValue&) {});
+std::size_t countFlattenedScalars(const std::vector<EvalValue>& args) {
+  return countFlattenedScalars(args.data(), args.size());
 }
 
 void appendFlattenedEvalValue(const EvalValue& a, std::vector<EvalValue>& out) {
@@ -2229,7 +2232,7 @@ void appendFlattenedEvalValue(const EvalValue& a, std::vector<EvalValue>& out) {
 // Flattens argc values starting at args without copying them into a temporary vector first.
 bool flattenArgsToScalars(const EvalValue* args, std::size_t argc, std::vector<EvalValue>& out) {
   out.clear();
-  out.reserve(countFlattenedScalarCapacity(args, argc));
+  out.reserve(countFlattenedScalars(args, argc));
   for (std::size_t i = 0; i < argc; ++i) {
     appendFlattenedEvalValue(args[i], out);
   }
@@ -2250,7 +2253,7 @@ bool flattenArgsToScalars(const std::vector<EvalValue>& args, std::vector<EvalVa
 
 bool flattenArgsToScalarValues(const EvalValue* args, std::size_t argc, std::vector<EvalValue::ScalarValue>& out) {
   out.clear();
-  out.reserve(countFlattenedScalarCapacity(args, argc));
+  out.reserve(countFlattenedScalars(args, argc));
   forEachCallArgScalarValuesPtr(args, argc, [&](const EvalValue::ScalarValue& s) { out.push_back(s); });
   return !out.empty();
 }
@@ -2783,6 +2786,22 @@ bool tryApplyExactIntegerMultiplicationFromProduct(
   return false;
 }
 
+void finishGcdLcmFromMagnitudes(SmUInt aU, SmUInt bU, bool doLcm, bool preferSmInt, EvalValue& outV) {
+  if (aU == 0u && bU == 0u) {
+    outV = makeScalarInt(0);
+    return;
+  }
+  SmUInt mag = 0;
+  if (!doLcm) {
+    mag = gcdSmUInt(aU, bU);
+  } else if (!tryLcmSmUInt(aU, bU, mag)) {
+    const SmUInt g = gcdSmUInt(aU, bU);
+    outV = makeScalar(static_cast<SmFloat>(aU / g) * static_cast<SmFloat>(bU));
+    return;
+  }
+  outV = preferSmInt ? makeScalarSmUIntPreferInt(mag) : makeScalarSmUInt(mag);
+}
+
 int tryApplyGcdLcmScalars(
     const EvalValue::ScalarValue& a,
     const EvalValue::ScalarValue& b,
@@ -2791,21 +2810,7 @@ int tryApplyGcdLcmScalars(
   SmUInt aU = 0;
   SmUInt bU = 0;
   if (tryGetExactNonNegativeSmUIntFromScalar(a, aU) && tryGetExactNonNegativeSmUIntFromScalar(b, bU)) {
-    if (aU == 0u && bU == 0u) {
-      outV = makeScalarInt(0);
-      return 0;
-    }
-    if (!doLcm) {
-      outV = makeScalarSmUInt(gcdSmUInt(aU, bU));
-      return 0;
-    }
-    SmUInt lU = 0;
-    if (!tryLcmSmUInt(aU, bU, lU)) {
-      const SmUInt g = gcdSmUInt(aU, bU);
-      outV = makeScalar(static_cast<SmFloat>(aU / g) * static_cast<SmFloat>(bU));
-      return 0;
-    }
-    outV = makeScalarSmUInt(lU);
+    finishGcdLcmFromMagnitudes(aU, bU, doLcm, false, outV);
     return 0;
   }
   bool aNeg = false;
@@ -2813,21 +2818,7 @@ int tryApplyGcdLcmScalars(
   if (!tryGetExactSignMagnitudeFromScalar(a, aNeg, aU) || !tryGetExactSignMagnitudeFromScalar(b, bNeg, bU)) {
     return 1;
   }
-  if (aU == 0u && bU == 0u) {
-    outV = makeScalarInt(0);
-    return 0;
-  }
-  if (!doLcm) {
-    outV = makeScalarSmUIntPreferInt(gcdSmUInt(aU, bU));
-    return 0;
-  }
-  SmUInt lU = 0;
-  if (!tryLcmSmUInt(aU, bU, lU)) {
-    const SmUInt g = gcdSmUInt(aU, bU);
-    outV = makeScalar(static_cast<SmFloat>(aU / g) * static_cast<SmFloat>(bU));
-    return 0;
-  }
-  outV = makeScalarSmUIntPreferInt(lU);
+  finishGcdLcmFromMagnitudes(aU, bU, doLcm, true, outV);
   return 0;
 }
 
@@ -4558,16 +4549,7 @@ bool uniqueIsNanBearing(const UniqueEvalValue& ev) {
   return std::isnan(re) || std::isnan(im);
 }
 
-SmUInt uniqueHashKeyFromScalarValue(
-    const UniqueScalarValue& sv,
-    bool useComplex) {
-#if SMARTMATH_COMPLEX_NUMBERS
-  if (useComplex) {
-    return uniqueHashKeyMix(uniqueHashKeyFromRealScalar(sv), uniqueHashKeyFromImagScalar(sv));
-  }
-#else
-  (void)useComplex;
-#endif
+SmUInt uniqueHashKeyFromScalarValue(const UniqueScalarValue& sv) {
   return uniqueHashKeyFromRealScalar(sv);
 }
 
@@ -4694,7 +4676,7 @@ void dedupUniqueInPlace(
       values, supportTime,
       [useTimeDedup, supportTime](const UniqueEvalValue& ev) {
         return useTimeDedup ? uniqueHashKeyForTimeDomain(ev.scalarValue, supportTime)
-                            : uniqueHashKeyFromScalarValue(ev.scalarValue, false);
+                            : uniqueHashKeyFromScalarValue(ev.scalarValue);
       },
       cmpScalar);
 }
@@ -6107,17 +6089,7 @@ void scalarApplyReducedRationalPart(EvalValue::ScalarValue& s, bool imagPart, Sm
                                                 SmUInt den) {
   SmInt n = num;
   SmUInt d = den;
-  const SmUInt nMag = uintMagnitudeOfSmInt(n);
-  const SmUInt g = gcdSmUInt(nMag, d);
-  if (g > 1u) {
-    d /= g;
-    const SmUInt reducedMag = nMag / g;
-    if (n < 0) {
-      n = (reducedMag == kIntMinMag) ? kIntMin : -static_cast<SmInt>(reducedMag);
-    } else {
-      n = static_cast<SmInt>(reducedMag);
-    }
-  }
+  reduceSignedRational(n, d);
 #if SMARTMATH_COMPLEX_NUMBERS
   if (imagPart) {
     if (d == 1u) {
@@ -6714,6 +6686,14 @@ EvalValue makeArrayFromScalars(const std::vector<EvalValue>& v) {
   for (std::size_t i = 0; i < v.size(); ++i) {
     out.arr[i] = v[i].scalarValue;
   }
+  return out;
+}
+
+EvalValue makeArrayFromScalarValues(const std::vector<EvalValue::ScalarValue>& v) {
+  EvalValue out;
+  out.kind = ValueKind::Array;
+  out.scalarValue.scalarKind = ScalarKind::SmFloatingPoint;
+  out.arr = v;
   return out;
 }
 
@@ -8219,10 +8199,12 @@ bool rejectNumericBinaryPowWithTime(
 #endif
 
 // File-local builtin helpers demoted from MathParser (cpp-class-design cluster 5).
+using smartmath_internal::AggregateFoldMode;
 using smartmath_internal::BuiltinFunctionId;
 using smartmath_internal::CallErrorId;
 using smartmath_internal::EvalContext;
 using smartmath_internal::EvalValue;
+using smartmath_internal::ExactCartesianComponent;
 using smartmath_internal::ParseErrorId;
 using smartmath_internal::ValueKind;
 
@@ -8234,27 +8216,31 @@ EvalValue builtinUnaryMath(
     bool supportComplex,
     bool supportTime);
 
-MathParser::EvalValue MathParser::builtinMapBinaryTwoArg(
+EvalValue builtinMapBinaryTwoArg(
     EvalContext& ctx,
     const std::string& fnName,
     BuiltinFunctionId id,
     const std::vector<EvalValue>& args,
     const bool rejectComplexOperands,
-    const bool numericErrorOnMapFailure) const {
+    const bool numericErrorOnMapFailure,
+    const bool supportComplex,
+    const bool supportTime) {
 #if SMARTMATH_TIME_VALUES
-  if (rejectBinaryBuiltinTimeOperands(ctx, args[0], args[1], getSupportTimeValues())) {
+  if (rejectBinaryBuiltinTimeOperands(ctx, args[0], args[1], supportTime)) {
     return makeScalar(0);
   }
+#else
+  (void)supportTime;
 #endif
 #if SMARTMATH_COMPLEX_NUMBERS
-  if (rejectComplexOperands && getSupportComplexNumbers() &&
-      (evalValueHasNonzeroImaginary(args[0]) || evalValueHasNonzeroImaginary(args[1]))) {
-    ctx.fail(ParseErrorId::IncompatibleOperands);
+  if (rejectComplexOperands && rejectBuiltinArgsWithComplexImaginary(ctx, supportComplex, args)) {
     return makeScalar(0);
   }
+#else
+  (void)supportComplex;
 #endif
   bool ok = false;
-  EvalValue out = mapBinaryBuiltinMathFunction(args[0], args[1], id, ok, getSupportComplexNumbers());
+  EvalValue out = mapBinaryBuiltinMathFunction(args[0], args[1], id, ok, supportComplex);
   if (!ok) {
     if (!ctx.parseError) {
       setBinaryBuiltinBroadcastFailure(ctx, fnName, args[0], args[1], numericErrorOnMapFailure ? 2 : 3);
@@ -8588,6 +8574,17 @@ bool cmpScalarValuesForCompare(
   }
   cmpOut = cmpRealScalars(sa, sb);
   return true;
+}
+
+bool scalarSortLess(
+    const EvalValue::ScalarValue& a,
+    const EvalValue::ScalarValue& b,
+    bool supportComplex,
+    bool supportTime) {
+  int cmp = 0;
+  cmpScalarValuesForCompare(
+      nullptr, a, b, cmp, CmpScalarIncompatiblePolicy::SortLess, supportComplex, supportTime);
+  return cmp < 0;
 }
 
 }  // namespace smartmath_internal
@@ -10257,19 +10254,6 @@ bool MathParser::tryParseCompactSuffixTimeLiteral(EvalContext& ctx, EvalValue& o
   skipSpaces(ctx.p);
   const unsigned char c2 = static_cast<unsigned char>(*ctx.p);
   if (c2 >= static_cast<unsigned char>('a') && c2 <= static_cast<unsigned char>('z')) {
-    const auto peekKeywordNoConsume = [](const char* p, const char* kw) -> bool {
-      std::size_t n = 0;
-      while (kw[n] != '\0') {
-        const unsigned char a = static_cast<unsigned char>(p[n]);
-        const unsigned char b = static_cast<unsigned char>(kw[n]);
-        if (a == '\0' || std::tolower(a) != std::tolower(b)) {
-          return false;
-        }
-        ++n;
-      }
-      const char t = p[n];
-      return !(std::isalnum(static_cast<unsigned char>(t)) || t == '_');
-    };
     const bool kwOk = peekKeywordNoConsume(ctx.p, STR_AND) || peekKeywordNoConsume(ctx.p, STR_OR) ||
         peekKeywordNoConsume(ctx.p, STR_NOT);
     if (!kwOk) {
@@ -12831,25 +12815,14 @@ MathParser::EvalValue MathParser::evalExprBinary(
         if (ctx.parseError) return makeScalar(0);
 #if SMARTMATH_COMPLEX_NUMBERS
         if (getSupportComplexNumbers()) {
-          const auto valueHasComplex = [](const EvalValue& vv) -> bool {
-            if (vv.kind == ValueKind::Scalar) {
-              return scalarHasNonzeroImaginaryPart(vv.scalarValue);
-            }
-            for (const auto& el : vv.arr) {
-              if (scalarHasNonzeroImaginaryPart(el)) {
-                return true;
-              }
-            }
-            return false;
-          };
           const bool orderingOp = e.binaryOp == Expr::BinaryOp::CmpLt || e.binaryOp == Expr::BinaryOp::CmpLe ||
                                   e.binaryOp == Expr::BinaryOp::CmpGt || e.binaryOp == Expr::BinaryOp::CmpGe;
-          if (orderingOp && (valueHasComplex(l) || valueHasComplex(r))) {
+          if (orderingOp && (evalValueHasNonzeroImaginary(l) || evalValueHasNonzeroImaginary(r))) {
             ctx.fail(ParseErrorId::IncompatibleOperands);
             return makeScalar(0);
           }
 #if SMARTMATH_TIME_VALUES
-          if ((valueHasComplex(l) || valueHasComplex(r)) &&
+          if ((evalValueHasNonzeroImaginary(l) || evalValueHasNonzeroImaginary(r)) &&
               (evalValueInvolvesTime(l, getSupportTimeValues()) || evalValueInvolvesTime(r, getSupportTimeValues()))) {
             ctx.fail(ParseErrorId::IncompatibleOperands);
             return makeScalar(0);
@@ -13267,10 +13240,18 @@ EvalValue builtinLen(
   return makeScalarInt(static_cast<SmInt>(countFlattenedScalars(args)));
 }
 
-MathParser::EvalValue MathParser::builtinRepeat(
+EvalValue builtinRepeat(
     EvalContext& ctx,
     const std::string& fnName,
-    const std::vector<EvalValue>& args) const {
+    const std::vector<EvalValue>& args,
+    bool supportComplex,
+    bool supportTime) {
+#if !SMARTMATH_TIME_VALUES
+  (void)supportTime;
+#endif
+#if !SMARTMATH_COMPLEX_NUMBERS
+  (void)supportComplex;
+#endif
   std::vector<EvalValue> vals;
   copyArgToFlatEvalValues(args[0], vals);
   const bool emptyArray = vals.empty() && args[0].kind == ValueKind::Array;
@@ -13282,10 +13263,10 @@ MathParser::EvalValue MathParser::builtinRepeat(
   const EvalValue& countArg = args[1];
   if (countArg.kind == ValueKind::Array
 #if SMARTMATH_TIME_VALUES
-      || evalValueInvolvesTime(countArg, getSupportTimeValues())
+      || evalValueInvolvesTime(countArg, supportTime)
 #endif
 #if SMARTMATH_COMPLEX_NUMBERS
-      || (getSupportComplexNumbers() && evalValueHasNonzeroImaginary(countArg))
+      || (supportComplex && evalValueHasNonzeroImaginary(countArg))
 #endif
   ) {
     ctx.failCall(CallErrorId::IntegerValues, fnName);
@@ -13333,24 +13314,30 @@ MathParser::EvalValue MathParser::builtinRepeat(
   return makeArrayFromScalars(out);
 }
 
-MathParser::EvalValue MathParser::builtinRange(
+EvalValue builtinRange(
     EvalContext& ctx,
     const std::string& fnName,
-    const std::vector<EvalValue>& args) const {
+    const std::vector<EvalValue>& args,
+    bool supportComplex,
+    bool supportTime) {
   const auto tryGetRangeIntegerScalarArg =
-      [this](const EvalValue& v, bool& isNeg, SmUInt& mag) -> bool {
+      [supportComplex, supportTime](const EvalValue& v, bool& isNeg, SmUInt& mag) -> bool {
     if (v.kind == ValueKind::Array) {
       return false;
     }
 #if SMARTMATH_TIME_VALUES
-    if (evalValueInvolvesTime(v, getSupportTimeValues())) {
+    if (evalValueInvolvesTime(v, supportTime)) {
       return false;
     }
+#else
+    (void)supportTime;
 #endif
 #if SMARTMATH_COMPLEX_NUMBERS
-    if (getSupportComplexNumbers() && evalValueHasNonzeroImaginary(v)) {
+    if (supportComplex && evalValueHasNonzeroImaginary(v)) {
       return false;
     }
+#else
+    (void)supportComplex;
 #endif
     return tryGetExactSignMagnitudeFromScalar(v.scalarValue, isNeg, mag);
   };
@@ -13515,12 +13502,12 @@ bool tryExactIntegerMidpoint(
 }
 
 #if SMARTMATH_COMPLEX_NUMBERS
-MathParser::EvalValue MathParser::foldAggregateComplex(
+EvalValue foldAggregateComplex(
     EvalContext& ctx,
     const std::string& fnName,
     BuiltinFunctionId id,
     const std::vector<EvalValue>& args,
-    std::size_t itemCount) const {
+    std::size_t itemCount) {
   const auto forEachArgScalarValue = [&](const auto& fn) -> std::size_t {
     return forEachCallArgScalarValues(args, fn);
   };
@@ -13605,12 +13592,14 @@ SmInt timeMsEvenMidpointHalfAway(SmInt lo, SmInt hi) {
   return (halfNeg == kIntMinMag) ? kIntMin : -static_cast<SmInt>(halfNeg);
 }
 
-MathParser::EvalValue MathParser::foldAggregateTime(
+EvalValue foldAggregateTime(
     EvalContext& ctx,
     const std::string& fnName,
     BuiltinFunctionId id,
     const std::vector<EvalValue>& args,
-    std::size_t itemCount) const {
+    std::size_t itemCount,
+    bool supportComplex,
+    bool supportTime) {
   const auto forEachArgScalarValue = [&](const auto& fn) -> std::size_t {
     return forEachCallArgScalarValues(args, fn);
   };
@@ -13621,7 +13610,7 @@ MathParser::EvalValue MathParser::foldAggregateTime(
       if (!okM) {
         return;
       }
-      if (!scalarValueIsTime(s, getSupportTimeValues())) {
+      if (!scalarValueIsTime(s, supportTime)) {
         ctx.fail(constructTimeArrayMixedError(fnName));
         okM = false;
         return;
@@ -13631,22 +13620,11 @@ MathParser::EvalValue MathParser::foldAggregateTime(
     if (!okM) {
       return makeScalar(0);
     }
-    const bool supportComplex = getSupportComplexNumbers();
-    const bool supportTime = getSupportTimeValues();
     std::sort(
         timeVals.begin(),
         timeVals.end(),
         [supportComplex, supportTime](const EvalValue::ScalarValue& lhs, const EvalValue::ScalarValue& rhs) {
-          int cmp = 0;
-          cmpScalarValuesForCompare(
-              nullptr,
-              lhs,
-              rhs,
-              cmp,
-              CmpScalarIncompatiblePolicy::SortLess,
-              supportComplex,
-              supportTime);
-          return cmp < 0;
+          return scalarSortLess(lhs, rhs, supportComplex, supportTime);
         });
     const std::size_t hiTime = timeVals.size() / 2U;
     if ((timeVals.size() % 2U) == 1U) {
@@ -13664,7 +13642,7 @@ MathParser::EvalValue MathParser::foldAggregateTime(
     if (!okAgg) {
       return;
     }
-    if (!scalarValueIsTime(s, getSupportTimeValues())) {
+    if (!scalarValueIsTime(s, supportTime)) {
       ctx.fail(constructTimeArrayMixedError(fnName));
       okAgg = false;
       return;
@@ -13906,12 +13884,14 @@ EvalValue foldAggregateRealFloatSumProductAvg(
   return makeScalarMaybeExact(acc);
 }
 
-MathParser::EvalValue MathParser::foldAggregateReal(
+EvalValue foldAggregateReal(
     EvalContext& ctx,
     const std::string& fnName,
     BuiltinFunctionId id,
     const std::vector<EvalValue>& args,
-    std::size_t itemCount) const {
+    std::size_t itemCount,
+    bool supportComplex,
+    bool supportTime) {
   const auto forEachArgScalar = [&](const auto& fn) -> std::size_t {
     return forEachCallArgScalarValues(args, [&](const EvalValue::ScalarValue& sv) { fn(sv.scalar); });
   };
@@ -13957,22 +13937,11 @@ MathParser::EvalValue MathParser::foldAggregateReal(
           return makeScalar(s.scalar);
         }
       }
-      const bool supportComplex = getSupportComplexNumbers();
-      const bool supportTime = getSupportTimeValues();
       std::sort(
           vals.begin(),
           vals.end(),
           [supportComplex, supportTime](const EvalValue::ScalarValue& lhs, const EvalValue::ScalarValue& rhs) {
-            int cmp = 0;
-            cmpScalarValuesForCompare(
-                nullptr,
-                lhs,
-                rhs,
-                cmp,
-                CmpScalarIncompatiblePolicy::SortLess,
-                supportComplex,
-                supportTime);
-            return cmp < 0;
+            return scalarSortLess(lhs, rhs, supportComplex, supportTime);
           });
       const std::size_t hiIdx = vals.size() / 2U;
       if ((vals.size() % 2U) == 1U) {
@@ -13989,7 +13958,7 @@ MathParser::EvalValue MathParser::foldAggregateReal(
     case BuiltinFunctionId::Variance:
     case BuiltinFunctionId::Stddev: {
 #if SMARTMATH_TIME_VALUES
-      if (std::any_of(args.begin(), args.end(), [supportTime = getSupportTimeValues()](const EvalValue& v) { return evalValueInvolvesTime(v, supportTime); })) {
+      if (std::any_of(args.begin(), args.end(), [supportTime](const EvalValue& v) { return evalValueInvolvesTime(v, supportTime); })) {
         ctx.fail(ParseErrorId::IncompatibleOperands);
         return makeScalar(0);
       }
@@ -14022,12 +13991,20 @@ MathParser::EvalValue MathParser::foldAggregateReal(
   return makeScalar(0);
 }
 
-MathParser::EvalValue MathParser::aggregateFoldByMode(
+EvalValue aggregateFoldByMode(
     EvalContext& ctx,
     const std::string& fnName,
     BuiltinFunctionId id,
     const std::vector<EvalValue>& args,
-    AggregateFoldMode mode) const {
+    AggregateFoldMode mode,
+    bool supportComplex,
+    bool supportTime) {
+#if !SMARTMATH_COMPLEX_NUMBERS
+  (void)supportComplex;
+#endif
+#if !SMARTMATH_TIME_VALUES
+  (void)supportTime;
+#endif
   if (args.empty()) {
     ctx.failCall(CallErrorId::AtLeastN, fnName, 1);
     return makeScalar(0);
@@ -14043,31 +14020,34 @@ MathParser::EvalValue MathParser::aggregateFoldByMode(
 #endif
 #if SMARTMATH_TIME_VALUES
   case AggregateFoldMode::Time:
-    return foldAggregateTime(ctx, fnName, id, args, itemCount);
+    return foldAggregateTime(ctx, fnName, id, args, itemCount, supportComplex, supportTime);
 #endif
   case AggregateFoldMode::Real:
   default:
-    return foldAggregateReal(ctx, fnName, id, args, itemCount);
+    return foldAggregateReal(ctx, fnName, id, args, itemCount, supportComplex, supportTime);
   }
 }
 
-MathParser::EvalValue MathParser::builtinAggregateFamily(
+EvalValue builtinAggregateFamily(
     EvalContext& ctx,
     const std::string& fnName,
     BuiltinFunctionId id,
-    const std::vector<EvalValue>& args) const {
+    const std::vector<EvalValue>& args,
+    bool supportComplex,
+    bool supportTime) {
 #if SMARTMATH_TIME_VALUES
   const bool anyTimeAgg =
-      std::any_of(args.begin(), args.end(), [supportTime = getSupportTimeValues()](const EvalValue& v) { return evalValueInvolvesTime(v, supportTime); });
+      std::any_of(args.begin(), args.end(), [supportTime](const EvalValue& v) { return evalValueInvolvesTime(v, supportTime); });
   if (anyTimeAgg && id == BuiltinFunctionId::Product) {
     ctx.fail(ParseErrorId::IncompatibleOperands);
     return makeScalar(0);
   }
 #else
   const bool anyTimeAgg = false;
+  (void)supportTime;
 #endif
 #if SMARTMATH_COMPLEX_NUMBERS
-  if (getSupportComplexNumbers()) {
+  if (supportComplex) {
     const bool anyComplex = std::any_of(
         args.begin(), args.end(),
         [](const EvalValue& v) { return evalValueHasNonzeroImaginary(v); });
@@ -14085,10 +14065,13 @@ MathParser::EvalValue MathParser::builtinAggregateFamily(
       }
       if (id == BuiltinFunctionId::Sum || id == BuiltinFunctionId::Product || id == BuiltinFunctionId::Avg ||
           id == BuiltinFunctionId::Mean) {
-        return aggregateFoldByMode(ctx, fnName, id, args, AggregateFoldMode::Complex);
+        return aggregateFoldByMode(
+            ctx, fnName, id, args, AggregateFoldMode::Complex, supportComplex, supportTime);
       }
     }
   }
+#else
+  (void)supportComplex;
 #endif
 #if SMARTMATH_TIME_VALUES
   if (anyTimeAgg) {
@@ -14098,11 +14081,12 @@ MathParser::EvalValue MathParser::builtinAggregateFamily(
     }
     if (id == BuiltinFunctionId::Sum || id == BuiltinFunctionId::Min || id == BuiltinFunctionId::Max ||
         id == BuiltinFunctionId::Avg || id == BuiltinFunctionId::Mean || id == BuiltinFunctionId::Median) {
-      return aggregateFoldByMode(ctx, fnName, id, args, AggregateFoldMode::Time);
+      return aggregateFoldByMode(
+          ctx, fnName, id, args, AggregateFoldMode::Time, supportComplex, supportTime);
     }
   }
 #endif
-  return aggregateFoldByMode(ctx, fnName, id, args, AggregateFoldMode::Real);
+  return aggregateFoldByMode(ctx, fnName, id, args, AggregateFoldMode::Real, supportComplex, supportTime);
 }
 
 bool MathParser::isEligibleUnaryFunctionName(
@@ -14285,12 +14269,19 @@ bool MathParser::sortbyStableSortIndicesFromKeys(
   return true;
 }
 
-bool MathParser::tryBuiltinRatioScalar(EvalContext& ctx, const EvalValue::ScalarValue& sv, EvalValue& outV) const {
+bool tryBuiltinRatioScalar(
+    EvalContext& ctx,
+    const EvalValue::ScalarValue& sv,
+    EvalValue& outV,
+    bool supportComplex,
+    bool supportTime) {
 #if SMARTMATH_TIME_VALUES
-  if (scalarValueIsTime(sv, getSupportTimeValues())) {
+  if (scalarValueIsTime(sv, supportTime)) {
     ctx.fail(ParseErrorId::IncompatibleOperands);
     return false;
   }
+#else
+  (void)supportTime;
 #endif
   SmFloat ar = 0.0;
   SmFloat ai = 0.0;
@@ -14316,7 +14307,7 @@ bool MathParser::tryBuiltinRatioScalar(EvalContext& ctx, const EvalValue::Scalar
       return false;
     }
   }
-  if (getSupportComplexNumbers() && scalarHasNonzeroImaginaryPart(sv)) {
+  if (supportComplex && scalarHasNonzeroImaginaryPart(sv)) {
     SmInt numR = 0;
     SmUInt denR = 1;
     SmInt numI = 0;
@@ -14358,6 +14349,7 @@ bool MathParser::tryBuiltinRatioScalar(EvalContext& ctx, const EvalValue::Scalar
     return true;
   }
 #else
+  (void)supportComplex;
   if (std::isinf(ar)) {
     outV = makeScalar(ar);
     return true;
@@ -14404,10 +14396,12 @@ bool MathParser::tryBuiltinRatioScalar(EvalContext& ctx, const EvalValue::Scalar
   return true;
 }
 
-MathParser::EvalValue MathParser::builtinRatio(
+EvalValue builtinRatio(
     EvalContext& ctx,
     const std::string& fnName,
-    const std::vector<EvalValue>& args) const {
+    const std::vector<EvalValue>& args,
+    bool supportComplex,
+    bool supportTime) {
   EvalContext sub;
   std::vector<EvalValue> flat;
   if (!flattenArgsToScalars(&args[0], 1, flat)) {
@@ -14419,7 +14413,7 @@ MathParser::EvalValue MathParser::builtinRatio(
   }
   if (flat.size() == 1U && args[0].kind == ValueKind::Scalar) {
     EvalValue out = makeScalar(0);
-    if (!tryBuiltinRatioScalar(sub, flat[0].scalarValue, out)) {
+    if (!tryBuiltinRatioScalar(sub, flat[0].scalarValue, out, supportComplex, supportTime)) {
       if (sub.parseError) {
         ctx.fail(ParseErrorId::IncompatibleOperands);
       }
@@ -14427,19 +14421,19 @@ MathParser::EvalValue MathParser::builtinRatio(
     }
     return out;
   }
-  std::vector<EvalValue> wrapped;
+  std::vector<EvalValue::ScalarValue> wrapped;
   wrapped.reserve(flat.size());
   for (const auto& item : flat) {
     EvalValue tmp = makeScalar(0);
-    if (!tryBuiltinRatioScalar(sub, item.scalarValue, tmp)) {
+    if (!tryBuiltinRatioScalar(sub, item.scalarValue, tmp, supportComplex, supportTime)) {
       if (sub.parseError) {
         ctx.fail(ParseErrorId::IncompatibleOperands);
       }
       return makeScalar(0);
     }
-    wrapped.push_back(scalarFromScalarValue(tmp.scalarValue));
+    wrapped.push_back(tmp.scalarValue);
   }
-  return makeArrayFromScalars(wrapped);
+  return makeArrayFromScalarValues(wrapped);
 }
 
 bool MathParser::prepareUnaryCallableScalars(
@@ -14677,20 +14671,10 @@ MathParser::EvalValue MathParser::evalBuiltinHoUnary(
       for (std::size_t i = 0; i < fr.vals.size(); ++i) {
         sorted[i] = fr.vals[static_cast<std::size_t>(order[i])];
       }
-      std::vector<EvalValue> wrapped;
-      wrapped.reserve(sorted.size());
-      for (const auto& s : sorted) {
-        wrapped.push_back(scalarFromScalarValue(s));
-      }
-      out = makeArrayFromScalars(wrapped);
+      out = makeArrayFromScalarValues(sorted);
       return true;
     }
-    std::vector<EvalValue> wrapped;
-    wrapped.reserve(fr.kept.size());
-    for (const auto& s : fr.kept) {
-      wrapped.push_back(scalarFromScalarValue(s));
-    }
-    out = makeArrayFromScalars(wrapped);
+    out = makeArrayFromScalarValues(fr.kept);
     return true;
   };
 
@@ -15050,17 +15034,17 @@ MathParser::EvalValue MathParser::builtinFilter(
   return evalBuiltinHoUnary(ctx, HoUnaryOp::Filter, fnName, args, scopedVars);
 }
 
-MathParser::EvalValue MathParser::builtinSortFamily(
+EvalValue builtinSortFamily(
     EvalContext& ctx,
     const std::string& fnName,
     BuiltinFunctionId id,
-    const std::vector<EvalValue>& args) const {
+    const std::vector<EvalValue>& args,
+    bool supportComplex,
+    bool supportTime) {
   if (id == BuiltinFunctionId::Flat && args.empty()) {
     return makeArrayFromScalars({});
   }
 
-  const bool supportComplex = getSupportComplexNumbers();
-  const bool supportTime = getSupportTimeValues();
   const auto cmpUniqueEq = [supportComplex, supportTime](const EvalValue::ScalarValue& a,
                                                         const EvalValue::ScalarValue& b,
                                                         int& cmpOut) -> bool {
@@ -15075,10 +15059,7 @@ MathParser::EvalValue MathParser::builtinSortFamily(
   };
   const auto sortLess = [supportComplex, supportTime](const EvalValue::ScalarValue& a,
                                                       const EvalValue::ScalarValue& b) {
-    int cmp = 0;
-    cmpScalarValuesForCompare(
-        nullptr, a, b, cmp, CmpScalarIncompatiblePolicy::SortLess, supportComplex, supportTime);
-    return cmp < 0;
+    return scalarSortLess(a, b, supportComplex, supportTime);
   };
 
 #if SMARTMATH_COMPLEX_NUMBERS
@@ -15090,13 +15071,13 @@ MathParser::EvalValue MathParser::builtinSortFamily(
 #endif
 #if SMARTMATH_TIME_VALUES
   if (id == BuiltinFunctionId::Sort && supportTime &&
-      std::any_of(args.begin(), args.end(), [supportTime = getSupportTimeValues()](const EvalValue& v) { return evalValueInvolvesTime(v, supportTime); })) {
+      std::any_of(args.begin(), args.end(), [supportTime](const EvalValue& v) { return evalValueInvolvesTime(v, supportTime); })) {
     bool okTimeSort = true;
     forEachCallArgScalarValues(args, [&](const EvalValue::ScalarValue& s) {
       if (!okTimeSort) {
         return;
       }
-      if (!scalarValueIsTime(s, getSupportTimeValues())) {
+      if (!scalarValueIsTime(s, supportTime)) {
         ctx.fail(constructTimeArrayMixedError(fnName));
         okTimeSort = false;
       }
@@ -15150,37 +15131,38 @@ MathParser::EvalValue MathParser::builtinSortFamily(
   return makeArrayFromScalars(flat);
 }
 
-MathParser::EvalValue MathParser::builtinTimeUnit(
+EvalValue builtinTimeUnit(
     EvalContext& ctx,
     const std::string& fnName,
     BuiltinFunctionId id,
-    const std::vector<EvalValue>& args) const {
-  if (!getSupportTimeValues()) {
+    const std::vector<EvalValue>& args,
+    bool supportTime) {
+  if (!supportTime) {
     ctx.fail(ParseErrorId::IncompatibleOperands);
     return makeScalar(0);
   }
 #if SMARTMATH_TIME_VALUES
   const EvalValue& a0 = args[0];
   if (a0.kind == ValueKind::Scalar) {
-    if (!scalarValueIsTime(a0.scalarValue, getSupportTimeValues())) {
+    if (!scalarValueIsTime(a0.scalarValue, supportTime)) {
       ctx.fail(fnName + STR_TIME_EXPECTS_TIME_ARG);
       return makeScalar(0);
     }
     return evalValueFromTimeMs(id, timeTotalMsFromScalarValue(a0.scalarValue));
   }
   if (a0.kind == ValueKind::Array) {
-    return mapTimeUnitOverArray(ctx, fnName, id, a0, getSupportTimeValues());
+    return mapTimeUnitOverArray(ctx, fnName, id, a0, supportTime);
   }
   ctx.fail(fnName + STR_TIME_EXPECTS_TIME_ARG);
 #endif
   return makeScalar(0);
 }
 
-MathParser::EvalValue MathParser::builtinBaseFormat(
-    EvalContext& ctx,
-    const std::string& fnName,
+EvalValue builtinBaseFormat(
+    EvalContext& /*ctx*/,
+    const std::string& /*fnName*/,
     BuiltinFunctionId id,
-    const std::vector<EvalValue>& args) const {
+    const std::vector<EvalValue>& args) {
   EvalValue out;
   if (args.size() == 1) {
     out = args[0];
@@ -15197,16 +15179,28 @@ MathParser::EvalValue MathParser::builtinBaseFormat(
   return out;
 }
 
-MathParser::EvalValue MathParser::builtinPow(EvalContext& ctx, const std::vector<EvalValue>& args) const {
+EvalValue builtinPow(
+    EvalContext& ctx,
+    const std::vector<EvalValue>& args,
+    bool supportComplex,
+    bool supportTime) {
   const std::string fnName = getFunctionName(BuiltinFunctionId::Pow);
 #if SMARTMATH_TIME_VALUES
-  if (evalValueInvolvesTime(args[0], getSupportTimeValues()) || evalValueInvolvesTime(args[1], getSupportTimeValues())) {
-    ctx.fail(ParseErrorId::IncompatibleOperands);
+  if (rejectBinaryBuiltinTimeOperands(ctx, args[0], args[1], supportTime)) {
     return makeScalar(0);
   }
+#else
+  (void)supportTime;
 #endif
-  bool ok = false;
-  EvalValue out = mapBinary(ctx, args[0], args[1], '^', ok);
+  bool ok = true;
+  EvalValue out = mapBinaryBroadcast(
+      args[0],
+      args[1],
+      [&ctx, supportTime, supportComplex](
+          const EvalValue::ScalarValue& lv, const EvalValue::ScalarValue& rv, EvalValue& outS) -> bool {
+        return tryCombineBinaryScalars(ctx, '^', lv, rv, outS, supportTime, supportComplex);
+      },
+      ok);
   if (!ok) {
     if (!ctx.parseError) {
       setBinaryBuiltinBroadcastFailure(ctx, fnName, args[0], args[1], 2);
@@ -15216,30 +15210,28 @@ MathParser::EvalValue MathParser::builtinPow(EvalContext& ctx, const std::vector
   return out;
 }
 
-MathParser::EvalValue MathParser::builtinScalarBinaryFamily(
+EvalValue builtinScalarBinaryFamily(
     EvalContext& ctx,
     const std::string& fnName,
     BuiltinFunctionId id,
-    const std::vector<EvalValue>& args) const {
+    const std::vector<EvalValue>& args,
+    bool supportComplex,
+    bool supportTime) {
   if (id == BuiltinFunctionId::Atan2) {
-    return builtinMapBinaryTwoArg(ctx, fnName, id, args, true, false);
+    return builtinMapBinaryTwoArg(ctx, fnName, id, args, true, false, supportComplex, supportTime);
   }
   if (id == BuiltinFunctionId::Hypot) {
-    return builtinMapBinaryTwoArg(ctx, fnName, id, args, false, true);
+    return builtinMapBinaryTwoArg(ctx, fnName, id, args, false, true, supportComplex, supportTime);
   }
 
   if (id == BuiltinFunctionId::Clamp) {
-    if (args[1].kind != ValueKind::Scalar || args[2].kind != ValueKind::Scalar) {
-      ctx.failCall(CallErrorId::ScalarMinMax, fnName);
-      return makeScalar(0);
-    }
-    return builtinApplyClamp(ctx, args[0], args[1], args[2], getSupportComplexNumbers(), getSupportTimeValues());
+    return builtinApplyClamp(ctx, args[0], args[1], args[2], supportComplex, supportTime);
   }
 
   if (id == BuiltinFunctionId::Gcd || id == BuiltinFunctionId::Lcm || id == BuiltinFunctionId::Ncr ||
       id == BuiltinFunctionId::Npr) {
 #if SMARTMATH_COMPLEX_NUMBERS
-    if (rejectBuiltinArgsWithComplexImaginary(ctx, getSupportComplexNumbers(), args)) {
+    if (rejectBuiltinArgsWithComplexImaginary(ctx, supportComplex, args)) {
       return makeScalar(0);
     }
 #endif
@@ -15267,7 +15259,7 @@ MathParser::EvalValue MathParser::builtinScalarBinaryFamily(
   switch (id) {
     case BuiltinFunctionId::Random:
 #if SMARTMATH_COMPLEX_NUMBERS
-      if (rejectBuiltinArgsWithComplexImaginary(ctx, getSupportComplexNumbers(), args)) {
+      if (rejectBuiltinArgsWithComplexImaginary(ctx, supportComplex, args)) {
         return makeScalar(0);
       }
 #endif
@@ -15413,21 +15405,17 @@ EvalValue builtinDegRad(
     bool supportComplex) {
   (void)supportComplex;
 #if SMARTMATH_COMPLEX_NUMBERS
-  if (supportComplex) {
-    for (const auto& a : args) {
-      if (evalValueHasNonzeroImaginary(a)) {
-        ctx.fail(ParseErrorId::IncompatibleOperands);
-        return makeScalar(0);
-      }
-    }
+  if (rejectBuiltinArgsWithComplexImaginary(ctx, supportComplex, args)) {
+    return makeScalar(0);
   }
 #endif
   const bool toDeg = (id == BuiltinFunctionId::Deg);
+  const auto convertAngle = [toDeg](const EvalValue::ScalarValue& s) -> EvalValue {
+    const SmFloat x = s.scalar;
+    return makeScalarMaybeExact(toDeg ? (x * 180.0 / kPi) : (x * kPi / 180.0));
+  };
   if (args.size() == 1) {
-    return mapUnaryEvalValue(args[0], [&](const EvalValue::ScalarValue& s) -> EvalValue {
-      const SmFloat x = s.scalar;
-      return makeScalarMaybeExact(toDeg ? (x * 180.0 / kPi) : (x * kPi / 180.0));
-    });
+    return mapUnaryEvalValue(args[0], convertAngle);
   }
   std::vector<EvalValue> inVals;
   if (!flattenArgsToScalars(args, inVals)) {
@@ -15436,25 +15424,26 @@ EvalValue builtinDegRad(
   std::vector<EvalValue> outVals;
   outVals.reserve(inVals.size());
   for (const auto& item : inVals) {
-    const SmFloat x = item.scalarValue.scalar;
-    outVals.emplace_back(makeScalarMaybeExact(toDeg ? (x * 180.0 / kPi) : (x * kPi / 180.0)));
+    outVals.emplace_back(convertAngle(item.scalarValue));
   }
   return makeArrayFromScalars(outVals);
 }
 
-MathParser::EvalValue MathParser::builtinPolarCart(
+EvalValue builtinPolarCart(
     EvalContext& ctx,
     const std::string& fnName,
     BuiltinFunctionId id,
-    const std::vector<EvalValue>& args) const {
+    const std::vector<EvalValue>& args,
+    bool supportComplex) {
   const auto cartFromPolarScalars = [&](SmFloat rMag, SmFloat rAng) -> EvalValue {
 #if SMARTMATH_COMPLEX_NUMBERS
-    if (!getSupportComplexNumbers() && std::fabs(rAng) > kTolLost1) {
+    if (!supportComplex && std::fabs(rAng) > kTolLost1) {
       ctx.fail(ParseErrorId::IncompatibleOperands);
       return makeScalar(0);
     }
     return makeScalarComplexFromFloats(rMag * calcCos(rAng), rMag * calcSin(rAng));
 #else
+    (void)supportComplex;
     if (std::fabs(rAng) > kTolLost1) {
       ctx.fail(ParseErrorId::IncompatibleOperands);
       return makeScalar(0);
@@ -15482,7 +15471,7 @@ MathParser::EvalValue MathParser::builtinPolarCart(
     }
     EvalValue outS = makeScalar(0);
     if (!smartmath_internal::tryUnaryComplexBuiltinSupport(
-            getSupportComplexNumbers(), BuiltinFunctionId::Polar, polarIn.scalarValue, outS)) {
+            supportComplex, BuiltinFunctionId::Polar, polarIn.scalarValue, outS)) {
       ctx.failCall(CallErrorId::Numeric, fnName);
       return makeScalar(0);
     }
@@ -15496,7 +15485,7 @@ MathParser::EvalValue MathParser::builtinPolarCart(
     if (tryNormalizeUnaryScalarInput(args[0], cartIn)) {
       EvalValue outS = makeScalar(0);
       if (!smartmath_internal::tryUnaryComplexBuiltinSupport(
-              getSupportComplexNumbers(), BuiltinFunctionId::Cart, cartIn.scalarValue, outS)) {
+              supportComplex, BuiltinFunctionId::Cart, cartIn.scalarValue, outS)) {
         ctx.failCall(CallErrorId::Numeric, fnName);
         return makeScalar(0);
       }
@@ -15842,9 +15831,20 @@ EvalValue builtinUnaryMath(
   return result;
 }
 
-MathParser::EvalValue MathParser::builtinLog(EvalContext& ctx, const std::vector<EvalValue>& args) const {
+EvalValue builtinLog(
+    EvalContext& ctx,
+    const std::vector<EvalValue>& args,
+    bool supportComplex,
+    bool supportTime) {
   return builtinMapBinaryTwoArg(
-      ctx, getFunctionName(BuiltinFunctionId::Log), BuiltinFunctionId::Log, args, false, true);
+      ctx,
+      getFunctionName(BuiltinFunctionId::Log),
+      BuiltinFunctionId::Log,
+      args,
+      false,
+      true,
+      supportComplex,
+      supportTime);
 }
 
 MathParser::EvalValue MathParser::runBoundProgram(
@@ -16035,9 +16035,10 @@ MathParser::EvalValue MathParser::evalFunctionCall(
     case BuiltinCategory::Filter:
       return builtinFilter(ctx, fnName, args, scopedVars);
     case BuiltinCategory::Ratio:
-      return builtinRatio(ctx, fnName, args);
+      return builtinRatio(
+          ctx, fnName, args, getSupportComplexNumbers(), getSupportTimeValues());
     case BuiltinCategory::TimeUnit:
-      return builtinTimeUnit(ctx, fnName, id, args);
+      return builtinTimeUnit(ctx, fnName, id, args, getSupportTimeValues());
     case BuiltinCategory::ArrayTransform:
       if (id == BuiltinFunctionId::Unpack) {
         return builtinUnpack(ctx, args);
@@ -16045,19 +16046,24 @@ MathParser::EvalValue MathParser::evalFunctionCall(
       if (id == BuiltinFunctionId::Len) {
         return builtinLen(ctx, args);
       }
-      return builtinSortFamily(ctx, fnName, id, args);
+      return builtinSortFamily(
+          ctx, fnName, id, args, getSupportComplexNumbers(), getSupportTimeValues());
     case BuiltinCategory::Repeat:
-      return builtinRepeat(ctx, fnName, args);
+      return builtinRepeat(
+          ctx, fnName, args, getSupportComplexNumbers(), getSupportTimeValues());
     case BuiltinCategory::Range:
-      return builtinRange(ctx, fnName, args);
+      return builtinRange(
+          ctx, fnName, args, getSupportComplexNumbers(), getSupportTimeValues());
     case BuiltinCategory::Aggregate:
-      return builtinAggregateFamily(ctx, fnName, id, args);
+      return builtinAggregateFamily(
+          ctx, fnName, id, args, getSupportComplexNumbers(), getSupportTimeValues());
     case BuiltinCategory::BaseFormat:
       return builtinBaseFormat(ctx, fnName, id, args);
     case BuiltinCategory::Pow:
-      return builtinPow(ctx, args);
+      return builtinPow(ctx, args, getSupportComplexNumbers(), getSupportTimeValues());
     case BuiltinCategory::ScalarBinary:
-      return builtinScalarBinaryFamily(ctx, fnName, id, args);
+      return builtinScalarBinaryFamily(
+          ctx, fnName, id, args, getSupportComplexNumbers(), getSupportTimeValues());
     case BuiltinCategory::Rand:
       return builtinRand(ctx, args);
     case BuiltinCategory::Mod:
@@ -16066,16 +16072,17 @@ MathParser::EvalValue MathParser::evalFunctionCall(
       return builtinFactorial(ctx, fnName, args, getSupportComplexNumbers(), getSupportTimeValues());
 #if SMARTMATH_FACTORINT
     case BuiltinCategory::Factorint:
-      return builtinFactorint(ctx, fnName, args);
+      return smartmath_internal::builtinFactorint(
+          ctx, fnName, args, getSupportComplexNumbers());
 #endif
     case BuiltinCategory::DegRad:
       return builtinDegRad(ctx, fnName, id, args, getSupportComplexNumbers());
     case BuiltinCategory::Log:
-      return builtinLog(ctx, args);
+      return builtinLog(ctx, args, getSupportComplexNumbers(), getSupportTimeValues());
     case BuiltinCategory::UnaryMath:
       return builtinUnaryMath(ctx, fnName, id, args, getSupportComplexNumbers(), getSupportTimeValues());
     case BuiltinCategory::PolarCart:
-      return builtinPolarCart(ctx, fnName, id, args);
+      return builtinPolarCart(ctx, fnName, id, args, getSupportComplexNumbers());
     case BuiltinCategory::Iif:
     case BuiltinCategory::IsInstance:
       ctx.fail(ParseErrorId::InternalEvalError);

@@ -293,9 +293,6 @@ namespace smartmath_internal {
     bool hasExpandArgs() const { return (flags & fExpandArgs) != 0; }
     void setExpandArgs(bool v) { flags = v ? (flags | fExpandArgs) : (flags & ~fExpandArgs); }
     bool hasExpandCountUnknown() const { return (flags & fExpandCountUnknown) != 0; }
-    void setExpandCountUnknown(bool v) {
-      flags = v ? (flags | fExpandCountUnknown) : (flags & ~fExpandCountUnknown);
-    }
     bool hasRenderUnsigned() const { return (flags & fRenderUnsigned) != 0; }
     void setRenderUnsigned(bool v) { flags = v ? (flags | fRenderUnsigned) : (flags & ~fRenderUnsigned); }
     RenderBase getRenderBase() const {
@@ -324,6 +321,7 @@ namespace smartmath_internal {
 #endif
 
   EvalValue makeArrayFromScalars(const std::vector<EvalValue>& v);
+  EvalValue makeArrayFromScalarValues(const std::vector<EvalValue::ScalarValue>& v);
   EvalValue makeInlineLambdaValue(std::vector<std::string> params, LambdaBodyRef body);
 
   void scalarClearImaginary(EvalValue::ScalarValue& s);
@@ -376,8 +374,16 @@ namespace smartmath_internal {
     return std::isfinite(v) && std::fabs(v) <= smartmath::kMaxExactIntFromFloat;
   }
 
-  inline bool tryExtractExactSmIntFromFloatStrict(SmFloat v, SmInt& out) {
-    if (!isWithinExactIntFromFloatRange(v)) {
+  // allowEqual true: Strict identity, |v| <= maxAbs. false: Bound H promote, |v| < maxAbs.
+  inline bool tryExtractExactSmIntFromFloatBounded(SmFloat v, SmFloat maxAbs, bool allowEqual, SmInt& out) {
+    if (!std::isfinite(v)) {
+      return false;
+    }
+    if (allowEqual) {
+      if (std::fabs(v) > maxAbs) {
+        return false;
+      }
+    } else if (std::fabs(v) >= maxAbs) {
       return false;
     }
     if (!smartmath::isFloatInSmIntRange(v)) {
@@ -391,20 +397,13 @@ namespace smartmath_internal {
     return true;
   }
 
+  inline bool tryExtractExactSmIntFromFloatStrict(SmFloat v, SmInt& out) {
+    return tryExtractExactSmIntFromFloatBounded(v, smartmath::kMaxExactIntFromFloat, true, out);
+  }
+
   // Bound H: promote a computed float to exact int only when |v| < 2^min(|mant/2|, intBits-1).
   inline bool tryExtractExactSmIntFromFloatForPromote(SmFloat v, SmInt& out) {
-    if (!std::isfinite(v) || std::fabs(v) >= smartmath::kMaxExactIntFromFloatOp) {
-      return false;
-    }
-    if (!smartmath::isFloatInSmIntRange(v)) {
-      return false;
-    }
-    const SmInt asInt = static_cast<SmInt>(v);
-    if (v != static_cast<SmFloat>(asInt)) {
-      return false;
-    }
-    out = asInt;
-    return true;
+    return tryExtractExactSmIntFromFloatBounded(v, smartmath::kMaxExactIntFromFloatOp, false, out);
   }
 
   inline SmUInt gcdSmUInt(SmUInt a, SmUInt b) {
@@ -418,6 +417,20 @@ namespace smartmath_internal {
 
   inline SmUInt uintMagnitudeOfSmInt(SmInt v) {
     return v < 0 ? (SmUInt{0} - static_cast<SmUInt>(v)) : static_cast<SmUInt>(v);
+  }
+
+  inline void reduceSignedRational(SmInt& n, SmUInt& d) {
+    const SmUInt nMag = uintMagnitudeOfSmInt(n);
+    const SmUInt g = gcdSmUInt(nMag, d);
+    if (g > 1u) {
+      d /= g;
+      const SmUInt reducedMag = nMag / g;
+      if (n < 0) {
+        n = (reducedMag == kIntMinMag) ? kIntMin : -static_cast<SmInt>(reducedMag);
+      } else {
+        n = static_cast<SmInt>(reducedMag);
+      }
+    }
   }
 
   // mag must be <= kIntMinMag (2^(kIntBits-1)).
@@ -735,6 +748,11 @@ namespace smartmath_internal {
     SmInt signedValueI,
     SmUInt valueU,
     bool hasUIntValue);
+  EvalValue builtinFactorint(
+      EvalContext& ctx,
+      const std::string& fnName,
+      const std::vector<EvalValue>& args,
+      bool supportComplex);
 #endif
 
   std::string formatFloatFast(SmFloat v);
@@ -1163,6 +1181,12 @@ namespace smartmath_internal {
       const EvalValue::ScalarValue& sb,
       int& cmpOut,
       CmpScalarIncompatiblePolicy policy,
+      bool supportComplex,
+      bool supportTime);
+
+  bool scalarSortLess(
+      const EvalValue::ScalarValue& a,
+      const EvalValue::ScalarValue& b,
       bool supportComplex,
       bool supportTime);
 
