@@ -1280,6 +1280,93 @@ private function ExprTextForErrorSnippet() as String
   return *gSession.exprStart
 end function
 
+private function IsUtf8ContinuationByte(byval b as UByte) as Boolean
+  return (b and &hC0) = &h80
+end function
+
+'' Candidate lead for a UTF-8 character covering 1-based atPos: walk back over at most 3 continuation bytes.
+private function Utf8LeadCandidateAt(byval p as UByte ptr, byval atPos as Integer) as Integer
+  dim lead as Integer = atPos
+  dim walked as Integer = 0
+  while lead > 1 andalso IsUtf8ContinuationByte(p[lead - 1]) andalso walked < 3
+    lead -= 1
+    walked += 1
+  wend
+  return lead
+end function
+
+'' Length of a valid UTF-8 character at 1-based atPos, or 0 when the bytes are not a valid sequence.
+private function ValidUtf8CharLenAtPtr(byval p as UByte ptr, byval n as Integer, byval atPos as Integer) as Integer
+  if p = 0 orelse atPos < 1 orelse atPos > n then return 0
+  dim b0 as UByte = p[atPos - 1]
+  dim need as Integer
+  dim b1 as UByte
+  dim i as Integer
+  if b0 <= &h7F then return 1
+  if b0 >= &hC2 andalso b0 <= &hDF then
+    need = 2
+  elseif b0 >= &hE0 andalso b0 <= &hEF then
+    need = 3
+  elseif b0 >= &hF0 andalso b0 <= &hF4 then
+    need = 4
+  else
+    return 0
+  end if
+  if atPos + need - 1 > n then return 0
+  for i = 1 to need - 1
+    if IsUtf8ContinuationByte(p[atPos - 1 + i]) = FALSE then return 0
+  next i
+  b1 = p[atPos]
+  if b0 = &hE0 andalso b1 < &hA0 then return 0
+  if b0 = &hED andalso b1 > &h9F then return 0
+  if b0 = &hF0 andalso b1 < &h90 then return 0
+  if b0 = &hF4 andalso b1 > &h8F then return 0
+  return need
+end function
+
+'' If 1-based atPos is covered by a valid UTF-8 character, set lead/seqEnd and return TRUE.
+private function FindValidUtf8CharCovering(byval p as UByte ptr, byval n as Integer, byval atPos as Integer, byref lead as Integer, byref seqEnd as Integer) as Boolean
+  if p = 0 orelse atPos < 1 orelse atPos > n then return FALSE
+  lead = Utf8LeadCandidateAt(p, atPos)
+  dim seqLen as Integer = ValidUtf8CharLenAtPtr(p, n, lead)
+  if seqLen <= 0 then return FALSE
+  seqEnd = lead + seqLen - 1
+  if atPos < lead orelse atPos > seqEnd then return FALSE
+  return TRUE
+end function
+
+'' If inclusive 1-based endPos splits a valid UTF-8 character, extend through that character.
+'' Invalid or incomplete trailing bytes keep the original cut.
+private function ExtendEndPosThroughValidUtf8(byref s as String, byval endPos as Integer) as Integer
+  dim n as Integer = Len(s)
+  if endPos < 1 orelse endPos >= n then return endPos
+  dim p as UByte ptr = cast(UByte ptr, StrPtr(s))
+  if p = 0 then return endPos
+  '' Fast path: the next byte is not a continuation, so endPos is not inside a multi-byte character.
+  if IsUtf8ContinuationByte(p[endPos]) = FALSE then return endPos
+  dim lead as Integer
+  dim seqEnd as Integer
+  if FindValidUtf8CharCovering(p, n, endPos, lead, seqEnd) = FALSE then return endPos
+  if seqEnd > endPos then return seqEnd
+  return endPos
+end function
+
+'' If inclusive 1-based startPos splits a valid UTF-8 character, retreat to that character's lead.
+'' Invalid or incomplete leading bytes keep the original cut.
+private function RetreatStartPosThroughValidUtf8(byref s as String, byval startPos as Integer) as Integer
+  dim n as Integer = Len(s)
+  if startPos <= 1 orelse startPos > n then return startPos
+  dim p as UByte ptr = cast(UByte ptr, StrPtr(s))
+  if p = 0 then return startPos
+  '' Fast path: this byte is not a continuation, so startPos is not inside a multi-byte character.
+  if IsUtf8ContinuationByte(p[startPos - 1]) = FALSE then return startPos
+  dim lead as Integer
+  dim seqEnd as Integer
+  if FindValidUtf8CharCovering(p, n, startPos, lead, seqEnd) = FALSE then return startPos
+  if lead < startPos then return lead
+  return startPos
+end function
+
 private function BuildErrorSnippet(byval col as Integer, byref exprText as String) as String
   if len(exprText) = 0 then return ""
 
@@ -1294,6 +1381,8 @@ private function BuildErrorSnippet(byval col as Integer, byref exprText as Strin
   if startPos < 1 then startPos = 1
   if endPos > exprLen then endPos = exprLen
   if endPos < startPos then endPos = startPos
+  startPos = RetreatStartPosThroughValidUtf8(exprText, startPos)
+  endPos = ExtendEndPosThroughValidUtf8(exprText, endPos)
 
   dim snippet as String = mid(exprText, startPos, endPos - startPos + 1)
   dim markerPos as Integer = col - startPos + 1

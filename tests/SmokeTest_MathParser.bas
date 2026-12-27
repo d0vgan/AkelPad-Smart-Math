@@ -6349,6 +6349,74 @@ private sub RunUnknownNameColumnTests()
   print ""
 end sub
 
+'' Check one snippet case: needle must appear, forbidden must not.
+private sub CheckErrorSnippetUtf8Case(byref expr as String, byref needle as String, byref forbidden as String, byref label as String, byref subPass as Integer, byref subFail as Integer)
+  dim r as SmFloat
+  dim rt as String
+  dim ia as Boolean
+  dim errText as String
+  if Parser_TryEvaluateEx(expr, r, rt, ia) then
+    print "[snippet-utf8] FAIL: " & label & " expected an error"
+    subFail += 1
+    exit sub
+  end if
+  errText = Parser_GetLastError()
+  if instr(errText, needle) = 0 orelse (len(forbidden) > 0 andalso instr(errText, forbidden) > 0) then
+    print "[snippet-utf8] FAIL: " & label & " -> """ & errText & """"
+    subFail += 1
+  else
+    subPass += 1
+  end if
+end sub
+
+'' Trailing and left snippet cuts keep valid UTF-8 characters whole and leave invalid bytes on the old cut.
+private sub RunErrorSnippetUtf8Tests()
+  print "=== error snippet UTF-8 cuts ==="
+  dim subPass as Integer = 0
+  dim subFail as Integer = 0
+  dim smile as String = chr(&hE2) & chr(&h98) & chr(&hBA)
+  dim copySign as String = chr(&hC2) & chr(&hA9)
+  dim emoji as String = chr(&hF0) & chr(&h9F) & chr(&h98) & chr(&h80)
+
+  Parser_ClearVariables()
+
+  '' Right cut, error at col 1. endPos = 19 before a UTF-8 snap.
+  CheckErrorSnippetUtf8Case("@" & string(30, "x"), "|@" & string(18, "x"), "", "ASCII right span", subPass, subFail)
+  CheckErrorSnippetUtf8Case("@" & string(17, "x") & copySign & "YY", "|@" & string(17, "x") & copySign, "Y", "valid 2-byte cut on lead", subPass, subFail)
+  CheckErrorSnippetUtf8Case("@" & string(16, "x") & copySign & "YY", "|@" & string(16, "x") & copySign, "Y", "valid 2-byte cut on last", subPass, subFail)
+  CheckErrorSnippetUtf8Case("@" & string(17, "x") & smile & "YYYY", "|@" & string(17, "x") & smile, "Y", "valid 3-byte cut on lead", subPass, subFail)
+  CheckErrorSnippetUtf8Case("@" & string(16, "x") & smile & "YYYY", "|@" & string(16, "x") & smile, smile & "Y", "valid 3-byte cut on middle", subPass, subFail)
+  CheckErrorSnippetUtf8Case("@" & string(15, "x") & smile & "YYYY", "|@" & string(15, "x") & smile, "Y", "valid 3-byte cut on last", subPass, subFail)
+  CheckErrorSnippetUtf8Case("@" & string(17, "x") & emoji & "YY", "|@" & string(17, "x") & emoji, "Y", "valid 4-byte cut on lead", subPass, subFail)
+  CheckErrorSnippetUtf8Case("@" & string(16, "x") & emoji & "YY", "|@" & string(16, "x") & emoji, "Y", "valid 4-byte cut on byte 2", subPass, subFail)
+  CheckErrorSnippetUtf8Case("@" & string(15, "x") & emoji & "YY", "|@" & string(15, "x") & emoji, "Y", "valid 4-byte cut on byte 3", subPass, subFail)
+  CheckErrorSnippetUtf8Case("@" & string(14, "x") & emoji & "YY", "|@" & string(14, "x") & emoji, "Y", "valid 4-byte cut on last", subPass, subFail)
+
+  CheckErrorSnippetUtf8Case("@" & string(16, "x") & chr(&hE2) & chr(&h98) & "Z", "|@" & string(16, "x") & chr(&hE2) & chr(&h98), "Z", "invalid 3-byte keeps old cut", subPass, subFail)
+  CheckErrorSnippetUtf8Case("@" & string(16, "x") & chr(&hE0) & chr(&h80) & chr(&h80) & "YY", "|@" & string(16, "x") & chr(&hE0) & chr(&h80), chr(&h80) & "Y", "overlong 3-byte keeps old cut", subPass, subFail)
+  CheckErrorSnippetUtf8Case("@" & string(16, "x") & chr(&hED) & chr(&hA0) & chr(&h80) & "YY", "|@" & string(16, "x") & chr(&hED) & chr(&hA0), chr(&h80) & "Y", "surrogate 3-byte keeps old cut", subPass, subFail)
+  CheckErrorSnippetUtf8Case("@" & string(15, "x") & chr(&hF4) & chr(&h90) & chr(&h80) & chr(&h80) & "YY", "|@" & string(15, "x") & chr(&hF4) & chr(&h90) & chr(&h80), chr(&h80) & "Y", "out-of-range 4-byte keeps old cut", subPass, subFail)
+  CheckErrorSnippetUtf8Case("@" & string(16, "x") & chr(&hC0) & chr(&h80) & "YY", "|@" & string(16, "x") & chr(&hC0) & chr(&h80), "Y", "invalid C0 lead keeps old cut", subPass, subFail)
+  CheckErrorSnippetUtf8Case("@" & string(16, "x") & chr(&hF5) & chr(&h80) & chr(&h80) & chr(&h80) & "Y", "|@" & string(16, "x") & chr(&hF5) & chr(&h80), chr(&h80) & chr(&h80), "invalid F5 lead keeps old cut", subPass, subFail)
+  CheckErrorSnippetUtf8Case("@" & string(17, "x") & chr(&h80) & "YY", "|@" & string(17, "x") & chr(&h80), "Y", "lone continuation keeps old cut", subPass, subFail)
+  CheckErrorSnippetUtf8Case("@" & string(16, "x") & chr(&hE2) & chr(&h98), "|@" & string(16, "x") & chr(&hE2) & chr(&h98), "", "truncated 3-byte at end keeps old cut", subPass, subFail)
+  CheckErrorSnippetUtf8Case("@" & string(15, "x") & chr(&hF0) & chr(&h9F) & chr(&h98) & "Z", "|@" & string(15, "x") & chr(&hF0) & chr(&h9F) & chr(&h98), "Z", "invalid 4-byte keeps old cut", subPass, subFail)
+
+  '' Left span: a long ASCII prefix puts startPos on ASCII, 18 bytes before the UTF-8 error.
+  CheckErrorSnippetUtf8Case(string(20, "x") & smile & "nnn", string(18, "x") & "|" & smile, "", "left span before valid 3-byte", subPass, subFail)
+  CheckErrorSnippetUtf8Case(string(20, "x") & copySign & "nnn", string(18, "x") & "|" & copySign, "", "left span before valid 2-byte", subPass, subFail)
+  CheckErrorSnippetUtf8Case(string(20, "x") & emoji & "nnn", string(18, "x") & "|" & emoji, "", "left span before valid 4-byte", subPass, subFail)
+  CheckErrorSnippetUtf8Case(string(20, "x") & chr(&hE2) & chr(&h98) & "Z", string(18, "x") & "|" & chr(&hE2) & chr(&h98) & "Z", "", "left span before invalid 3-byte", subPass, subFail)
+  CheckErrorSnippetUtf8Case(string(20, "x") & chr(&hE0) & chr(&h80) & chr(&h80), string(18, "x") & "|" & chr(&hE0) & chr(&h80) & chr(&h80), "", "left span before overlong 3-byte", subPass, subFail)
+  CheckErrorSnippetUtf8Case(string(20, "(") & smile, string(18, "(") & "|" & smile, "", "left span of paren prefix before valid 3-byte", subPass, subFail)
+
+  Parser_ClearVariables()
+  g_passed += subPass
+  g_failed += subFail
+  print "error snippet UTF-8 sub-tests: passed " & str(subPass) & ", failed " & str(subFail)
+  print ""
+end sub
+
 '' Exact display: a non-exact float must not look like an exact integer.
 '' Digits from Python: format(4285714285714285.5, '.16g') and format((2**53)*1.1, '.15e').
 private sub RunInexactFloatDisplayTests()
@@ -6728,7 +6796,7 @@ end sub
 
 sub Main()
 #ifdef SM_BASELINE_WIDTHS
-  dim tests(1 to 2512) as SmokeCase
+  dim tests(1 to 2528) as SmokeCase
   ' Inline tag legend:
   ' [spec] = intended language behavior (primary contract)
   ' [regression-lock] = current behavior intentionally locked for compatibility
@@ -9329,6 +9397,22 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2510).expr = "udfafter(x)=x; udfafter(1); udfnew(x)=x+1; udfnew(2)": tests(2510).expected = "3" ' [udf] a later statement may define a new function after a call
   tests(2511).expr = "f=a,a:a": tests(2511).expectedErrContains = "duplicate parameter name: a" ' [lambda] duplicate parameter includes the name
   tests(2512).expr = "filter((1,2), a,a:a)": tests(2512).expectedErrContains = "duplicate parameter name: a" ' [lambda] anonymous duplicate parameter includes the name
+  tests(2513).expr = "@" & string(30, "x"): tests(2513).expectedErrContains = "|@" & string(18, "x") ' [snippet] ASCII right span stays 18 bytes
+  tests(2514).expr = "@" & string(16, "x") & chr(&hE2) & chr(&h98) & chr(&hBA) & "YYYY": tests(2514).expectedErrContains = "|@" & string(16, "x") & chr(&hE2) & chr(&h98) & chr(&hBA) ' [snippet] valid 3-byte UTF-8 is not cut mid-character
+  tests(2515).expr = "@" & string(17, "x") & chr(&hC2) & chr(&hA9) & "YY": tests(2515).expectedErrContains = "|@" & string(17, "x") & chr(&hC2) & chr(&hA9) ' [snippet] valid 2-byte UTF-8 is not cut mid-character
+  tests(2516).expr = "@" & string(15, "x") & chr(&hF0) & chr(&h9F) & chr(&h98) & chr(&h80) & "YY": tests(2516).expectedErrContains = "|@" & string(15, "x") & chr(&hF0) & chr(&h9F) & chr(&h98) & chr(&h80) ' [snippet] valid 4-byte UTF-8 is not cut mid-character
+  tests(2517).expr = "@" & string(16, "x") & chr(&hE2) & chr(&h98) & "Z": tests(2517).expectedErrContains = "|@" & string(16, "x") & chr(&hE2) & chr(&h98) ' [snippet] invalid trailing UTF-8 keeps the old cut
+  tests(2518).expr = "@" & string(17, "x") & chr(&hE2) & chr(&h98) & chr(&hBA) & "YYYY": tests(2518).expectedErrContains = "|@" & string(17, "x") & chr(&hE2) & chr(&h98) & chr(&hBA) ' [snippet] valid 3-byte UTF-8 cut on the lead byte
+  tests(2519).expr = "@" & string(15, "x") & chr(&hE2) & chr(&h98) & chr(&hBA) & "YYYY": tests(2519).expectedErrContains = "|@" & string(15, "x") & chr(&hE2) & chr(&h98) & chr(&hBA) ' [snippet] valid 3-byte UTF-8 cut on the last byte
+  tests(2520).expr = "@" & string(16, "x") & chr(&hC2) & chr(&hA9) & "YY": tests(2520).expectedErrContains = "|@" & string(16, "x") & chr(&hC2) & chr(&hA9) ' [snippet] valid 2-byte UTF-8 cut on the last byte
+  tests(2521).expr = "@" & string(17, "x") & chr(&hF0) & chr(&h9F) & chr(&h98) & chr(&h80) & "YY": tests(2521).expectedErrContains = "|@" & string(17, "x") & chr(&hF0) & chr(&h9F) & chr(&h98) & chr(&h80) ' [snippet] valid 4-byte UTF-8 cut on the lead byte
+  tests(2522).expr = "@" & string(16, "x") & chr(&hF0) & chr(&h9F) & chr(&h98) & chr(&h80) & "YY": tests(2522).expectedErrContains = "|@" & string(16, "x") & chr(&hF0) & chr(&h9F) & chr(&h98) & chr(&h80) ' [snippet] valid 4-byte UTF-8 cut on byte 2
+  tests(2523).expr = "@" & string(14, "x") & chr(&hF0) & chr(&h9F) & chr(&h98) & chr(&h80) & "YY": tests(2523).expectedErrContains = "|@" & string(14, "x") & chr(&hF0) & chr(&h9F) & chr(&h98) & chr(&h80) ' [snippet] valid 4-byte UTF-8 cut on the last byte
+  tests(2524).expr = "@" & string(16, "x") & chr(&hE0) & chr(&h80) & chr(&h80) & "YY": tests(2524).expectedErrContains = "|@" & string(16, "x") & chr(&hE0) & chr(&h80) ' [snippet] overlong trailing UTF-8 keeps the old cut
+  tests(2525).expr = "@" & string(16, "x") & chr(&hED) & chr(&hA0) & chr(&h80) & "YY": tests(2525).expectedErrContains = "|@" & string(16, "x") & chr(&hED) & chr(&hA0) ' [snippet] surrogate trailing UTF-8 keeps the old cut
+  tests(2526).expr = "@" & string(15, "x") & chr(&hF4) & chr(&h90) & chr(&h80) & chr(&h80) & "YY": tests(2526).expectedErrContains = "|@" & string(15, "x") & chr(&hF4) & chr(&h90) & chr(&h80) ' [snippet] out-of-range trailing UTF-8 keeps the old cut
+  tests(2527).expr = string(20, "x") & chr(&hE2) & chr(&h98) & chr(&hBA) & "nnn": tests(2527).expectedErrContains = string(18, "x") & "|" & chr(&hE2) & chr(&h98) & chr(&hBA) ' [snippet] left span stays on ASCII before a valid 3-byte error
+  tests(2528).expr = string(20, "x") & chr(&hE2) & chr(&h98) & "Z": tests(2528).expectedErrContains = string(18, "x") & "|" & chr(&hE2) & chr(&h98) & "Z" ' [snippet] left span stays on ASCII before an invalid 3-byte error
 
   dim uniqueTotal as Integer
   dim duplicateTotal as Integer
@@ -9417,6 +9501,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   RunUdfAssignReplaceTests()
   RunUnknownNameUniqueListTests()
   RunUnknownNameColumnTests()
+  RunErrorSnippetUtf8Tests()
   RunMaxEvaluationDepthTests()
   RunNestCheapRejectTests()
   RunNestTrampolineMixTests()

@@ -3231,6 +3231,82 @@ std::vector<TestCase> buildRegressionCases() {
                 }
                 return true;
               }});
+  t.push_back({"regression/error snippet completes a valid trailing UTF-8 character", [](std::string& why) {
+                MathParser p;
+                const std::string smile = std::string("\xE2\x98\xBA", 3);
+                const std::string copySign = std::string("\xC2\xA9", 2);
+                const std::string emoji = std::string("\xF0\x9F\x98\x80", 4);
+                const auto check = [&](const std::string& expr, const std::string& needle, const std::string& forbidden,
+                                       const char* label) -> bool {
+                  p.parseAndEvaluate(expr);
+                  const std::string err = p.getError();
+                  if (err.find(needle) == std::string::npos ||
+                      (!forbidden.empty() && err.find(forbidden) != std::string::npos)) {
+                    why = std::string(label) + " got \"" + err + "\"";
+                    return false;
+                  }
+                  return true;
+                };
+                if (!check(std::string("@") + std::string(30, 'x'), std::string("|@") + std::string(18, 'x'), "",
+                           "ASCII right span") ||
+                    !check(std::string("@") + std::string(17, 'x') + copySign + "YY",
+                           std::string("|@") + std::string(17, 'x') + copySign, "Y", "valid 2-byte cut on lead") ||
+                    !check(std::string("@") + std::string(16, 'x') + copySign + "YY",
+                           std::string("|@") + std::string(16, 'x') + copySign, "Y", "valid 2-byte cut on last") ||
+                    !check(std::string("@") + std::string(17, 'x') + smile + "YYYY",
+                           std::string("|@") + std::string(17, 'x') + smile, "Y", "valid 3-byte cut on lead") ||
+                    !check(std::string("@") + std::string(16, 'x') + smile + "YYYY",
+                           std::string("|@") + std::string(16, 'x') + smile, smile + "Y", "valid 3-byte cut on middle") ||
+                    !check(std::string("@") + std::string(15, 'x') + smile + "YYYY",
+                           std::string("|@") + std::string(15, 'x') + smile, "Y", "valid 3-byte cut on last") ||
+                    !check(std::string("@") + std::string(17, 'x') + emoji + "YY",
+                           std::string("|@") + std::string(17, 'x') + emoji, "Y", "valid 4-byte cut on lead") ||
+                    !check(std::string("@") + std::string(16, 'x') + emoji + "YY",
+                           std::string("|@") + std::string(16, 'x') + emoji, "Y", "valid 4-byte cut on byte 2") ||
+                    !check(std::string("@") + std::string(15, 'x') + emoji + "YY",
+                           std::string("|@") + std::string(15, 'x') + emoji, "Y", "valid 4-byte cut on byte 3") ||
+                    !check(std::string("@") + std::string(14, 'x') + emoji + "YY",
+                           std::string("|@") + std::string(14, 'x') + emoji, "Y", "valid 4-byte cut on last") ||
+                    !check(std::string("@") + std::string(16, 'x') + "\xE2\x98" "Z",
+                           std::string("|@") + std::string(16, 'x') + "\xE2\x98", "Z", "invalid 3-byte keeps old cut") ||
+                    !check(std::string("@") + std::string(16, 'x') + "\xE0\x80\x80YY",
+                           std::string("|@") + std::string(16, 'x') + "\xE0\x80", std::string("\x80Y", 2),
+                           "overlong 3-byte keeps old cut") ||
+                    !check(std::string("@") + std::string(16, 'x') + "\xED\xA0\x80YY",
+                           std::string("|@") + std::string(16, 'x') + "\xED\xA0", std::string("\x80Y", 2),
+                           "surrogate 3-byte keeps old cut") ||
+                    !check(std::string("@") + std::string(15, 'x') + "\xF4\x90\x80\x80YY",
+                           std::string("|@") + std::string(15, 'x') + "\xF4\x90\x80", std::string("\x80Y", 2),
+                           "out-of-range 4-byte keeps old cut") ||
+                    !check(std::string("@") + std::string(16, 'x') + "\xC0\x80YY",
+                           std::string("|@") + std::string(16, 'x') + "\xC0\x80", "Y", "invalid C0 lead keeps old cut") ||
+                    !check(std::string("@") + std::string(16, 'x') + "\xF5\x80\x80\x80Y",
+                           std::string("|@") + std::string(16, 'x') + "\xF5\x80", std::string("\x80\x80", 2),
+                           "invalid F5 lead keeps old cut") ||
+                    !check(std::string("@") + std::string(17, 'x') + "\x80YY",
+                           std::string("|@") + std::string(17, 'x') + "\x80", "Y", "lone continuation keeps old cut") ||
+                    !check(std::string("@") + std::string(16, 'x') + "\xE2\x98",
+                           std::string("|@") + std::string(16, 'x') + "\xE2\x98", "",
+                           "truncated 3-byte at end keeps old cut") ||
+                    !check(std::string("@") + std::string(15, 'x') + "\xF0\x9F\x98" "Z",
+                           std::string("|@") + std::string(15, 'x') + "\xF0\x9F\x98", "Z",
+                           "invalid 4-byte keeps old cut") ||
+                    !check(std::string(20, 'x') + smile + "nnn", std::string(18, 'x') + "|" + smile, "",
+                           "left span before valid 3-byte") ||
+                    !check(std::string(20, 'x') + copySign + "nnn", std::string(18, 'x') + "|" + copySign, "",
+                           "left span before valid 2-byte") ||
+                    !check(std::string(20, 'x') + emoji + "nnn", std::string(18, 'x') + "|" + emoji, "",
+                           "left span before valid 4-byte") ||
+                    !check(std::string(20, 'x') + "\xE2\x98" "Z",
+                           std::string(18, 'x') + "|" + "\xE2\x98" "Z", "", "left span before invalid 3-byte") ||
+                    !check(std::string(20, 'x') + "\xE0\x80\x80",
+                           std::string(18, 'x') + "|" + "\xE0\x80\x80", "", "left span before overlong 3-byte") ||
+                    !check(std::string(20, '(') + smile, std::string(18, '(') + "|" + smile, "",
+                           "left span of paren prefix before valid 3-byte")) {
+                  return false;
+                }
+                return true;
+              }});
   t.push_back({"regression/unknown-variable leftover col 1 is omitted", [](std::string& why) {
                 MathParser p;
                 const auto expectNoCol = [&](const std::string& expr, const std::string& needle) {
@@ -7949,6 +8025,22 @@ static const ParityBasicCase kParityTimeFromSmokeCases[] = {
     {ParityBasicCase::Kind::ErrorContains, "f=a,a:a", "duplicate parameter name: a"} ,
     {ParityBasicCase::Kind::ErrorContains, "filter((1,2), a,a:a)", "duplicate parameter name: a"} ,
 #endif
+    {ParityBasicCase::Kind::ErrorContains, "@xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "|@xxxxxxxxxxxxxxxxxx"} ,
+    {ParityBasicCase::Kind::ErrorContains, "@xxxxxxxxxxxxxxxx\xE2\x98\xBAYYYY", "|@xxxxxxxxxxxxxxxx\xE2\x98\xBA"} ,
+    {ParityBasicCase::Kind::ErrorContains, "@xxxxxxxxxxxxxxxxx\xC2\xA9YY", "|@xxxxxxxxxxxxxxxxx\xC2\xA9"} ,
+    {ParityBasicCase::Kind::ErrorContains, "@xxxxxxxxxxxxxxx\xF0\x9F\x98\x80YY", "|@xxxxxxxxxxxxxxx\xF0\x9F\x98\x80"} ,
+    {ParityBasicCase::Kind::ErrorContains, "@xxxxxxxxxxxxxxxx\xE2\x98Z", "|@xxxxxxxxxxxxxxxx\xE2\x98"} ,
+    {ParityBasicCase::Kind::ErrorContains, "@xxxxxxxxxxxxxxxxx\xE2\x98\xBAYYYY", "|@xxxxxxxxxxxxxxxxx\xE2\x98\xBA"} ,
+    {ParityBasicCase::Kind::ErrorContains, "@xxxxxxxxxxxxxxx\xE2\x98\xBAYYYY", "|@xxxxxxxxxxxxxxx\xE2\x98\xBA"} ,
+    {ParityBasicCase::Kind::ErrorContains, "@xxxxxxxxxxxxxxxx\xC2\xA9YY", "|@xxxxxxxxxxxxxxxx\xC2\xA9"} ,
+    {ParityBasicCase::Kind::ErrorContains, "@xxxxxxxxxxxxxxxxx\xF0\x9F\x98\x80YY", "|@xxxxxxxxxxxxxxxxx\xF0\x9F\x98\x80"} ,
+    {ParityBasicCase::Kind::ErrorContains, "@xxxxxxxxxxxxxxxx\xF0\x9F\x98\x80YY", "|@xxxxxxxxxxxxxxxx\xF0\x9F\x98\x80"} ,
+    {ParityBasicCase::Kind::ErrorContains, "@xxxxxxxxxxxxxx\xF0\x9F\x98\x80YY", "|@xxxxxxxxxxxxxx\xF0\x9F\x98\x80"} ,
+    {ParityBasicCase::Kind::ErrorContains, "@xxxxxxxxxxxxxxxx\xE0\x80\x80YY", "|@xxxxxxxxxxxxxxxx\xE0\x80"} ,
+    {ParityBasicCase::Kind::ErrorContains, "@xxxxxxxxxxxxxxxx\xED\xA0\x80YY", "|@xxxxxxxxxxxxxxxx\xED\xA0"} ,
+    {ParityBasicCase::Kind::ErrorContains, "@xxxxxxxxxxxxxxx\xF4\x90\x80\x80YY", "|@xxxxxxxxxxxxxxx\xF4\x90\x80"} ,
+    {ParityBasicCase::Kind::ErrorContains, "xxxxxxxxxxxxxxxxxxxx\xE2\x98\xBAnnn", "xxxxxxxxxxxxxxxxxx|\xE2\x98\xBA"} ,
+    {ParityBasicCase::Kind::ErrorContains, "xxxxxxxxxxxxxxxxxxxx\xE2\x98Z", "xxxxxxxxxxxxxxxxxx|\xE2\x98Z"} ,
 #include "../../tools/smoke_parity_append_generated.cpp.inc"
 };
 

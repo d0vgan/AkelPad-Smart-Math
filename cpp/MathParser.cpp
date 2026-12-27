@@ -7037,6 +7037,124 @@ std::string stripErrorLocationSuffix(const std::string& errFull) {
   return errFull;
 }
 
+bool isUtf8ContinuationByte(unsigned char b) {
+  return (b & 0xC0u) == 0x80u;
+}
+
+// Candidate lead for a UTF-8 character covering 1-based atPos: walk back over at most 3 continuation bytes.
+int utf8LeadCandidateAt(const unsigned char* p, int atPos) {
+  int lead = atPos;
+  int walked = 0;
+  while (lead > 1 && isUtf8ContinuationByte(p[lead - 1]) && walked < 3) {
+    --lead;
+    ++walked;
+  }
+  return lead;
+}
+
+// Length of a valid UTF-8 character at 1-based atPos, or 0 when the bytes are not a valid sequence.
+int validUtf8CharLenAtPtr(const unsigned char* p, int n, int atPos) {
+  if (p == nullptr || atPos < 1 || atPos > n) {
+    return 0;
+  }
+  const unsigned char b0 = p[atPos - 1];
+  int need = 0;
+  if (b0 <= 0x7Fu) {
+    return 1;
+  }
+  if (b0 >= 0xC2u && b0 <= 0xDFu) {
+    need = 2;
+  } else if (b0 >= 0xE0u && b0 <= 0xEFu) {
+    need = 3;
+  } else if (b0 >= 0xF0u && b0 <= 0xF4u) {
+    need = 4;
+  } else {
+    return 0;
+  }
+  if (atPos + need - 1 > n) {
+    return 0;
+  }
+  for (int i = 1; i < need; ++i) {
+    if (!isUtf8ContinuationByte(p[atPos - 1 + i])) {
+      return 0;
+    }
+  }
+  const unsigned char b1 = p[atPos];
+  if (b0 == 0xE0u && b1 < 0xA0u) {
+    return 0;
+  }
+  if (b0 == 0xEDu && b1 > 0x9Fu) {
+    return 0;
+  }
+  if (b0 == 0xF0u && b1 < 0x90u) {
+    return 0;
+  }
+  if (b0 == 0xF4u && b1 > 0x8Fu) {
+    return 0;
+  }
+  return need;
+}
+
+// If 1-based atPos is covered by a valid UTF-8 character, set lead/seqEnd and return true.
+bool findValidUtf8CharCovering(const unsigned char* p, int n, int atPos, int& lead, int& seqEnd) {
+  if (p == nullptr || atPos < 1 || atPos > n) {
+    return false;
+  }
+  lead = utf8LeadCandidateAt(p, atPos);
+  const int seqLen = validUtf8CharLenAtPtr(p, n, lead);
+  if (seqLen <= 0) {
+    return false;
+  }
+  seqEnd = lead + seqLen - 1;
+  return atPos >= lead && atPos <= seqEnd;
+}
+
+// If inclusive 1-based endPos splits a valid UTF-8 character, extend through that character.
+// Invalid or incomplete trailing bytes keep the original cut.
+int extendEndPosThroughValidUtf8(const std::string& s, int endPos) {
+  const int n = static_cast<int>(s.size());
+  if (endPos < 1 || endPos >= n) {
+    return endPos;
+  }
+  const unsigned char* p = reinterpret_cast<const unsigned char*>(s.data());
+  // Fast path: the next byte is not a continuation, so endPos is not inside a multi-byte character.
+  if (!isUtf8ContinuationByte(p[endPos])) {
+    return endPos;
+  }
+  int lead = 0;
+  int seqEnd = 0;
+  if (!findValidUtf8CharCovering(p, n, endPos, lead, seqEnd)) {
+    return endPos;
+  }
+  if (seqEnd > endPos) {
+    return seqEnd;
+  }
+  return endPos;
+}
+
+// If inclusive 1-based startPos splits a valid UTF-8 character, retreat to that character's lead.
+// Invalid or incomplete leading bytes keep the original cut.
+int retreatStartPosThroughValidUtf8(const std::string& s, int startPos) {
+  const int n = static_cast<int>(s.size());
+  if (startPos <= 1 || startPos > n) {
+    return startPos;
+  }
+  const unsigned char* p = reinterpret_cast<const unsigned char*>(s.data());
+  // Fast path: this byte is not a continuation, so startPos is not inside a multi-byte character.
+  if (!isUtf8ContinuationByte(p[startPos - 1])) {
+    return startPos;
+  }
+  int lead = 0;
+  int seqEnd = 0;
+  if (!findValidUtf8CharCovering(p, n, startPos, lead, seqEnd)) {
+    return startPos;
+  }
+  if (lead < startPos) {
+    return lead;
+  }
+  return startPos;
+}
+
 std::string buildErrorSnippet(const std::string& exprText, int col) {
   if (exprText.empty()) {
     return std::string();
@@ -7061,6 +7179,8 @@ std::string buildErrorSnippet(const std::string& exprText, int col) {
   if (endPos < startPos) {
     endPos = startPos;
   }
+  startPos = retreatStartPosThroughValidUtf8(exprText, startPos);
+  endPos = extendEndPosThroughValidUtf8(exprText, endPos);
   const std::string snippet = exprText.substr(static_cast<std::size_t>(startPos - 1),
                                               static_cast<std::size_t>(endPos - startPos + 1));
   int markerPos = col - startPos + 1;
