@@ -340,9 +340,12 @@ std::uint64_t powModU64(std::uint64_t baseVal, std::uint64_t exp, std::uint64_t 
   volatile std::uint64_t e = exp;
   while (e > 0u) {
     if ((e & 1u) != 0u) {
-      res = mulModU64(static_cast<std::uint64_t>(res), static_cast<std::uint64_t>(b), modN);
+      const std::uint64_t resNow = res;
+      const std::uint64_t bNow = b;
+      res = mulModU64(resNow, bNow, modN);
     }
-    b = mulModU64(static_cast<std::uint64_t>(b), static_cast<std::uint64_t>(b), modN);
+    const std::uint64_t squared = b;
+    b = mulModU64(squared, squared, modN);
     e >>= 1;
   }
   return static_cast<std::uint64_t>(res);

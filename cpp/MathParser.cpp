@@ -11688,20 +11688,22 @@ bool MathParser::checkUnevaluatedCallShapes(
       const bool iifArms =
           cur->tag == Expr::Tag::Call && cur->builtinFunctionId == BuiltinFunctionId::Iif &&
           cur->elements.size() == 3u;
+      // Copy before push_back: a later reallocation would dangle `top`.
+      const bool insideIifArm = top.insideIifArm;
       for (std::size_t ci = cur->elements.size(); ci-- > 0;) {
         if (cur->elements[ci]) {
-          const bool childInArm = top.insideIifArm || (iifArms && ci > 0u);
+          const bool childInArm = insideIifArm || (iifArms && ci > 0u);
           stack.push_back(Item{cur->elements[ci].get(), false, false, childInArm});
         }
       }
       if (cur->right) {
-        stack.push_back(Item{cur->right.get(), false, false, top.insideIifArm});
+        stack.push_back(Item{cur->right.get(), false, false, insideIifArm});
       }
       if (cur->left) {
-        stack.push_back(Item{cur->left.get(), false, false, top.insideIifArm});
+        stack.push_back(Item{cur->left.get(), false, false, insideIifArm});
       }
       if (cur->child) {
-        stack.push_back(Item{cur->child.get(), false, false, top.insideIifArm});
+        stack.push_back(Item{cur->child.get(), false, false, insideIifArm});
       }
       continue;
     }

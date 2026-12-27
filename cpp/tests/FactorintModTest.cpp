@@ -29,8 +29,13 @@ static std::uint64_t powMod(std::uint64_t baseVal, std::uint64_t exp, std::uint6
   volatile std::uint64_t b = baseVal % modN;
   volatile std::uint64_t e = exp;
   while (e > 0u) {
-    if ((e & 1u) != 0u) res = mulMod(static_cast<std::uint64_t>(res), static_cast<std::uint64_t>(b), modN);
-    b = mulMod(static_cast<std::uint64_t>(b), static_cast<std::uint64_t>(b), modN);
+    if ((e & 1u) != 0u) {
+      const std::uint64_t resNow = res;
+      const std::uint64_t bNow = b;
+      res = mulMod(resNow, bNow, modN);
+    }
+    const std::uint64_t squared = b;
+    b = mulMod(squared, squared, modN);
     e >>= 1;
   }
   return static_cast<std::uint64_t>(res);
