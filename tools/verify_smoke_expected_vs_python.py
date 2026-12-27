@@ -5306,7 +5306,7 @@ def unique_sm(*args: Any) -> tuple:
 
 
 class _UserFunction:
-    """A ``name(params)=body`` binding. Printing it yields ``defined name(params)``."""
+    """A ``name(params)=body`` or ``name=params:body`` binding. Printing it yields ``defined name(params)``."""
 
     def __init__(self, name: str, params: tuple[str, ...], impl) -> None:
         self.name = name
@@ -6050,6 +6050,17 @@ _RE_USER_FN = re.compile(
     r"\s*\)\s*=(?!=)\s*(.*)$",
     re.S,
 )
+# Named lambda-style definition: ``f=():42``, ``f=x:x+1``, ``f=(x,y):(x+y)``.
+_RE_LAMBDA_USER_FN = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
+    r"(?:"
+    r"\(\s*\)\s*:"
+    r"|\(\s*([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*\)\s*:"
+    r"|([A-Za-z_][A-Za-z0-9_]*)\s*:"
+    r")"
+    r"\s*(.*)$",
+    re.S,
+)
 
 
 _CALL_NS: list = [None]
@@ -6124,6 +6135,25 @@ def try_reference(
                     expected_hint,
                 )
                 last = ns[user_fn.group(1)]
+                ns["ans"] = last
+                continue
+            lambda_fn = _RE_LAMBDA_USER_FN.match(part)
+            if lambda_fn:
+                params_src = lambda_fn.group(2) or lambda_fn.group(3) or ""
+                params = [
+                    name.strip()
+                    for name in params_src.split(",")
+                    if name.strip()
+                ]
+                _bind_user_function(
+                    ns,
+                    lambda_fn.group(1),
+                    params,
+                    lambda_fn.group(4).strip(),
+                    mode,
+                    expected_hint,
+                )
+                last = ns[lambda_fn.group(1)]
                 ns["ans"] = last
                 continue
             if "=" in part and not any(

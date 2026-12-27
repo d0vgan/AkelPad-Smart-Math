@@ -27,11 +27,11 @@ A plain array is still one argument. Only an unpack-formed value expands.
 
 `iif` with exactly one unpack-formed argument expands that value into the three `iif` arguments, then chooses a branch. The unused expanded value is already evaluated, because `unpack` evaluates its items first.
 
-When `unpack` is one of several written `iif` arguments, `iif` stays lazy. Unpack does not splice into those slots. The condition and the selected arm stay one value each, even when that value is unpack-formed. An unused arm is syntax-checked and is not evaluated. The selected unpack-formed arm stays unpack-formed, so an outer call can expand it.
+When `unpack` is one of several written `iif` arguments, `iif` stays lazy. Unpack does not splice into those slots. The condition and the selected arm stay one value each, even when that value is unpack-formed. An unused arm is syntax-checked for tokens, brackets, and call shape, and is not evaluated. Argument counts in an unused arm are not checked. The selected unpack-formed arm stays unpack-formed, so an outer call can expand it.
 
 A sole `iif` argument is evaluated only when it can be unpack-formed: a variable, `unpack`, `iif`, or a user-function or lambda call. A numeric literal, unary operator, or ordinary builtin such as `rand` cannot yield that form, so `iif` rejects the arity without evaluating the argument.
 
-Unused-arm arity uses the expanded count when that count is known. A written `unpack` of a known item count is checked against that expanded count. Defer the unused arity only when the expanded count is unknown, including a definition-time parameter or a late-bound name. After `v=unpack(1,2)`, an unused `pow(v)` is valid. An unused `clamp(unpack(1))` is an arity error.
+An unused arm does not apply argument-count checks to ordinary calls. `iif` arity still applies in an unused arm, including a sole unpack that does not expand to three values. A definition-time `iif` condition still arity-checks ordinary calls. A lambda body in an unused arm still arity-checks. After `v=unpack(1,2)`, an unused `pow(v)` is valid. An unused `clamp(unpack(1))` is valid. A selected `clamp(unpack(1))` is an arity error. The same rule holds in a user function or lambda body.
 
 - `iif(unpack(1,10,20))` is `10`.
 - `iif(unpack(1))`, `iif(unpack(1,10))`, `iif(unpack(()))`, and `iif(unpack(1,10,20,30))` are arity errors.
@@ -44,7 +44,10 @@ Unused-arm arity uses the expanded count when that count is known. A written `un
 - `iif(rand())` stays an arity error and does not draw.
 - `iif(1/0)` stays an arity error.
 - `upv=unpack(1,2); iif(1, 10, pow(upv))` is `10`.
-- `iif(1, 10, clamp(unpack(1)))` is an arity error.
+- `iif(1, 10, clamp(unpack(1)))` is `10`.
+- `iif(0, 10, clamp(unpack(1)))` is an arity error.
+- `n=1; x = iif(n, pi/2, unpack(10,3)); iif(n, sin(x), pow(x))` is `1`.
+- `n=0; x = iif(n, pi/2, unpack(10,3)); iif(n, sin(x), pow(x))` is `1000`.
 - `pow(iif(0, 1, unpack(10, 3)))` is `pow(10, 3)` and is `1000`.
 - `sin(iif(1, pi/2, unpack(pi/2, pi/3)))` is `sin(pi/2)`.
 - The same outer-call expansion holds in a user function or lambda body, including `powi(a,b)=pow(iif(0, 1, unpack(a, b)))`.

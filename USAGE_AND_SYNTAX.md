@@ -303,7 +303,7 @@ Notes:
 
 Defining a function syntax-checks the whole body. It does not run the body, so a constant that would fail at run time does not reject the definition, and calls such as `rand` do not run at definition time. Parameter names are known names during that check.
 
-A direct call with a bad token, a bad bracket, or the wrong number of arguments rejects the definition. That includes a call in either branch of `iif`. A `filter` or `sortby` lambda body is syntax-checked when the lambda is parsed, so a bad token, a bad bracket, or a wrong call arity inside the lambda also rejects the definition. An empty body, a direct recursive call, or a reserved or duplicate name still rejects the definition. An unknown name that is not a bare built-in stays late-bound and does not reject the definition. `filter` or `sortby` with a function that does not take one parameter is reported when `filter` or `sortby` runs, as in `filter(a, iif)`.
+A direct call with a bad token, a bad bracket, or the wrong number of arguments rejects the definition. In either branch of `iif`, a bad token or a bad bracket still rejects the definition; argument counts in those branches are checked when the branch is selected. `iif` itself still needs three arguments at definition time. A `filter` or `sortby` lambda body is syntax-checked when the lambda is parsed, so a bad token, a bad bracket, or a wrong call arity inside the lambda also rejects the definition. An empty body, a direct recursive call, or a reserved or duplicate name still rejects the definition. An unknown name that is not a bare built-in stays late-bound and does not reject the definition. `filter` or `sortby` with a function that does not take one parameter is reported when `filter` or `sortby` runs, as in `filter(a, iif)`.
 
 These are reported on the real call, including when the failing value is a constant: an index or slice that is out of range, indexing a value that is not an array, bitwise or modulo rules, incompatible operands, numeric and domain errors, mixed time values, and scalar, integer, or range checks.
 
@@ -871,7 +871,7 @@ Purpose: choose one expression and leave the other unevaluated.
 - Key functions:
 - `iif(condition, expr_if_true, expr_if_false)` evaluates either `expr_if_true` or `expr_if_false`, depending on `condition`.
   - The condition uses the same truth rule as `!`, `&&`, and `||`. False values are `0`, `-0`, `nan`, `0:00`, and `()`. `(0)` is the grouped scalar `0`, so it is false. Everything else is true, including `inf` and any non-empty array such as `(0,0)`. An array condition is one choice, not element-wise: `iif((1,0), 10, 20)` -> `10`.
-  - Both expressions are syntax-checked (tokens, call shape, and argument count), including a lambda body in either branch. Only the selected branch runs, so `rand`, indexing, and domain checks in the other branch do not happen. `&&` and `||` still evaluate both sides; the guard belongs in `iif`.
+  - Both expressions are syntax-checked (tokens and call shape), including a lambda body in either branch. Argument counts in a branch are checked when that branch is selected. Only the selected branch runs, so `rand`, indexing, and domain checks in the other branch do not happen. `&&` and `||` still evaluate both sides; the guard belongs in `iif`.
 - Examples:
   - `iif(1, 10, 20)` -> `10`
   - `iif(0, 10, (10,20,30))` -> `(10, 20, 30)`
@@ -879,6 +879,8 @@ Purpose: choose one expression and leave the other unevaluated.
   - `iif(0, 1:30, ())` -> `()`
   - `iif(1, 2, (1,2)[9])` -> `2`
   - `iif(n>=0 && n<len(a), a[n], ())` evaluates `a[n]` only when `n` is inside `a`
+  - `iif(1, 10, pow(1))` -> `10`
+  - `iif(0, 10, pow(1))` -> error `pow() expects 2 argument(s)`
 
 ### Type tests
 

@@ -11627,13 +11627,15 @@ bool MathParser::exprMayYieldExpandArgs(
 bool MathParser::checkUnevaluatedCallShapes(
     EvalContext& ctx,
     const Expr& e,
-    const std::unordered_map<std::string, EvalValue>* scopedVars) const {
+    const std::unordered_map<std::string, EvalValue>* scopedVars,
+    const bool rootIsIifArm) const {
   // Explicit heap stack: an unevaluated iif arm can be a deep tower (/analyze, host stack).
   // Soft-cap slots mirror Basic unselected-arm EXPR nest charging.
   struct Item {
     const Expr* expr = nullptr;
     bool childrenDone = false;
     bool chargedDepth = false;
+    bool insideIifArm = false;
   };
   const auto countsTowardUnevalDepth = [](const Expr& node) -> bool {
     if (node.tag == Expr::Tag::Unary && node.child) {
@@ -11650,7 +11652,7 @@ bool MathParser::checkUnevaluatedCallShapes(
   const int savedDepth = ctx.evalDepth;
   std::vector<Item> stack;
   std::unordered_map<const Expr*, UnevalShape> shapes;
-  stack.push_back(Item{&e, false, false});
+  stack.push_back(Item{&e, false, false, rootIsIifArm});
   const auto childShape = [&](const Expr* child) -> UnevalShape {
     if (child == nullptr) {
       return UnevalShape{};
@@ -11683,19 +11685,23 @@ bool MathParser::checkUnevaluatedCallShapes(
         ++ctx.evalDepth;
         top.chargedDepth = true;
       }
+      const bool iifArms =
+          cur->tag == Expr::Tag::Call && cur->builtinFunctionId == BuiltinFunctionId::Iif &&
+          cur->elements.size() == 3u;
       for (std::size_t ci = cur->elements.size(); ci-- > 0;) {
         if (cur->elements[ci]) {
-          stack.push_back(Item{cur->elements[ci].get(), false, false});
+          const bool childInArm = top.insideIifArm || (iifArms && ci > 0u);
+          stack.push_back(Item{cur->elements[ci].get(), false, false, childInArm});
         }
       }
       if (cur->right) {
-        stack.push_back(Item{cur->right.get(), false, false});
+        stack.push_back(Item{cur->right.get(), false, false, top.insideIifArm});
       }
       if (cur->left) {
-        stack.push_back(Item{cur->left.get(), false, false});
+        stack.push_back(Item{cur->left.get(), false, false, top.insideIifArm});
       }
       if (cur->child) {
-        stack.push_back(Item{cur->child.get(), false, false});
+        stack.push_back(Item{cur->child.get(), false, false, top.insideIifArm});
       }
       continue;
     }
@@ -11752,6 +11758,7 @@ bool MathParser::checkUnevaluatedCallShapes(
     const bool argcKnown =
         (cur->tag != Expr::Tag::Call) || knownExpandedArgc(*cur, expandedArgc);
     const bool charged = top.chargedDepth;
+    const bool insideIifArm = top.insideIifArm;
     stack.pop_back();
     if (charged) {
       --ctx.evalDepth;
@@ -11762,6 +11769,9 @@ bool MathParser::checkUnevaluatedCallShapes(
     }
     shapes[cur] = shape;
     if (cur->tag != Expr::Tag::Call) {
+      continue;
+    }
+    if (insideIifArm && cur->builtinFunctionId != BuiltinFunctionId::Iif) {
       continue;
     }
     if (cur->builtinFunctionId == BuiltinFunctionId::Iif) {
@@ -12044,7 +12054,7 @@ MathParser::EvalValue MathParser::evalNestSpine(
     const bool takeTrue = isTruthy(cond);
     const Expr& other = takeTrue ? *iifNode.elements[2] : *iifNode.elements[1];
     const Expr& selected = takeTrue ? *iifNode.elements[1] : *iifNode.elements[2];
-    if (!checkUnevaluatedCallShapes(ctx, other, scopedVars)) {
+    if (!checkUnevaluatedCallShapes(ctx, other, scopedVars, true)) {
       return false;
     }
     cur = &selected;

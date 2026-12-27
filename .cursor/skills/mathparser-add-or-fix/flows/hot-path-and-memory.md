@@ -71,7 +71,7 @@ Compile-once, evaluate-many is available on the public API (`compile` then `eval
 | UDF forwarding `abs(g(x))` | Bound UDF frames + trampoline | `evalUserFunctionCall` heap trampoline | Body compile: Basic reparse; C++ definition check fills `compiledProgram` |
 | sortby / filter | `NestHoDrive` HO_CONT frames | `evalBuiltinHoUnary` | Deferred lambda syntax queue; both surfaces |
 | Residual Binary / `**` spines | `nativeExprDepth` | `parseDepth` / `evalExpr` / `evalExprScalar` OS-recursion ceiling `kMaxOsEvalRecursion` | Override does not raise the OS ceiling |
-| Unselected iif arm | Heap EXPR + `syntaxCheck` | `checkUnevaluatedCallShapes` | Looks up variables and known unpack counts; coding-standards nest matrix |
+| Unselected iif arm | Heap EXPR + `syntaxCheck` | `checkUnevaluatedCallShapes` | Looks up variables and known unpack counts for shape and nested `iif` arity; ordinary call arity waits for the selected arm; coding-standards nest matrix |
 | Lambda body reuse | Body text + memo on nest frames | `EvalValue.lambdaProgram` shared `BoundProgram`; `LambdaBodyRef` span into `sourceKeep` | `freezeSourceKeep` on first capture |
 | AST / lambda teardown | FB destroys EvalValue / strings with the value | `Expr::~Expr`, `EvalValue::~EvalValue` | Must stay heap-iterative (see teardown) |
 

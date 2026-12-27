@@ -2569,6 +2569,112 @@ private sub RunComplexNumberSupportOptionTests()
     subPass += 1
   end if
 
+  if Parser_TryEvaluateEx("iif(1, 1+2i, 0)", r, rt, ia) = FALSE orelse rt <> "1+2i" then
+    print "[complex-opt] FAIL: iif(1, 1+2i, 0) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: iif(1, 1+2i, 0) -> 1+2i"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("iif(0, 0, 1+2i)", r, rt, ia) = FALSE orelse rt <> "1+2i" then
+    print "[complex-opt] FAIL: iif(0, 0, 1+2i) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: iif(0, 0, 1+2i) -> 1+2i"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("iif(i, 10, 20)", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[complex-opt] FAIL: iif(i, 10, 20) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: iif(i, 10, 20) -> 10"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("iif(1+0i, 10, 20)", r, rt, ia) = FALSE orelse rt <> "10" then
+    print "[complex-opt] FAIL: iif(1+0i, 10, 20) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: iif(1+0i, 10, 20) -> 10"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("iif(1, 0, ln(-1))", r, rt, ia) = FALSE orelse rt <> "0" then
+    print "[complex-opt] FAIL: iif(1, 0, ln(-1)) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: unused ln(-1) stays unevaluated"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("iif(0, 0, ln(-1))", r, rt, ia) = FALSE orelse ResultCloseEnough(rt, "3.141592653589793i") = FALSE then
+    print "[complex-opt] FAIL: iif(0, 0, ln(-1)) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: selected ln(-1) -> 3.141592653589793i"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("iif(1, 0, pow(i))", r, rt, ia) = FALSE orelse rt <> "0" then
+    print "[complex-opt] FAIL: iif(1, 0, pow(i)) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: unused pow(i) arity stays unevaluated"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("iif(0, 0, pow(i))", r, rt, ia) orelse instr(Parser_GetLastError(), "expects 2 argument(s)") = 0 then
+    print "[complex-opt] FAIL: iif(0, 0, pow(i)) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: selected pow(i) is an arity error"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("iif(1, 2i, ~i)", r, rt, ia) = FALSE orelse rt <> "2i" then
+    print "[complex-opt] FAIL: iif(1, 2i, ~i) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: unused ~i stays unevaluated"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("ciifk(z)=iif(1, z, pow(z)); ciifk(i)", r, rt, ia) = FALSE orelse rt <> "i" then
+    print "[complex-opt] FAIL: ciifk(i) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: named iif keeps unused pow(z) unevaluated for z=i"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("ciifs(z)=iif(0, z, pow(z)); ciifs(i)", r, rt, ia) orelse instr(Parser_GetLastError(), "expects 2 argument(s)") = 0 then
+    print "[complex-opt] FAIL: ciifs(i) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: named selected pow(z) is an arity error for z=i"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("ciifkl=z:iif(1, z, pow(z)); ciifkl(i)", r, rt, ia) = FALSE orelse rt <> "i" then
+    print "[complex-opt] FAIL: ciifkl(i) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: lambda-style iif keeps unused pow(z) unevaluated for z=i"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("ciifsl=z:iif(0, z, pow(z)); ciifsl(i)", r, rt, ia) orelse instr(Parser_GetLastError(), "expects 2 argument(s)") = 0 then
+    print "[complex-opt] FAIL: ciifsl(i) -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: lambda-style selected pow(z) is an arity error for z=i"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("filter((i, 0, 1+i), z: iif(1, z, pow(z)))", r, rt, ia) = FALSE orelse ResultCloseEnough(rt, "(i, 1+i)") = FALSE then
+    print "[complex-opt] FAIL: filter unused pow under complex iif -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: filter((i, 0, 1+i), z: iif(1, z, pow(z))) -> (i, 1+i)"
+    subPass += 1
+  end if
+  if Parser_TryEvaluateEx("filter((i), z: iif(0, z, pow(z)))", r, rt, ia) orelse instr(Parser_GetLastError(), "expects 2 argument(s)") = 0 then
+    print "[complex-opt] FAIL: filter selected pow under complex iif -> """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[complex-opt] PASS: filter((i), z: iif(0, z, pow(z))) is an arity error"
+    subPass += 1
+  end if
+
   Parser_SetSupportComplexNumbers(TRUE)
   if Parser_TryEvaluateEx("i", r, rt, ia) = FALSE then
     print "[complex-opt] FAIL: i with support ON, err=" & Parser_GetLastError()
@@ -6556,7 +6662,7 @@ end sub
 
 sub Main()
 #ifdef SM_BASELINE_WIDTHS
-  dim tests(1 to 2424) as SmokeCase
+  dim tests(1 to 2490) as SmokeCase
   ' Inline tag legend:
   ' [spec] = intended language behavior (primary contract)
   ' [regression-lock] = current behavior intentionally locked for compatibility
@@ -8374,8 +8480,8 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(1741).expr = "iif(1, 2, nosuch)": tests(1741).expected = "2"
   tests(1742).expr = "iif(1, 2, 1+)": tests(1742).expectedErrContains = "unexpected token"
   tests(1743).expr = "iif(1, (1)[9], 1+)": tests(1743).expectedErrContains = "unexpected token"
-  tests(1744).expr = "iif(1, 2, pow(3))": tests(1744).expectedErrContains = "expects 2 argument(s)"
-  tests(1745).expr = "iif(0, pow(3), 1)": tests(1745).expectedErrContains = "expects 2 argument(s)"
+  tests(1744).expr = "iif(1, 2, pow(3))": tests(1744).expected = "2"
+  tests(1745).expr = "iif(0, pow(3), 1)": tests(1745).expected = "1"
   tests(1746).expr = "iif()": tests(1746).expectedErrContains = "expects 3 argument(s)"
   tests(1747).expr = "iif(1)": tests(1747).expectedErrContains = "expects 3 argument(s)"
   tests(1748).expr = "iif(1,2)": tests(1748).expectedErrContains = "expects 3 argument(s)"
@@ -8401,7 +8507,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(1768).expr = "fidxdef(x)=(1,2)[5]; fidxdef(0)": tests(1768).expectedErrContains = "array index is out of range"
   tests(1769).expr = "fiifkeep()=iif(1, 2, (1)[9])": tests(1769).expected = "defined fiifkeep()"
   tests(1770).expr = "fiifkeep()=iif(1, 2, (1)[9]); fiifkeep()": tests(1770).expected = "2"
-  tests(1771).expr = "fiifarity()=iif(1, pow(3), 0)": tests(1771).expectedErrContains = "expects 2 argument(s)"
+  tests(1771).expr = "fiifarity()=iif(1, pow(3), 0)": tests(1771).expected = "defined fiifarity()"
   tests(1772).expr = "fmixdef()=(1:30, 2)": tests(1772).expected = "defined fmixdef()"
   tests(1773).expr = "fmixdef()=(1:30, 2); fmixdef()": tests(1773).expectedErrContains = "array literal: time values cannot be mixed with non-time values"
   tests(1774).expr = "iif(1, 0, (1:30, 2))": tests(1774).expected = "0"
@@ -8432,7 +8538,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(1799).expr = "filter((5), x: iif(1, x, (1,2)[9]))": tests(1799).expected = "(5)"
   tests(1800).expr = "filter((5), x: iif(0, x, (1,2)[9]))": tests(1800).expectedErrContains = "array index is out of range"
   tests(1801).expr = "filter((1), x: iif(1, x, 1+))": tests(1801).expectedErrContains = "unexpected token"
-  tests(1802).expr = "filter((1), x: iif(1, x, pow(x)))": tests(1802).expectedErrContains = "expects 2 argument(s)"
+  tests(1802).expr = "filter((1), x: iif(1, x, pow(x)))": tests(1802).expected = "(1)"
   tests(1803).expr = "sortby((3,-1,2), x: iif(x<0, -x, x))": tests(1803).expected = "(-1,2,3)"
   tests(1804).expr = "isinstance(1, int)": tests(1804).expected = "1"
   tests(1805).expr = "isinstance(-1, int)": tests(1805).expected = "1"
@@ -9014,7 +9120,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2367).expr = "iif(rand())": tests(2367).expectedErrContains = "expects 3 argument(s)" ' [iif] a sole argument that cannot unpack is an arity error
   tests(2368).expr = "iif(1/0)": tests(2368).expectedErrContains = "expects 3 argument(s)" ' [iif] a sole non-unpack argument is not evaluated before the arity error
   tests(2369).expr = "iif(pi)": tests(2369).expectedErrContains = "expects 3 argument(s)" ' [iif] a sole constant cannot expand
-  tests(2370).expr = "iif(1, 10, clamp(unpack(1)))": tests(2370).expectedErrContains = "expects 3 argument(s)" ' [iif] unused unpack arity uses the known expanded count
+  tests(2370).expr = "iif(1, 10, clamp(unpack(1)))": tests(2370).expected = "10" ' [iif] unused clamp arity is not checked until that arm is selected
   tests(2371).expr = "iif(1, 10, pow(unpack(1,2)))": tests(2371).expected = "10" ' [iif] unused unpack with a matching expanded count stays valid
   tests(2372).expr = "upcl3=unpack(1,2,3); iif(1, 10, clamp(upcl3))": tests(2372).expected = "10" ' [iif] unused assigned unpack uses the known item count
   tests(2373).expr = "iif(1, 10, iif(unpack(1,10)))": tests(2373).expectedErrContains = "expects 3 argument(s)" ' [iif] unused sole unpack still needs three expanded values
@@ -9028,7 +9134,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2381).expr = "uupa=unpack(1,2); uupal=():iif(1, 10, pow(uupa)); uupal()": tests(2381).expected = "10" ' [lambda] unused arm looks up an assigned unpack value
   tests(2382).expr = "iif(sin(1))": tests(2382).expectedErrContains = "expects 3 argument(s)" ' [iif] a sole builtin result cannot expand
   tests(2383).expr = "iif(0, 10, clamp(unpack(1,2,3)))": tests(2383).expected = "2" ' [iif] selected arm expands a known unpack count
-  tests(2384).expr = "upi1=unpack(1); iif(1, 10, clamp(upi1))": tests(2384).expectedErrContains = "expects 3 argument(s)" ' [iif] unused assigned one-item unpack still fails clamp arity
+  tests(2384).expr = "upi1=unpack(1); iif(1, 10, clamp(upi1))": tests(2384).expected = "10" ' [iif] unused assigned one-item unpack does not fail the selected arm
   tests(2385).expr = "upiifb=unpack(1,10,20); iifbody()=iif(upiifb); iifbody()": tests(2385).expected = "10" ' [udf] iif expands a sole unpack-formed variable
   tests(2386).expr = "upiifb=unpack(1,10,20); iifbodyl=():iif(upiifb); iifbodyl()": tests(2386).expected = "10" ' [lambda] iif expands a sole unpack-formed variable
   tests(2387).expr = "iif(unpack(1))": tests(2387).expectedErrContains = "expects 3 argument(s)" ' [iif] a sole one-item unpack is not enough for iif
@@ -9045,10 +9151,10 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2398).expr = "iif(1, 10, iif(unpack(1,2,3,4)))": tests(2398).expectedErrContains = "expects 3 argument(s)" ' [iif] unused sole four-item unpack is too many
   tests(2399).expr = "upi2b=unpack(1,10); iif(1, 10, iif(upi2b))": tests(2399).expectedErrContains = "expects 3 argument(s)" ' [iif] unused assigned short unpack is an arity error
   tests(2400).expr = "iif(0, 10, clamp(unpack(1)))": tests(2400).expectedErrContains = "expects 3 argument(s)" ' [iif] selected clamp with one unpack item is an arity error
-  tests(2401).expr = "iif(1, 10, pow(unpack(1)))": tests(2401).expectedErrContains = "expects 2 argument(s)" ' [iif] unused pow with one unpack item is an arity error
-  tests(2402).expr = "iif(1, 10, pow(unpack(1,2,3)))": tests(2402).expectedErrContains = "expects 2 argument(s)" ' [iif] unused pow with three unpack items is an arity error
-  tests(2403).expr = "iif(1, 10, clamp(unpack(1,2,3,4)))": tests(2403).expectedErrContains = "expects 3 argument(s)" ' [iif] unused clamp with four unpack items is an arity error
-  tests(2404).expr = "upvp=unpack(1); iif(1, 10, pow(upvp))": tests(2404).expectedErrContains = "expects 2 argument(s)" ' [iif] unused assigned one-item unpack fails pow arity
+  tests(2401).expr = "iif(1, 10, pow(unpack(1)))": tests(2401).expected = "10" ' [iif] unused pow arity waits until that arm is selected
+  tests(2402).expr = "iif(1, 10, pow(unpack(1,2,3)))": tests(2402).expected = "10" ' [iif] unused pow with three unpack items stays unevaluated
+  tests(2403).expr = "iif(1, 10, clamp(unpack(1,2,3,4)))": tests(2403).expected = "10" ' [iif] unused clamp with four unpack items stays unevaluated
+  tests(2404).expr = "upvp=unpack(1); iif(1, 10, pow(upvp))": tests(2404).expected = "10" ' [iif] unused assigned one-item unpack does not fail the selected arm
   tests(2405).expr = "pow(unpack(1))": tests(2405).expectedErrContains = "expects 2 argument(s)" ' [unpack] pow with one unpack item is an arity error
   tests(2406).expr = "clamp(unpack(1,2))": tests(2406).expectedErrContains = "expects 3 argument(s)" ' [unpack] clamp with two unpack items is an arity error
   tests(2407).expr = "clamp(unpack(1))": tests(2407).expectedErrContains = "expects 3 argument(s)" ' [unpack] clamp with one unpack item is an arity error
@@ -9058,17 +9164,83 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2411).expr = "iifup2l=():unpack(1,10); iif(iifup2l())": tests(2411).expectedErrContains = "expects 3 argument(s)" ' [lambda] sole lambda unpack with two items is not enough
   tests(2412).expr = "iifupb()=iif(unpack(1,10))": tests(2412).expectedErrContains = "expects 3 argument(s)" ' [udf] definition rejects a short sole unpack in iif
   tests(2413).expr = "iifupbl=():iif(unpack(1,10))": tests(2413).expectedErrContains = "expects 3 argument(s)" ' [lambda] definition rejects a short sole unpack in iif
-  tests(2414).expr = "iifdefc()=iif(1, 10, clamp(unpack(1)))": tests(2414).expectedErrContains = "expects 3 argument(s)" ' [udf] definition rejects unused clamp with one unpack item
-  tests(2415).expr = "iifdefl=():iif(1, 10, clamp(unpack(1)))": tests(2415).expectedErrContains = "expects 3 argument(s)" ' [lambda] definition rejects unused clamp with one unpack item
+  tests(2414).expr = "iifdefc()=iif(1, 10, clamp(unpack(1)))": tests(2414).expected = "defined iifdefc()" ' [udf] definition defers iif-arm clamp arity
+  tests(2415).expr = "iifdefl=():iif(1, 10, clamp(unpack(1)))": tests(2415).expected = "defined iifdefl()" ' [lambda] definition defers iif-arm clamp arity
   tests(2416).expr = "iif((1))": tests(2416).expectedErrContains = "expects 3 argument(s)" ' [iif] a grouped scalar cannot expand
   tests(2417).expr = "iif(-1)": tests(2417).expectedErrContains = "expects 3 argument(s)" ' [iif] a sole unary value cannot expand
   tests(2418).expr = "iif(abs(1))": tests(2418).expectedErrContains = "expects 3 argument(s)" ' [iif] a sole abs result cannot expand
   tests(2419).expr = "upcl2=unpack(1,2); clamp(upcl2)": tests(2419).expectedErrContains = "expects 3 argument(s)" ' [unpack] assigned two-item unpack still fails clamp arity
   tests(2420).expr = "upfew(a,b)=a+b; upfew(unpack(1))": tests(2420).expectedErrContains = "expects 2 argument(s)" ' [udf] unpack with too few items fails the call arity
   tests(2421).expr = "upfewl=(a,b):a+b; upfewl(unpack(1))": tests(2421).expectedErrContains = "expects 2 argument(s)" ' [lambda] unpack with too few items fails the call arity
-  tests(2422).expr = "iif(0, clamp(unpack(1,2)), 20)": tests(2422).expectedErrContains = "expects 3 argument(s)" ' [iif] unused true-arm clamp with two unpack items is an arity error
+  tests(2422).expr = "iif(0, clamp(unpack(1,2)), 20)": tests(2422).expected = "20" ' [iif] unused true-arm clamp arity waits until that arm is selected
   tests(2423).expr = "iifup3()=unpack(1); iif(iifup3())": tests(2423).expectedErrContains = "expects 3 argument(s)" ' [udf] sole user-function unpack with one item is not enough
   tests(2424).expr = "iifup3l=():unpack(1); iif(iifup3l())": tests(2424).expectedErrContains = "expects 3 argument(s)" ' [lambda] sole lambda unpack with one item is not enough
+  tests(2425).expr = "n=1; x = iif(n, pi/2, unpack(10,3)); iif(n, sin(x), pow(x))": tests(2425).expected = "1" ' [iif] unused pow arity does not reject the selected sin arm
+  tests(2426).expr = "n=0; x = iif(n, pi/2, unpack(10,3)); iif(n, sin(x), pow(x))": tests(2426).expected = "1000" ' [iif] unused sin arity does not reject the selected pow arm
+  tests(2427).expr = "pick(n)=iif(n, sin(iif(n, pi/2, unpack(10,3))), pow(iif(n, pi/2, unpack(10,3)))); pick(1)": tests(2427).expected = "1" ' [udf] unused pow arity does not reject the selected sin arm
+  tests(2428).expr = "pick=n:iif(n, sin(iif(n, pi/2, unpack(10,3))), pow(iif(n, pi/2, unpack(10,3)))); pick(1)": tests(2428).expected = "1" ' [lambda] unused pow arity does not reject the selected sin arm
+  tests(2429).expr = "pick(n)=iif(n, sin(iif(n, pi/2, unpack(10,3))), pow(iif(n, pi/2, unpack(10,3)))); pick(0)": tests(2429).expected = "1000" ' [udf] unused sin arity does not reject the selected pow arm
+  tests(2430).expr = "pick=n:iif(n, sin(iif(n, pi/2, unpack(10,3))), pow(iif(n, pi/2, unpack(10,3)))); pick(0)": tests(2430).expected = "1000" ' [lambda] unused sin arity does not reject the selected pow arm
+  tests(2431).expr = "fiifarity()=iif(1, pow(3), 0); fiifarity()": tests(2431).expectedErrContains = "expects 2 argument(s)" ' [udf] selected iif-arm pow arity still fails on the call
+  tests(2432).expr = "iifdefc()=iif(1, 10, clamp(unpack(1))); iifdefc()": tests(2432).expected = "10" ' [udf] selected arm after deferred clamp definition
+  tests(2433).expr = "iifdefl=():iif(1, 10, clamp(unpack(1))); iifdefl()": tests(2433).expected = "10" ' [lambda] selected arm after deferred clamp definition
+  tests(2434).expr = "iif(0, 10, pow(1))": tests(2434).expectedErrContains = "expects 2 argument(s)" ' [iif] selected pow arity still fails
+  tests(2435).expr = "iif(0, 1/0, 20)": tests(2435).expected = "20" ' [iif] unused division by zero stays unevaluated
+  tests(2436).expr = "fiifarm()=iif(1, 10, pow(1))": tests(2436).expected = "defined fiifarm()" ' [udf] definition defers unused pow arity
+  tests(2437).expr = "fiifarm()=iif(1, 10, pow(1)); fiifarm()": tests(2437).expected = "10" ' [udf] selected arm after deferred pow definition
+  tests(2438).expr = "fiifarml=():iif(1, 10, pow(1)); fiifarml()": tests(2438).expected = "10" ' [lambda] selected arm after deferred pow definition
+  tests(2439).expr = "garm(v)=iif(0, 10, pow(v)); garm(1)": tests(2439).expectedErrContains = "expects 2 argument(s)" ' [udf] selected pow of a parameter still fails arity
+  tests(2440).expr = "garml=v:iif(0, 10, pow(v)); garml(1)": tests(2440).expectedErrContains = "expects 2 argument(s)" ' [lambda] selected pow of a parameter still fails arity
+  tests(2441).expr = "iif(0, 10, pow(unpack(1)))": tests(2441).expectedErrContains = "expects 2 argument(s)" ' [iif] selected pow with one unpack item is an arity error
+  tests(2442).expr = "iif(0, 10, pow(unpack(1,2,3)))": tests(2442).expectedErrContains = "expects 2 argument(s)" ' [iif] selected pow with three unpack items is an arity error
+  tests(2443).expr = "iif(0, 10, clamp(unpack(1,2,3,4)))": tests(2443).expectedErrContains = "expects 3 argument(s)" ' [iif] selected clamp with four unpack items is an arity error
+  tests(2444).expr = "upvp=unpack(1); iif(0, 10, pow(upvp))": tests(2444).expectedErrContains = "expects 2 argument(s)" ' [iif] selected assigned one-item unpack still fails pow arity
+  tests(2445).expr = "iif(1, iif(1, 10, pow(1)), pow(1))": tests(2445).expected = "10" ' [iif] nested unused pow arms stay unevaluated
+  tests(2446).expr = "iif(0, pow(1), iif(1, 10, pow(1)))": tests(2446).expected = "10" ' [iif] unused outer pow and unused nested pow stay unevaluated
+  tests(2447).expr = "iif(0, 10, iif(1, pow(1), 20))": tests(2447).expectedErrContains = "expects 2 argument(s)" ' [iif] selected nested pow arity still fails
+  tests(2448).expr = "iif(nan, pow(1), 7)": tests(2448).expected = "7" ' [iif] nan condition skips the true-arm pow arity
+  tests(2449).expr = "iif((), pow(1), 7)": tests(2449).expected = "7" ' [iif] empty-array condition skips the true-arm pow arity
+  tests(2450).expr = "iif((0,0), 8, pow(1))": tests(2450).expected = "8" ' [iif] non-empty array condition skips unused pow arity
+  tests(2451).expr = "iif(1, 0, asin(2))": tests(2451).expected = "0" ' [iif] unused real-only domain stays unevaluated
+  tests(2452).expr = "iif(0, 0, asin(2))": tests(2452).expected = "nan" ' [iif] selected real-only inverse stays nan
+  tests(2453).expr = "fkz(x)=iif(1, x, pow(x)); fkz(0)": tests(2453).expected = "0" ' [udf] unused pow arity in iif under a named call
+  tests(2454).expr = "fksel(x)=iif(0, x, pow(x)); fksel(1)": tests(2454).expectedErrContains = "expects 2 argument(s)" ' [udf] selected pow arity in iif under a named call
+  tests(2455).expr = "fkz(x)=iif(1, x, pow(x)); filter((1), fkz)": tests(2455).expected = "(1)" ' [udf] filter of a named iif body keeps unused pow unevaluated
+  tests(2456).expr = "fksel(x)=iif(0, x, pow(x)); filter((1), fksel)": tests(2456).expectedErrContains = "expects 2 argument(s)" ' [udf] filter of a named iif body reports selected pow arity
+  tests(2457).expr = "fky(x)=iif(1, x, pow(x)); sortby((3,1,2), fky)": tests(2457).expected = "(1, 2, 3)" ' [udf] sortby of a named iif body keeps unused pow unevaluated
+  tests(2458).expr = "filter((1), x: iif(0, x, pow(x)))": tests(2458).expectedErrContains = "expects 2 argument(s)" ' [lambda] selected iif pow arity under filter
+  tests(2459).expr = "filter((1,0), x: iif(1, x, pow(x)))": tests(2459).expected = "(1)" ' [lambda] unused pow arity under filter still drops a zero element
+  tests(2460).expr = "filter((), x: iif(0, x, pow(x)))": tests(2460).expected = "()" ' [lambda] empty filter does not call the selected pow arm
+  tests(2461).expr = "filter((1), x: iif(1, pow(x), x))": tests(2461).expectedErrContains = "expects 2 argument(s)" ' [lambda] selected true-arm pow arity under filter
+  tests(2462).expr = "filter((1), x: iif(0, pow(x), x))": tests(2462).expected = "(1)" ' [lambda] unused true-arm pow arity under filter
+  tests(2463).expr = "filter((0), x: iif(1, x, 1+))": tests(2463).expectedErrContains = "unexpected token" ' [lambda] unused iif arm is still syntax-checked under filter
+  tests(2464).expr = "sortby((3,1,2), x: iif(1, x, pow(x)))": tests(2464).expected = "(1, 2, 3)" ' [lambda] unused pow arity under sortby
+  tests(2465).expr = "sortby((3,-1,2), x: iif(x<0, pow(x), x))": tests(2465).expectedErrContains = "expects 2 argument(s)" ' [lambda] selected pow arity under sortby
+  tests(2466).expr = "filter((1), x: iif(1, x, iif(unpack(1))))": tests(2466).expectedErrContains = "expects 3 argument(s)" ' [lambda] unused arm still checks iif arity
+  tests(2467).expr = "filter((5), x: iif(x, (1,2)[9], x))": tests(2467).expectedErrContains = "array index is out of range" ' [lambda] selected iif index still fails under filter
+  tests(2468).expr = "filter((1,0,2), x: iif(x, iif(1, x, pow(x)), 0))": tests(2468).expected = "(1, 2)" ' [lambda] nested iif keeps unused pow unevaluated
+  tests(2469).expr = "fkzl=x:iif(1, x, pow(x)); fkzl(0)": tests(2469).expected = "0" ' [lambda] named lambda-style unused pow arity
+  tests(2470).expr = "fksell=x:iif(0, x, pow(x)); fksell(1)": tests(2470).expectedErrContains = "expects 2 argument(s)" ' [lambda] named lambda-style selected pow arity
+  tests(2471).expr = "fksell=x:iif(0, x, pow(x)); filter((1), fksell)": tests(2471).expectedErrContains = "expects 2 argument(s)" ' [lambda] filter of a lambda-style iif body reports selected pow arity
+  tests(2472).expr = "iif(0, filter((1), t: pow(t)), 20)": tests(2472).expectedErrContains = "expects 2 argument(s)" ' [lambda] selected iif arm still arity-checks the lambda body
+  tests(2473).expr = "filter((1), x: iif(1, x, clamp(unpack(1))))": tests(2473).expected = "(1)" ' [lambda] unused clamp unpack arity under filter
+  tests(2474).expr = "filter((1), x: iif(0, x, clamp(unpack(1))))": tests(2474).expectedErrContains = "expects 3 argument(s)" ' [lambda] selected clamp unpack arity under filter
+  tests(2475).expr = "fkpz()=filter((1), x: iif(0, x, pow(x)))": tests(2475).expected = "defined fkpz()" ' [udf] definition defers selected iif pow arity inside a filter lambda
+  tests(2476).expr = "fkpz()=filter((1), x: iif(0, x, pow(x))); fkpz()": tests(2476).expectedErrContains = "expects 2 argument(s)" ' [udf] call reports selected iif pow arity inside a filter lambda
+  tests(2477).expr = "iif(-1:30, 1, 2)": tests(2477).expected = "1" ' [time] a negative duration is a true iif condition
+  tests(2478).expr = "iif(1, 1:00, pow(1))": tests(2478).expected = "01:00" ' [time] unused pow arity leaves the selected duration
+  tests(2479).expr = "iif(0, pow(1), 1:30)": tests(2479).expected = "01:30" ' [time] unused pow arity leaves the selected duration
+  tests(2480).expr = "iif(0:00, 1:30, 2:00)": tests(2480).expected = "02:00" ' [time] a zero duration selects the false arm
+  tests(2481).expr = "iif(1:30, pow(1), 2)": tests(2481).expectedErrContains = "expects 2 argument(s)" ' [time] a duration condition still applies selected pow arity
+  tests(2482).expr = "iif(1, 1:30, (1:30, 2))": tests(2482).expected = "01:30" ' [time] unused mixed duration array stays unevaluated
+  tests(2483).expr = "iif(1, 1:30+30, pow(1))": tests(2483).expected = "02:00" ' [time] selected duration add skips unused pow arity
+  tests(2484).expr = "iif(1, 0, 1:00 + 1e16)": tests(2484).expected = "0" ' [time] unused incompatible duration add stays unevaluated
+  tests(2485).expr = "iif(0, 0, 1:00 + 1e16)": tests(2485).expectedErrContains = "incompatible operands" ' [time] selected incompatible duration add still fails
+  tests(2486).expr = "filter((1:30, 0:00), t: iif(1, t, pow(t)))": tests(2486).expected = "(01:30)" ' [time] unused pow arity under a duration filter
+  tests(2487).expr = "filter((1:30), t: iif(0, t, pow(t)))": tests(2487).expectedErrContains = "expects 2 argument(s)" ' [time] selected pow arity under a duration filter
+  tests(2488).expr = "giifl=x:iif(x, 1:30, 0); giifl(1)": tests(2488).expected = "01:30" ' [time] lambda-style iif returns a duration
+  tests(2489).expr = "giifl=x:iif(x, 1:30, 0); giifl(0:00)": tests(2489).expected = "0" ' [time] a zero duration argument selects the false arm
+  tests(2490).expr = "iif(1, pow(1), 1:30)": tests(2490).expectedErrContains = "expects 2 argument(s)" ' [time] selected pow arity still fails when the false arm is a duration
 
   dim uniqueTotal as Integer
   dim duplicateTotal as Integer

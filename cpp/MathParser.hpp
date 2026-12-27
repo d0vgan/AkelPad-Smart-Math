@@ -424,7 +424,8 @@ private:
   bool checkUnevaluatedCallShapes(
       EvalContext& ctx,
       const Expr& e,
-      const std::unordered_map<std::string, EvalValue>* scopedVars) const;
+      const std::unordered_map<std::string, EvalValue>* scopedVars,
+      bool rootIsIifArm = false) const;
 
   EvalValue builtinRepeat(EvalContext& ctx, const std::string& fnName, const std::vector<EvalValue>& args) const;
   EvalValue builtinRange(EvalContext& ctx, const std::string& fnName, const std::vector<EvalValue>& args) const;

@@ -966,6 +966,9 @@ type ParserSession
   '' When FALSE, TryFinalizeUnaryInlineLambda skips SyntaxCheckInlineLambdaBody.
   inlineLambdaSyntaxCheck as Boolean
   iifDeferCallArity as Integer
+  '' When > 0, an iif arm is being syntax-checked: tokens and call shape still apply,
+  '' but argument counts wait until that arm is selected.
+  iifArmSyntaxCheck as Integer
   arrayIndexBracketDepth as Integer
   wasPercentage as Boolean
   lastErrorText as String
@@ -5669,6 +5672,8 @@ type NestFrameBase
   '' The trampoline restores syntaxCheckDepth from this flag so indexing stays stubbed
   '' across a yield, then drops it before the parent iif frame reparses.
   syntaxCheck as Boolean
+  '' Snapshot of gSession.iifArmSyntaxCheck when this frame was pushed.
+  iifArmSyntaxCheck as Integer
   '' TRUE on a temporary syntax span: do not memo the discarded result onto the live parent.
   skipParentMemo as Boolean
 end type
@@ -5790,6 +5795,7 @@ private sub NestApplyFrameSyntaxCheck(byval frBase as NestFrameBase ptr)
   elseif gSession.nestDriveKind <> NEST_DRIVE_SYNTAX then
     gSession.syntaxCheckDepth = 0
   end if
+  if frBase <> 0 then gSession.iifArmSyntaxCheck = frBase->iifArmSyntaxCheck
 end sub
 
 '' True when parse must unwind: real error or nest trampoline yield (yield is not a parse failure).
@@ -5921,6 +5927,7 @@ private sub NestInitBase(byval frBase as NestFrameBase ptr, byval kind as Intege
   frBase->parentWaitOffset = parentWaitOffset
   frBase->fragLen = fragLen
   frBase->syntaxCheck = FALSE
+  frBase->iifArmSyntaxCheck = gSession.iifArmSyntaxCheck
   frBase->skipParentMemo = FALSE
 end sub
 
@@ -10326,6 +10333,7 @@ private function ParseSyntaxCheckedBody(byref body as String, byref errText as S
   dim savedUnknownFuncs as String = gSession.unknownFuncsText
   dim savedSyntaxDepth as Integer = gSession.syntaxCheckDepth
   dim savedIifDefer as Integer = gSession.iifDeferCallArity
+  dim savedIifArmCheck as Integer = gSession.iifArmSyntaxCheck
   dim savedSuppress as Boolean = gSession.suppressBareFunctionTailHint
   dim savedRootLoc as Boolean = gSession.rootErrorLocationEnabled
 
@@ -10346,6 +10354,7 @@ private function ParseSyntaxCheckedBody(byref body as String, byref errText as S
   gSession.parseError = FALSE
   gSession.syntaxCheckDepth = savedSyntaxDepth + 1
   gSession.iifDeferCallArity = 0
+  gSession.iifArmSyntaxCheck = 0
 
   dim dummy as EvalValue
   dim runErr as Boolean = FALSE
@@ -10389,6 +10398,7 @@ private function ParseSyntaxCheckedBody(byref body as String, byref errText as S
   gSession.unknownFuncsText = savedUnknownFuncs
   gSession.syntaxCheckDepth = savedSyntaxDepth
   gSession.iifDeferCallArity = savedIifDefer
+  gSession.iifArmSyntaxCheck = savedIifArmCheck
   gSession.suppressBareFunctionTailHint = savedSuppress
   gSession.rootErrorLocationEnabled = savedRootLoc
   return ok
@@ -12588,8 +12598,15 @@ private function ParseIifArgSpans(spanStart() as ZString ptr, byref spanCount as
     NestAdvanceExprSpan(fragLen, sawNest)
     if NestParseStopped() then return FALSE
     if validateFrags then
+      dim savedArmCheck as Integer = gSession.iifArmSyntaxCheck
+      '' First written iif argument is the condition, or the sole packed value.
+      '' Later fragments are arms: keep shape checks, defer argument counts.
+      if spanCount > 1 then gSession.iifArmSyntaxCheck = savedArmCheck + 1
       dim armEnd as ZString ptr = gSession.pStream
-      if armStart = 0 orelse armEnd = 0 then return FALSE
+      if armStart = 0 orelse armEnd = 0 then
+        gSession.iifArmSyntaxCheck = savedArmCheck
+        return FALSE
+      end if
       dim savedStream as ZString ptr = gSession.pStream
       dim savedExprStart as ZString ptr = gSession.exprStart
       dim savedByte as UByte = armEnd[0]
@@ -12611,11 +12628,13 @@ private function ParseIifArgSpans(spanStart() as ZString ptr, byref spanCount as
           armEnd[0] = savedByte
           gSession.pStream = savedStream
           gSession.exprStart = savedExprStart
+          gSession.iifArmSyntaxCheck = savedArmCheck
           return FALSE
         end if
         armEnd[0] = savedByte
         gSession.pStream = savedStream
         gSession.exprStart = savedExprStart
+        gSession.iifArmSyntaxCheck = savedArmCheck
         return FALSE
       else
         dim savedAllow as Boolean = gSession.nestAllowYield
@@ -12629,6 +12648,7 @@ private function ParseIifArgSpans(spanStart() as ZString ptr, byref spanCount as
           armEnd[0] = savedByte
           gSession.pStream = savedStream
           gSession.exprStart = savedExprStart
+          gSession.iifArmSyntaxCheck = savedArmCheck
           return FALSE
         end if
         SkipSpaces()
@@ -12637,12 +12657,14 @@ private function ParseIifArgSpans(spanStart() as ZString ptr, byref spanCount as
           armEnd[0] = savedByte
           gSession.pStream = savedStream
           gSession.exprStart = savedExprStart
+          gSession.iifArmSyntaxCheck = savedArmCheck
           return FALSE
         end if
         armEnd[0] = savedByte
         gSession.pStream = savedStream
         gSession.exprStart = savedExprStart
       end if
+      gSession.iifArmSyntaxCheck = savedArmCheck
     end if
     SkipSpaces()
     dim hasComma as Boolean
@@ -12661,7 +12683,8 @@ private sub SetFilterOrSortbyExpects(byref fnLower as String, byref expectsOne a
   end if
 end sub
 
-'' While gSession.syntaxCheckDepth > 0, calls are parsed for shape and arity only.
+'' While gSession.syntaxCheckDepth > 0, calls are parsed for shape. Arity is checked
+'' unless gSession.iifArmSyntaxCheck > 0, in which case counts wait for the selected arm.
 private function ParseCallInIifSyntaxCheck(byref fnName as String) as EvalValue
   dim outV as EvalValue
   ValueSetSmInt(outV, 0)
@@ -12683,21 +12706,25 @@ private function ParseCallInIifSyntaxCheck(byref fnName as String) as EvalValue
   dim fnId as Integer = TryFindBuiltinFunctionId(fnName)
   dim arityCount as Integer = argsCount
   dim countKnown as Boolean = TryKnownExpandedCallArgCount(args(), argsCount, arityCount)
-  if gSession.iifDeferCallArity = 0 andalso countKnown then
-    if fnId >= 0 then
-      dim minArgs as Integer = 0
-      dim maxArgs as Integer = 0
-      GetBuiltinArity(fnId, minArgs, maxArgs)
-      if minArgs >= 0 then
-        if ValidateCallArity(minArgs, maxArgs, arityCount, fnName) = FALSE then return outV
-      end if
-    else
-      dim udfIdx as Integer = FindFunctionIndex(fnName)
-      if udfIdx >= 0 then
-        dim pCount as Integer = CountedStringArrayLen(userFunctions(udfIdx).params())
-        if pCount <> arityCount then
-          SetExactArgCountError(fnName, pCount, arityCount)
-          return outV
+  if countKnown then
+    if gSession.iifDeferCallArity = 0 then
+      if gSession.iifArmSyntaxCheck = 0 then
+        if fnId >= 0 then
+          dim minArgs as Integer = 0
+          dim maxArgs as Integer = 0
+          GetBuiltinArity(fnId, minArgs, maxArgs)
+          if minArgs >= 0 then
+            if ValidateCallArity(minArgs, maxArgs, arityCount, fnName) = FALSE then return outV
+          end if
+        else
+          dim udfIdx as Integer = FindFunctionIndex(fnName)
+          if udfIdx >= 0 then
+            dim pCount as Integer = CountedStringArrayLen(userFunctions(udfIdx).params())
+            if pCount <> arityCount then
+              SetExactArgCountError(fnName, pCount, arityCount)
+              return outV
+            end if
+          end if
         end if
       end if
     end if
@@ -12762,14 +12789,18 @@ private function ParseIifCall() as EvalValue
         SetExactArgCountError(GetFunctionName(FUNC_IIF), 3, nestedCount)
       elseif nestedCount = 3 then
         dim savedArmStream as ZString ptr = gSession.pStream
+        dim savedArmCheck as Integer = gSession.iifArmSyntaxCheck
+        gSession.iifArmSyntaxCheck = savedArmCheck + 1
         gSession.pStream = nested(1)
         dim trueArm as EvalValue = NestEval()
         if NestParseStopped() then
+          gSession.iifArmSyntaxCheck = savedArmCheck
           gSession.pStream = savedArmStream
           return outV
         end if
         gSession.pStream = nested(2)
         dim falseArm as EvalValue = NestEval()
+        gSession.iifArmSyntaxCheck = savedArmCheck
         gSession.pStream = savedArmStream
         if NestParseStopped() then return outV
         if trueArm.expandArgs orelse falseArm.expandArgs orelse trueArm.expandCountUnknown orelse falseArm.expandCountUnknown then
@@ -12852,10 +12883,12 @@ private function ParseIifCall() as EvalValue
   end if
 
   gSession.syntaxCheckDepth += 1
+  gSession.iifArmSyntaxCheck += 1
   gSession.pStream = spanStart(otherIdx)
   NestEval()
   dim otherOk as Boolean = (NestParseStopped() = FALSE)
   if otherOk then otherOk = TryConsumeIifArmEnd()
+  gSession.iifArmSyntaxCheck -= 1
   gSession.syntaxCheckDepth -= 1
   gSession.pStream = endPtr
   if otherOk = FALSE then return outV
@@ -12906,7 +12939,9 @@ private function ParseIsInstanceCall() as EvalValue
   SkipSpaces()
   if gSession.pStream[0] = CHAR_RPAREN then
     gSession.pStream += 1
-    if gSession.iifDeferCallArity = 0 then SetExactArgCountError(fnName, 2, 0)
+    if gSession.iifDeferCallArity = 0 then
+      if gSession.iifArmSyntaxCheck = 0 then SetExactArgCountError(fnName, 2, 0)
+    end if
     return outV
   end if
   if gSession.pStream[0] = CHAR_COMMA then
@@ -12921,7 +12956,9 @@ private function ParseIsInstanceCall() as EvalValue
   if TryConsumeCommaArgSeparator(hasComma) = FALSE then return outV
   if hasComma = FALSE then
     if TryConsumeClosingParenOrSetError() = FALSE then return outV
-    if gSession.iifDeferCallArity = 0 then SetExactArgCountError(fnName, 2, 1)
+    if gSession.iifDeferCallArity = 0 then
+      if gSession.iifArmSyntaxCheck = 0 then SetExactArgCountError(fnName, 2, 1)
+    end if
     return outV
   end if
 
@@ -12951,7 +12988,9 @@ private function ParseIsInstanceCall() as EvalValue
   loop
   if TryConsumeClosingParenOrSetError() = FALSE then return outV
   if argc <> 2 then
-    if gSession.iifDeferCallArity = 0 then SetExactArgCountError(fnName, 2, argc)
+    if gSession.iifDeferCallArity = 0 then
+      if gSession.iifArmSyntaxCheck = 0 then SetExactArgCountError(fnName, 2, argc)
+    end if
     return outV
   end if
   if gSession.syntaxCheckDepth > 0 then return outV
@@ -13839,6 +13878,7 @@ private sub ResetTopLevelEvaluationState(byref exprInput as String)
   gSession.boundEvalDepth = smBoundEvalDepthSeed
   smBoundEvalDepthSeed = 0
   gSession.syntaxCheckDepth = 0
+  gSession.iifArmSyntaxCheck = 0
   gSession.syntaxCheckDeferNestedLambdas = FALSE
   SyntaxCheckClearDeferredLambdas()
   gSession.unaryLambdaEvalBodyErrorCol = 0
