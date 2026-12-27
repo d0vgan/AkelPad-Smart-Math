@@ -276,7 +276,7 @@ private function Main(byval argc as Integer) as Long
     return 0
   end if
   if len(args.errorText) > 0 then
-    PrintToStderr(args.errorText & !"\n" & USAGE_TEXT)
+    PrintToStderr(args.errorText & !"\n\n" & USAGE_TEXT)
     return 1
   end if
 

@@ -15,7 +15,7 @@ Elevated soft-cap / nest-depth **stress** cases are a separate combined suite. T
 - Those two files are the **only** homes for stress coverage; they form one Basic↔C++ stress suite (parity skill).
 - Production soft-cap **boundary** cases (e.g. 95 / 96 / 97 nest depth) stay in smoke / `Tests_MathParser.cpp`. Stress is for elevated override depths and long-running nest pressure.
 - Basic can push deeper expression nests than C++ (heap trampoline vs recursive AST / native stack). Keep the same scenarios on both sides; expression depths may differ when C++ would overflow the native stack — document the chosen depths in the stress sources.
-- What counts toward 128 (UDF / lambda / EXPR; not ROOT / HO; idle bound bump): coding-standards "Soft-cap depth 128". Soft-cap **boundary** and unselected-`iif` / nest-mix cases stay in smoke; elevated override stress is separate.
+- What counts toward 96 (UDF / lambda / EXPR; not ROOT / HO; idle bound bump): coding-standards "Soft-cap depth 96". Soft-cap **boundary** and unselected-`iif` / nest-mix cases stay in smoke; elevated override stress is separate.
 - Basic EXPR overshoot often uses **98** wrappers (`EXPR_OVER_DEPTH`); C++ nestTower/AST may fail at **97** for the same shape — mirror scenarios, document the constant in each harness.
 - Soft-cap override for stress: Basic `smBoundEvalDepthMaxOverride`; C++ `MathParser::setMaxEvalDepthOverride`. Set the override **above** the expression depth so the soft cap does not fire before the stress depth is reached.
 - Stress gates are separate from smoke / C++ run (build-gates "Gate: Stress").

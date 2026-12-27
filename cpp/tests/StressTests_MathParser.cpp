@@ -261,6 +261,13 @@ std::vector<TestCase> buildStressCases() {
                  MaxEvalDepthOverrideGuard guard(p, kStressUdf);
                  return expectEval(p, buildNestedParenExpr(kStressAbsParen), "1", why);
                }});
+  t.push_back({"stress/400 nested ** still hits the OS recursion ceiling under elevated nest cap", [](std::string& why) {
+                 MathParser p;
+                 MaxEvalDepthOverrideGuard guard(p, kStressUdf);
+                 std::string expr = "2";
+                 for (int i = 0; i < kStressExpr; ++i) expr = "2**" + expr;
+                 return expectEvalErrorContains(p, expr, "max evaluation depth reached (96)", why);
+               }});
 #if SMARTMATH_LAMBDA_FUNCTIONS
   t.push_back({"stress/400 nested sortby lambdas with elevated nest cap", [](std::string& why) {
                  MathParser p;

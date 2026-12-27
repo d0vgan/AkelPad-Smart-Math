@@ -18,12 +18,16 @@ private function FormatSeconds5(byval secs as SmFloat) as String
   return buf
 end function
 
-private function BuildUdfChainExpr(byval depth as Integer, byval callInnermost as Boolean) as String
+private function BuildUdfChainExpr(byval depth as Integer, byval callInnermost as Boolean, byval wrapAbs as Boolean = FALSE) as String
   dim expr as String = ""
   dim i as Integer
   for i = 1 to depth
     if i < depth then
-      expr &= "f" & str(i) & "(x)=f" & str(i + 1) & "(x); "
+      if wrapAbs then
+        expr &= "f" & str(i) & "(x)=abs(f" & str(i + 1) & "(x)); "
+      else
+        expr &= "f" & str(i) & "(x)=f" & str(i + 1) & "(x); "
+      end if
     else
       expr &= "f" & str(i) & "(x)=x; "
     end if
@@ -239,6 +243,20 @@ private sub RunNestStackStressTests()
   end if
   Parser_ClearVariables()
 
+  smBoundEvalDepthMaxOverride = STRESS_DEPTH
+  dim stressUdfAbs as String = BuildUdfChainExpr(STRESS_DEPTH, TRUE, TRUE)
+  t0 = timer
+  if Parser_TryEvaluateEx(stressUdfAbs, r, rt, ia) = FALSE orelse rt <> "1" then
+    elapsed = timer - t0
+    print "[stress] FAIL: stress " & str(STRESS_DEPTH) & " UDF chain abs(g(x)) expected 1, got """ & rt & """ err=" & Parser_GetLastError() & " (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    elapsed = timer - t0
+    print "[stress] PASS: stress " & str(STRESS_DEPTH) & " UDF chain abs(g(x)) succeeds (" & FormatSeconds5(elapsed) & " s)"
+    subPass += 1
+  end if
+  Parser_ClearVariables()
+
   t0 = timer
   if Parser_TryEvaluateEx(BuildNestedAbsExpr(STRESS_DEPTH), r, rt, ia) = FALSE orelse rt <> "1" then
     elapsed = timer - t0
@@ -259,6 +277,29 @@ private sub RunNestStackStressTests()
     elapsed = timer - t0
     print "[stress] PASS: stress " & str(STRESS_DEPTH) & " nested parens succeed (" & FormatSeconds5(elapsed) & " s)"
     subPass += 1
+  end if
+
+  smBoundEvalDepthMaxOverride = STRESS_DEPTH
+  dim powStress as String = "2"
+  dim powI as Integer
+  for powI = 1 to STRESS_EXPR
+    powStress = "2**" & powStress
+  next powI
+  t0 = timer
+  if Parser_TryEvaluateEx(powStress, r, rt, ia) then
+    elapsed = timer - t0
+    print "[stress] FAIL: stress " & str(STRESS_EXPR) & " nested ** expected OS ceiling, got """ & rt & """ (" & FormatSeconds5(elapsed) & " s)"
+    subFail += 1
+  else
+    dim errPowStress as String = lcase(Parser_GetLastError())
+    elapsed = timer - t0
+    if instr(errPowStress, "max evaluation depth reached (96)") > 0 then
+      print "[stress] PASS: stress " & str(STRESS_EXPR) & " nested ** hits the OS ceiling (" & FormatSeconds5(elapsed) & " s)"
+      subPass += 1
+    else
+      print "[stress] FAIL: stress " & str(STRESS_EXPR) & " nested ** expected max evaluation depth, got """ & Parser_GetLastError() & """ (" & FormatSeconds5(elapsed) & " s)"
+      subFail += 1
+    end if
   end if
 
   smBoundEvalDepthMaxOverride = STRESS_EXPR

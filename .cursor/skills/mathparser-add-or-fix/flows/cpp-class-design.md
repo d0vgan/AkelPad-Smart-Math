@@ -32,7 +32,7 @@ A function is a `MathParser` member only when it reads or writes session state: 
 | A feature flag and otherwise pure math | Pure function taking the flag or a small options value; `MathParser` passes the flag in |
 | Session state | `MathParser` method |
 
-Do not add a `static` private `MathParser` method. The existing ones (the `static` declarations in `cpp/MathParser.hpp`) are the extraction set for the cleanup order below.
+Do not add a `static` private `MathParser` method. `cpp/MathParser.hpp` currently has no `static` method declarations.
 
 Do not pass `const MathParser&` into a helper to reach one lookup or one flag. Pass that fact.
 

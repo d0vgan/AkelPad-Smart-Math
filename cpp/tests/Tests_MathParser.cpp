@@ -4764,6 +4764,79 @@ std::vector<TestCase> buildRegressionCases() {
                 }
                 return expectEvalErrorContains(p, expr, "max evaluation depth reached (96)", why);
               }});
+  t.push_back({"regression/iif with 95 parenthesized condition stays within max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr = "iif(";
+                for (int i = 0; i < 95; ++i) expr += "(";
+                expr += "1";
+                for (int i = 0; i < 95; ++i) expr += ")";
+                expr += ", 2, 3)";
+                return expectEval(p, expr, "2", why);
+              }});
+  t.push_back({"regression/iif with 96 parenthesized condition hits max evaluation depth", [](std::string& why) {
+                MathParser p;
+                std::string expr = "iif(";
+                for (int i = 0; i < 96; ++i) expr += "(";
+                expr += "1";
+                for (int i = 0; i < 96; ++i) expr += ")";
+                expr += ", 2, 3)";
+                return expectEvalErrorContains(p, expr, "max evaluation depth reached (96)", why);
+              }});
+  t.push_back({"regression/95 nested ** stays within the OS recursion ceiling", [](std::string& why) {
+                MathParser p;
+                std::string expr = "2";
+                for (int i = 0; i < 95; ++i) expr = "2**" + expr;
+                return expectEval(p, expr, "inf", why);
+              }});
+  t.push_back({"regression/96 nested ** hits the OS recursion ceiling", [](std::string& why) {
+                MathParser p;
+                std::string expr = "2";
+                for (int i = 0; i < 96; ++i) expr = "2**" + expr;
+                return expectEvalErrorContains(p, expr, "max evaluation depth reached (96)", why);
+              }});
+  t.push_back({"regression/UDF depth is checked before arity", [](std::string& why) {
+                MathParser p;
+                std::string expr;
+                for (int i = 1; i < 96; ++i) {
+                  expr += "f" + std::to_string(i) + "(x)=f" + std::to_string(i + 1) + "(x); ";
+                }
+                expr += "f96(x)=g(x); g(a,b)=a; f1(1)";
+                return expectEvalErrorContains(p, expr, "max evaluation depth reached (96)", why);
+              }});
+  t.push_back({"regression/compile rejects a user-function body with wrong ordinary arity", [](std::string& why) {
+                MathParser p;
+                if (p.compile("f(x)=pow(1)")) {
+                  why = "expected compile to reject pow(1) in the function body";
+                  return false;
+                }
+                return expectEvalErrorContains(p, "f(x)=pow(1)", "pow() expects 2 argument(s), 1 given", why);
+              }});
+  t.push_back({"regression/compiled assignment-free program survives host const update and insert", [](std::string& why) {
+                MathParser p;
+                p.addConst("kbind", static_cast<smartmath::SmInt>(1));
+                if (!p.compile("kbind+1")) {
+                  why = "compile failed: " + p.getError();
+                  return false;
+                }
+                p.evaluate();
+                if (!p.getError().empty() || p.getResult() != "2") {
+                  why = "expected 2 after first evaluate, got " + p.getResult() + " err=" + p.getError();
+                  return false;
+                }
+                p.addConst("kbind", static_cast<smartmath::SmInt>(5));
+                p.evaluate();
+                if (!p.getError().empty() || p.getResult() != "6") {
+                  why = "expected 6 after updating kbind, got " + p.getResult() + " err=" + p.getError();
+                  return false;
+                }
+                p.addConst("mbind", static_cast<smartmath::SmInt>(3));
+                p.evaluate();
+                if (!p.getError().empty() || p.getResult() != "6") {
+                  why = "expected 6 after inserting mbind, got " + p.getResult() + " err=" + p.getError();
+                  return false;
+                }
+                return true;
+              }});
   t.push_back({"regression/shallow unselected iif arm succeeds", [](std::string& why) {
                 MathParser p;
                 return expectEval(p, "iif(1, 0, abs(1))", "0", why);
@@ -5684,7 +5757,7 @@ std::vector<TestCase> buildSortbyRatioCases() {
                  if (!expectEval(p, "ratio((0.14285714285714285, sqrt(2)))", "(1/7, 13250218/9369319)", why))
                    return false;
                  if (!expectEval(p, "ratio(0.9999999)", "9999999/10000000", why)) return false;
-                 if (!expectEval(p, "ratio(0.123456789012345)", "10/81", why)) return false;
+                 if (!expectEval(p, "ratio(0.123456789012345)", "1234559/9999928", why)) return false;
                  return expectEval(p, "ratio(1/7)", "1/7", why);
                }});
 #if SMARTMATH_TIME_VALUES
@@ -7838,6 +7911,9 @@ static const ParityBasicCase kParityTimeFromSmokeCases[] = {
     {ParityBasicCase::Kind::Expected, "iif(1, 1:30+30, pow(1))", "02:00"} ,
     {ParityBasicCase::Kind::Expected, "iif(1, 0, 1:00 + 1e16)", "0"} ,
     {ParityBasicCase::Kind::ErrorContains, "iif(0, 0, 1:00 + 1e16)", "incompatible operands"} ,
+    {ParityBasicCase::Kind::Expected, "ratio(hours(1:00))", "1/60"} ,
+    {ParityBasicCase::Kind::ErrorContains, "hours()", "hours() expects 1 argument(s)"} ,
+    {ParityBasicCase::Kind::ErrorContains, "mod(1:00, 2)", "modulo operands must be integer values"} ,
 #if SMARTMATH_LAMBDA_FUNCTIONS
     {ParityBasicCase::Kind::Expected, "filter((1:30, 0:00), t: iif(1, t, pow(t)))", "(01:30)"} ,
     {ParityBasicCase::Kind::ErrorContains, "filter((1:30), t: iif(0, t, pow(t)))", "expects 2 argument(s)"} ,
@@ -7845,6 +7921,33 @@ static const ParityBasicCase kParityTimeFromSmokeCases[] = {
     {ParityBasicCase::Kind::Expected, "giifl=x:iif(x, 1:30, 0); giifl(0:00)", "0"} ,
     {ParityBasicCase::Kind::ErrorContains, "iif(1, pow(1), 1:30)", "expects 2 argument(s)"} ,
 #endif
+#endif
+    {ParityBasicCase::Kind::Expected, "10+5", "15"} ,
+    {ParityBasicCase::Kind::Expected, "ncr(10,0)", "1"} ,
+    {ParityBasicCase::Kind::Expected, "npr(10,0)", "1"} ,
+    {ParityBasicCase::Kind::ErrorContains, "npr(5,-1)", "numeric error in npr()"} ,
+    {ParityBasicCase::Kind::ErrorContains, "ncr(5.5,2)", "ncr() expects integer values"} ,
+    {ParityBasicCase::Kind::Expected, "4/2", "2"} ,
+    {ParityBasicCase::Kind::Expected, "-1/0", "-inf"} ,
+    {ParityBasicCase::Kind::Expected, "pow(-125,1/3)", "-5"} ,
+    {ParityBasicCase::Kind::Expected, "pow(-5,3)", "-125"} ,
+    {ParityBasicCase::Kind::ErrorContains, "sortby((1,2))", "sortby expects a function that takes 1 parameter"} ,
+    {ParityBasicCase::Kind::ErrorContains, "sortby((1,2), 3)", "sortby expects a function that takes 1 parameter"} ,
+    {ParityBasicCase::Kind::ErrorContains, "sortby((1,2), rand)", "sortby expects a function that takes 1 parameter"} ,
+    {ParityBasicCase::Kind::Expected, "ratio(1.5)", "3/2"} ,
+    {ParityBasicCase::Kind::Expected, "ratio(-4)", "-4"} ,
+    {ParityBasicCase::Kind::Expected, "ratio(pi)", "5419351/1725033"} ,
+    {ParityBasicCase::Kind::Expected, "ratio(pi*2**40)", "884279719003555/256"} ,
+    {ParityBasicCase::Kind::ErrorContains, "pow(1)", "pow() expects 2 argument(s), 1 given"} ,
+    {ParityBasicCase::Kind::ErrorContains, "f(a,a)=a", "duplicate parameter name: a"} ,
+    {ParityBasicCase::Kind::ErrorContains, "udfcs(x)=pow(1); 1", "pow() expects 2 argument(s), 1 given"} ,
+    {ParityBasicCase::Kind::Expected, "udfiif(x)=iif(x, pow(1), 2); 1", "1"} ,
+    {ParityBasicCase::Kind::ErrorContains, "udfearly(x)=x; udflate(x)=udfearly(x,1); 1", "udfearly() expects 1 argument(s), 2 given"} ,
+    {ParityBasicCase::Kind::Expected, "udflaterg(x)=udflaterf(x,1); udflaterf(x)=x; 1", "1"} ,
+    {ParityBasicCase::Kind::Expected, "udfafter(x)=x; udfafter(1); udfnew(x)=x+1; udfnew(2)", "3"} ,
+#if SMARTMATH_LAMBDA_FUNCTIONS
+    {ParityBasicCase::Kind::ErrorContains, "f=a,a:a", "duplicate parameter name: a"} ,
+    {ParityBasicCase::Kind::ErrorContains, "filter((1,2), a,a:a)", "duplicate parameter name: a"} ,
 #endif
 #include "../../tools/smoke_parity_append_generated.cpp.inc"
 };
@@ -9191,7 +9294,7 @@ std::vector<TestCase> buildComplexNumberSupportOptionCases() {
                      {"ratio(-2**57/3**30+2**55/7**20i)", "1.241188872213036e+016-3.382335336691415e+016i"},
                      {"ratio((1+2i)/(3+4i))", "11/25+2/25*i"},
                      {"ratio((1.11+2.33i)*(3.37+4.71i))", "-4521/625+65401/5000*i"},
-                     {"ratio((1+i)**(2+3i))", "-740749/4531935+329494/3432051*i"},
+                     {"ratio((1+i)**(2+3i))", "-740749/4531935+774727/8069654*i"},
                      {"ratio(1/(1+i))", "1/2-1/2*i"},
                      {"ratio((1+3i)/2)", "1/2+3/2*i"},
                      {"ratio((1+2i)/2)", "1/2+i"},

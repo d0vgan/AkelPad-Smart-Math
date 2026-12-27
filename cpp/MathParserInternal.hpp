@@ -1133,13 +1133,15 @@ namespace smartmath_internal {
     void fail(ParseErrorId id);
     void failAtColumn(const std::string& msg, int col);
     void clearParseErrorForRemap();
-    void failCall(CallErrorId id, const std::string& fnName, std::size_t n = 0);
+    void failCall(CallErrorId id, const std::string& fnName, std::size_t n = 0, std::size_t given = 0);
     void failHint(const std::string& hintText);
     void failPrefixedLiteral(char prefixChar);
     void failRecursiveUserFunction(const std::string& fnName);
     /** ``max evaluation depth reached (N)`` or ``... (N): detail`` (UDF name / ``lambda``). */
     void failMaxEvaluationDepth();
     void failMaxEvaluationDepth(const std::string& detail);
+    /** OS-recursion ceiling stays 96 even when the nest override is higher. */
+    void failOsEvalRecursion();
     /** Parse-nest overflow: same as ``failMaxEvaluationDepth()`` then auto ``at col`` from ``p``. */
     void failMaxEvaluationDepthAtParsePosition();
     void failMissingClosingParenLike();

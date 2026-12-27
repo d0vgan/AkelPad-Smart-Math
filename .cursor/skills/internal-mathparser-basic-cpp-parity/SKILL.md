@@ -45,6 +45,8 @@ Do not "fix" these unless the user asks, and do not write shared tests that requ
   - Exact SmUInt `9223372036854775808` (e.g. `-(-INT_MIN)`, `0-(-INT_MIN)`, `INT_MIN*(-1)`) is **not** a known difference — both parsers keep exact metadata and print every digit.
 - Complex `ln`/`log` real part is `log(hypot(re, im))`, which can be one ulp from Python near `|z| = 1` (`log(1+i,2)` → `0.5000000000000001+...`, Python `0.5+...`). This is allowed floating-point inaccuracy: the tests expect the Python value with tolerant comparison.
 - Error location text: both attach `at col N:  snippet|...` for root-cursor parse failures and remapped `sortby`/`filter` lambda body errors. Signature hints (`function: …`, `user-defined function: …`) stay bare with no location. C++ does not emit Basic's optional `line 1, ` (`Parser_ShowErrorLine`). Exact leftover columns on some UDF-definition junk cases may still differ (for example `bad1(x)=x)`).
+- Calc interactive banner: full `calc` / `tools/calc.bas` print the same feature-on banner. The C++ `calc_mini` build compiles time, complex, and lambda support out, so its banner says those features are off. That is a compile-flag difference, not a parser mismatch.
+- Plain 97 parentheses / `abs` wrappers: Basic can still return the inner value because expression nests use N-1 heap frames; C++ reports `max evaluation depth reached (96)`. Nested `iif` with a parenthesized condition charges the `iif` itself, so 96 such parentheses are a depth error on both sides.
 
 Empty-array results follow `.cursor/skills/mathparser-add-or-fix/flows/empty-array-policy.md`. A Basic/C++ mismatch with that policy is a defect, not an entry in this list.
 

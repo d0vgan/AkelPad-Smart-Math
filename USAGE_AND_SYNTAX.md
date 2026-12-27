@@ -732,7 +732,7 @@ Purpose: aggregate and transform values/lists.
   - `product(18446744073709551615,1)` -> `18446744073709551615`
   - `avg(1,2,3,4)` -> `2.5`
   - `sort(3,1,2)` -> `(1, 2, 3)`
-  - `sort(nan,inf,2,-inf,nan,-2)` -> `(NaN, NaN, -Inf, -2, 2, Inf)`
+  - `sort(nan,inf,2,-inf,nan,-2)` -> `(nan, nan, -inf, -2, 2, inf)`
   - `sortby((-3,-1,2), abs)` -> `(-1, 2, -3)` (stable on equal keys)
   - `f(x)=x; sortby((nan,2,1), f)` -> `(nan, 1, 2)` (NaN keys sort first, same as `sort`)
   - `sortby((2,1), polar)` -> `(1, 2)` (tuple keys `(r, angle)`, lexicographic order)
@@ -880,7 +880,7 @@ Purpose: choose one expression and leave the other unevaluated.
   - `iif(1, 2, (1,2)[9])` -> `2`
   - `iif(n>=0 && n<len(a), a[n], ())` evaluates `a[n]` only when `n` is inside `a`
   - `iif(1, 10, pow(1))` -> `10`
-  - `iif(0, 10, pow(1))` -> error `pow() expects 2 argument(s)`
+  - `iif(0, 10, pow(1))` -> error `pow() expects 2 argument(s), 1 given`
 
 ### Type tests
 
@@ -978,7 +978,7 @@ These behaviors may differ from other tools/languages.
   - Example: `1:00 % 2`
   - Fix: use numbers. A time value is not accepted.
 
-- `... expects N argument(s)`
+- `... expects N argument(s), M given`
   - Example: `pow(2)`
   - Fix: match the function signature.
 
@@ -1018,7 +1018,7 @@ These behaviors may differ from other tools/languages.
 
 Example:
 
-- `unexpected token at col 5:  5*5 |: 25`
+- `unexpected token at col 5:  1 + |* 2`
 
 ### Parser runtime flags (plugin / reference API)
 

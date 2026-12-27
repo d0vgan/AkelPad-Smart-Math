@@ -292,7 +292,8 @@ private:
       const std::string& fnExpr,
       bool evaluateBody,
       std::shared_ptr<smartmath_internal::BoundProgram>* outProgram = nullptr,
-      const std::unordered_set<std::string>* compilingAssignedVariableNames = nullptr);
+      const std::unordered_set<std::string>* compilingAssignedVariableNames = nullptr,
+      const std::unordered_map<std::string, std::vector<std::string>>* compilingUserFunctionParams = nullptr);
   bool tryParseSyntaxCheckedExpression(
       EvalContext& bodyCtx,
       const std::string& source,

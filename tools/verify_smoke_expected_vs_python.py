@@ -54,6 +54,10 @@ Smart-Math rules plain Python does not model:
     ``+-inf``. The proof is an FMA remainder inside the tolerance and
     ``|k| <= 9.007e6``. ``cos(1e12*pi)`` is the library value; plain ``math.cos``
     is the reference only when the snap does not fire.
+  * ``ratio`` uses the best reduced fraction of the stored float with denominator
+    ``<= 10_000_000`` (``Fraction(stored_float).limit_denominator(10_000_000)``).
+    Exact decimal powers of ten may use a larger denominator
+    (``ratio(7.73e-8)`` -> ``773/10000000000``).
   * Arrays are flattened as they are built, so a result never contains a nested array.
   * No scalars left yields ``()`` (``sum(())``, ``prod(())``, ``sin(())``), not Python's
     ``sum([]) == 0`` or ``math.prod([]) == 1``. An empty ``range`` span is ``()``,
@@ -3948,27 +3952,10 @@ class RatioValue(float):
         return obj
 
 
-def _ratio_abs_num(v: float, p: int, q: int) -> float:
-    return abs(v * float(q) - float(p))
-
-
-def _ratio_err_less(n1: float, q1: int, n2: float, q2: int) -> bool:
-    return (n1 * float(q2)) < (n2 * float(q1))
-
-
-def _ratio_consider(v: float, p: int, q: int, best: dict) -> bool:
-    if q <= 0 or q > _RATIO_MAX_DEN:
-        return False
-    abs_num = _ratio_abs_num(v, p, q)
-    if _ratio_err_less(abs_num, q, best["abs"], best["den"]):
-        best["abs"] = abs_num
-        best["num"] = p
-        best["den"] = q
-        return abs_num == 0.0
-    return False
-
-
-def _ratio_exact_pow10(v: float, best: dict) -> None:
+def _ratio_prefer_pow10(v: float, best: Fraction) -> Fraction:
+    """Keep a closer exact decimal power of ten when the value is tiny."""
+    stored = Fraction(v)
+    best_err = abs(stored - best)
     for k in range(1, _RATIO_MAX_POW10 + 1):
         den_pow = 10**k
         scaled = v * float(den_pow)
@@ -3978,80 +3965,25 @@ def _ratio_exact_pow10(v: float, best: dict) -> None:
         scale_err = max(_RATIO_EPS, _RATIO_EPS * abs(scaled))
         if abs(scaled - float(n)) > scale_err:
             continue
-        g = math.gcd(abs(n), den_pow)
-        cand_num = n // g
-        cand_den = den_pow // g
-        cand_abs = _ratio_abs_num(v, cand_num, cand_den)
-        if _ratio_err_less(cand_abs, cand_den, best["abs"], best["den"]):
-            best["abs"] = cand_abs
-            best["num"] = cand_num
-            best["den"] = cand_den
-
-
-def _ratio_scan_semi(v: float, p1: int, q1: int, p0: int, q0: int, h_max: int, best: dict) -> bool:
-    if h_max < 0:
-        return False
-    if h_max > 64:
-        if _ratio_consider(v, p1, q1, best):
-            return True
-        lo, hi = 0, h_max
-        while hi - lo > 2:
-            span = hi - lo
-            m1 = lo + span // 3
-            m2 = hi - span // 3
-            qh1, qh2 = q1 + m1 * q0, q1 + m2 * q0
-            if qh1 <= 0 or qh2 <= 0:
-                break
-            n1 = _ratio_abs_num(v, p1 + m1 * p0, qh1)
-            n2 = _ratio_abs_num(v, p1 + m2 * p0, qh2)
-            if _ratio_err_less(n1, qh1, n2, qh2):
-                hi = m2
-            else:
-                lo = m1
-        for h_fin in range(lo, hi + 1):
-            if _ratio_consider(v, p1 + h_fin * p0, q1 + h_fin * q0, best):
-                return True
-        return False
-    for h_lin in range(h_max + 1):
-        if _ratio_consider(v, p1 + h_lin * p0, q1 + h_lin * q0, best):
-            return True
-    return False
+        cand = Fraction(n, den_pow)
+        err = abs(stored - cand)
+        if err < best_err:
+            best = cand
+            best_err = err
+    return best
 
 
 def _approximate_rational(x: float) -> tuple[int, int]:
-    """Continued-fraction ratio with the same denominator cap and power-of-ten path."""
+    """Best reduced fraction of the stored float, plus the power-of-ten path."""
     neg = x < 0.0
     v = abs(x)
     scale = v if v >= 1.0 else 1.0
     if v < _RATIO_EPS * scale:
         return 0, 1
-    best = {"num": 0, "den": 1, "abs": 1e300}
-    p0, p1, q0, q1 = 0, 1, 1, 0
-    cf_val = v
-    for _ in range(64):
-        a = math.trunc(cf_val)
-        p = a * p1 + p0
-        q = a * q1 + q0
-        if q > _RATIO_MAX_DEN:
-            if q1 > 0 and q0 > 0:
-                h_max = (_RATIO_MAX_DEN - q1) // q0
-                _ratio_scan_semi(v, p1, q1, p0, q0, h_max, best)
-            break
-        if _ratio_consider(v, p, q, best):
-            break
-        t = cf_val - float(a)
-        if t <= _RATIO_EPS:
-            break
-        cf_val = 1.0 / t
-        p0, p1, q0, q1 = p1, p, q1, q
+    best = Fraction(v).limit_denominator(_RATIO_MAX_DEN)
     if v <= 1.0 / float(_RATIO_MAX_DEN):
-        _ratio_exact_pow10(v, best)
-    num, den = best["num"], best["den"]
-    if num == 0:
-        return 0, 1
-    g = math.gcd(abs(num), den)
-    num //= g
-    den //= g
+        best = _ratio_prefer_pow10(v, best)
+    num, den = best.numerator, best.denominator
     if neg:
         num = -num
     return num, den

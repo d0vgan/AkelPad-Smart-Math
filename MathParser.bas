@@ -1000,6 +1000,8 @@ type ParserSession
   '' - boundEvalDepth: UDF + LAMBDA nest pushes, plus idle EvaluateUserFunction bumps (no nest slot).
   '' Soft-limit slots currently on the nest stack (UDF/LAMBDA/EXPR only; O(1) vs full scan).
   nestEvalSlotCount as Integer
+  '' Extra nest charge while iif evaluates a parenthesized condition or sole argument.
+  iifNestCharge as Integer
   validatingUserFunctionName as String
   '' suppressBareFunctionTailHint: skip bare-function tail hints when ';' context was lost.
   suppressBareFunctionTailHint as Boolean
@@ -5271,6 +5273,11 @@ private sub SetMaxEvaluationDepthReachedError(byref detail as String)
   SetParseError(FormatMaxEvaluationDepthReached(detail))
 end sub
 
+'' OS-recursion ceiling stays 96 even when the nest override is higher.
+private sub SetOsEvalDepthReachedError()
+  SetParseError(FB_STR_MAX_EVALUATION_DEPTH_REACHED & " (" & ltrim(str(BOUND_EVAL_DEPTH_MAX)) & ")")
+end sub
+
 private sub SetInvalidPrefixedLiteralError(byval prefixChar as UByte)
   select case prefixChar
     case CHAR_LC_X, CHAR_X
@@ -5674,6 +5681,8 @@ type NestFrameBase
   syntaxCheck as Boolean
   '' Snapshot of gSession.iifArmSyntaxCheck when this frame was pushed.
   iifArmSyntaxCheck as Integer
+  '' Snapshot of gSession.iifNestCharge when this frame was pushed.
+  iifNestCharge as Integer
   '' TRUE on a temporary syntax span: do not memo the discarded result onto the live parent.
   skipParentMemo as Boolean
 end type
@@ -5716,6 +5725,10 @@ type NestUdfFrame
   pushedUdfName as Boolean
   params as NestParamsState
   memo as NestMemoState
+  '' Peeled unary / 1-arg builtin wrappers around a tail user call (C++ evalUserFunctionCall).
+  tailWrapCount as Integer
+  tailWrapUnary(any) as Integer
+  tailWrapName(any) as String
 end type
 
 type NestLambdaFrame
@@ -5766,12 +5779,25 @@ private function NestDepthCounted() as Integer
 end function
 
 private function NestCheckNestSlots(byref detail as String) as Boolean
-  if NestDepthCounted() >= BoundEvalDepthMaxEffective() then
+  if NestDepthCounted() + gSession.iifNestCharge >= BoundEvalDepthMaxEffective() then
     SetMaxEvaluationDepthReachedError(detail)
     return FALSE
   end if
   return TRUE
 end function
+
+private function NestChargeIifParenArg() as Boolean
+  SkipSpaces()
+  if gSession.pStream = 0 orelse gSession.pStream[0] <> CHAR_LPAREN then return TRUE
+  dim detail as String = ""
+  if NestCheckNestSlots(detail) = FALSE then return FALSE
+  gSession.iifNestCharge += 1
+  return TRUE
+end function
+
+private sub NestReleaseIifParenArg(byval charged as Boolean)
+  if charged andalso gSession.iifNestCharge > 0 then gSession.iifNestCharge -= 1
+end sub
 
 private function NestCheckEvalDepth(byref detail as String) as Boolean
   if NestDepthCounted() >= BoundEvalDepthMaxEffective() orelse gSession.boundEvalDepth >= BoundEvalDepthMaxEffective() then
@@ -5796,6 +5822,7 @@ private sub NestApplyFrameSyntaxCheck(byval frBase as NestFrameBase ptr)
     gSession.syntaxCheckDepth = 0
   end if
   if frBase <> 0 then gSession.iifArmSyntaxCheck = frBase->iifArmSyntaxCheck
+  if frBase <> 0 then gSession.iifNestCharge = frBase->iifNestCharge
 end sub
 
 '' True when parse must unwind: real error or nest trampoline yield (yield is not a parse failure).
@@ -5928,6 +5955,7 @@ private sub NestInitBase(byval frBase as NestFrameBase ptr, byval kind as Intege
   frBase->fragLen = fragLen
   frBase->syntaxCheck = FALSE
   frBase->iifArmSyntaxCheck = gSession.iifArmSyntaxCheck
+  frBase->iifNestCharge = gSession.iifNestCharge
   frBase->skipParentMemo = FALSE
 end sub
 
@@ -5944,11 +5972,166 @@ private function NestNewRoot(byref bodyText as String, byval parentWaitOffset as
   return fr
 end function
 
+declare function ValidateBuiltinCallArgs(byval fnId as Integer, byref fnName as String, args() as EvalValue) as Boolean
+declare function TryDispatchBuiltinCall(byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
+declare function WrapLogicalNot(byref v as EvalValue) as EvalValue
+declare function ApplyOneUnaryPrefixOp(byval op as UByte, byref v as EvalValue) as EvalValue
+
+'' Skip spaces in a UDF body scan. ``i`` is 1-based; returns the next index.
+private function UdfBodySkipSpaces(byref body as String, byval i as Integer) as Integer
+  dim n as Integer = len(body)
+  while i <= n andalso IsParserSpaceChar(asc(mid(body, i, 1)))
+    i += 1
+  wend
+  return i
+end function
+
+'' TRUE when ``text`` is exactly one call ``name(...)`` with nothing after it.
+private function UdfBodyIsWholeCall(byref text as String, byref nam as String, byref argText as String) as Boolean
+  dim n as Integer = len(text)
+  dim i as Integer = UdfBodySkipSpaces(text, 1)
+  nam = ""
+  argText = ""
+  if i > n orelse IsIdentStartChar(asc(mid(text, i, 1))) = FALSE then return FALSE
+  dim nameStart as Integer = i
+  i += 1
+  while i <= n andalso IsIdentChar(asc(mid(text, i, 1)))
+    i += 1
+  wend
+  nam = mid(text, nameStart, i - nameStart)
+  i = UdfBodySkipSpaces(text, i)
+  if i > n orelse asc(mid(text, i, 1)) <> CHAR_LPAREN then return FALSE
+  dim openIdx as Integer = i
+  dim depth as Integer = 1
+  i += 1
+  while i <= n andalso depth > 0
+    dim ch as Integer = asc(mid(text, i, 1))
+    if ch = CHAR_LPAREN then
+      depth += 1
+    elseif ch = CHAR_RPAREN then
+      depth -= 1
+    end if
+    i += 1
+  wend
+  if depth <> 0 then return FALSE
+  if UdfBodySkipSpaces(text, i) <= n then return FALSE
+  argText = mid(text, openIdx + 1, (i - 2) - openIdx)
+  return TRUE
+end function
+
+'' Peel ``abs(g(x))`` / ``-g(x)`` so a UDF hop stays one soft-cap slot, matching C++.
+private function TryPeelUdfTailWraps(byref body as String, byref innerBody as String, wrapUnary() as Integer, wrapName() as String, byref wrapCount as Integer) as Boolean
+  dim cur as String = body
+  dim nam as String
+  dim argText as String
+  wrapCount = 0
+  innerBody = body
+  erase wrapUnary
+  erase wrapName
+  do
+    dim n as Integer = len(cur)
+    dim i as Integer = UdfBodySkipSpaces(cur, 1)
+    if i > n then return FALSE
+    dim ch as Integer = asc(mid(cur, i, 1))
+    if ch = CHAR_PLUS orelse ch = CHAR_MINUS orelse ch = CHAR_TILDE orelse ch = CHAR_EXCLAMATION then
+      if ch = CHAR_EXCLAMATION andalso i < n andalso asc(mid(cur, i + 1, 1)) = CHAR_EQUALS then return FALSE
+      wrapCount += 1
+      redim preserve wrapUnary(0 to wrapCount - 1)
+      redim preserve wrapName(0 to wrapCount - 1)
+      wrapUnary(wrapCount - 1) = ch
+      wrapName(wrapCount - 1) = ""
+      cur = mid(cur, i + 1)
+    elseif lcase(mid(cur, i, 3)) = FB_STR_NOT andalso (i + 3 > n orelse IsIdentChar(asc(mid(cur, i + 3, 1))) = FALSE) then
+      wrapCount += 1
+      redim preserve wrapUnary(0 to wrapCount - 1)
+      redim preserve wrapName(0 to wrapCount - 1)
+      wrapUnary(wrapCount - 1) = asc("N")
+      wrapName(wrapCount - 1) = ""
+      cur = mid(cur, i + 3)
+    elseif UdfBodyIsWholeCall(cur, nam, argText) then
+      if TryFindBuiltinFunctionId(nam) >= 0 then
+        dim commaDepth as Integer = 0
+        dim k as Integer
+        dim sawComma as Boolean = FALSE
+        for k = 1 to len(argText)
+          dim ck as Integer = asc(mid(argText, k, 1))
+          if ck = CHAR_LPAREN then
+            commaDepth += 1
+          elseif ck = CHAR_RPAREN then
+            commaDepth -= 1
+          elseif ck = CHAR_COMMA andalso commaDepth = 0 then
+            sawComma = TRUE
+          end if
+        next k
+        if sawComma then return FALSE
+        wrapCount += 1
+        redim preserve wrapUnary(0 to wrapCount - 1)
+        redim preserve wrapName(0 to wrapCount - 1)
+        wrapUnary(wrapCount - 1) = 0
+        wrapName(wrapCount - 1) = nam
+        cur = argText
+      else
+        if wrapCount <= 0 then return FALSE
+        innerBody = cur
+        return TRUE
+      end if
+    else
+      return FALSE
+    end if
+  loop
+  return FALSE
+end function
+
+private function ApplyUdfTailWraps(wrapUnary() as Integer, wrapName() as String, byval wrapCount as Integer, byref v as EvalValue) as Boolean
+  dim wi as Integer
+  for wi = wrapCount - 1 to 0 step -1
+    if wrapUnary(wi) = 0 then
+      dim args(0 to 0) as EvalValue
+      args(0) = v
+      dim fnName as String = wrapName(wi)
+      dim fnId as Integer = TryFindBuiltinFunctionId(fnName)
+      if fnId < 0 then return FALSE
+      if ValidateBuiltinCallArgs(fnId, fnName, args()) = FALSE then return FALSE
+      if ValidateBuiltinCallArity(fnId, fnName, args()) = FALSE then return FALSE
+      if TryDispatchBuiltinCall(fnId, fnName, args(), v) = FALSE then return FALSE
+      if gSession.parseError then return FALSE
+    elseif wrapUnary(wi) = asc("N") then
+      v = WrapLogicalNot(v)
+      if gSession.parseError then return FALSE
+    else
+      v = ApplyOneUnaryPrefixOp(wrapUnary(wi), v)
+      if gSession.parseError then return FALSE
+    end if
+  next wi
+  return TRUE
+end function
+
 private function NestNewUdf(byref bodyText as String, byval parentWaitOffset as Integer) as NestUdfFrame ptr
   dim fr as NestUdfFrame ptr = new NestUdfFrame
   NestInitBase(@fr->hdr, NEST_KIND_UDF, parentWaitOffset, 0)
   '' Own a copy: EXPR may NUL-punch child spans into this buffer; must not share userFunctions storage.
-  fr->bodyText = left(bodyText, len(bodyText))
+  dim ownedBody as String = left(bodyText, len(bodyText))
+  dim innerBody as String = ownedBody
+  dim peeledUnary() as Integer
+  dim peeledName() as String
+  dim peeledCount as Integer = 0
+  fr->tailWrapCount = 0
+  if TryPeelUdfTailWraps(ownedBody, innerBody, peeledUnary(), peeledName(), peeledCount) then
+    fr->bodyText = innerBody
+    fr->tailWrapCount = peeledCount
+    if peeledCount > 0 then
+      redim fr->tailWrapUnary(0 to peeledCount - 1)
+      redim fr->tailWrapName(0 to peeledCount - 1)
+      dim wi as Integer
+      for wi = 0 to peeledCount - 1
+        fr->tailWrapUnary(wi) = peeledUnary(wi)
+        fr->tailWrapName(wi) = peeledName(wi)
+      next wi
+    end if
+  else
+    fr->bodyText = ownedBody
+    fr->tailWrapCount = 0
+  end if
   fr->pushedUdfName = FALSE
   fr->params.pCount = 0
   fr->params.paramsBound = FALSE
@@ -6545,6 +6728,15 @@ private function NestRunTrampolineAt(byval stopDepth as Integer, byref outV as E
     '' Restore before pop/clear so ancestor text stays intact for siblings / re-calls.
     NestRestoreExprTermPunch(exprTermPtr, exprSavedTerm)
     dim bodyErr as Boolean = gSession.parseError
+    if bodyErr = FALSE andalso frBase->kind = NEST_KIND_UDF then
+      dim ufWrap as NestUdfFrame ptr = cast(NestUdfFrame ptr, frBase)
+      if ufWrap->tailWrapCount > 0 then
+        if ApplyUdfTailWraps(ufWrap->tailWrapUnary(), ufWrap->tailWrapName(), ufWrap->tailWrapCount, bodyOut) = FALSE then
+          bodyErr = TRUE
+          gSession.parseError = TRUE
+        end if
+      end if
+    end if
     if captureLamCol then
       if bodyErr then
         gSession.unaryLambdaEvalBodyErrorCol = CurrentParseErrorColumn()
@@ -6718,12 +6910,11 @@ private function EvaluateUserFunction(byref fnName as String, args() as EvalValu
 
   dim pCount as Integer = CountedStringArrayLen(userFunctions(idx).params())
   dim aCount as Integer = EvalArgCount(args())
+  if NestCheckEvalDepth(fnName) = FALSE then return TRUE
   if pCount <> aCount then
     SetExactArgCountError(fnName, pCount, aCount)
     return TRUE
   end if
-
-  if NestCheckEvalDepth(fnName) = FALSE then return TRUE
 
   dim lowNm as String = LowerIdentCopyIfNeeded(fnName)
   if UdfRecursionNameBlocked(fnName, lowNm) then return TRUE
@@ -6742,10 +6933,22 @@ private function EvaluateUserFunction(byref fnName as String, args() as EvalValu
   end if
 
   '' Idle: ROOT trampoline for this body (logical call depth via gSession.boundEvalDepth).
+  dim idleBody as String = userFunctions(idx).expr
+  dim idleInner as String = idleBody
+  dim idleWrapUnary() as Integer
+  dim idleWrapName() as String
+  dim idleWrapCount as Integer = 0
+  if TryPeelUdfTailWraps(idleBody, idleInner, idleWrapUnary(), idleWrapName(), idleWrapCount) = FALSE then
+    idleInner = idleBody
+    idleWrapCount = 0
+  end if
   gSession.udfCallStack(gSession.udfCallStackSp) = lowNm
   gSession.udfCallStackSp += 1
   gSession.boundEvalDepth += 1
-  dim evalError as Boolean = EvaluateBoundBody(userFunctions(idx).params(), 0, args(), 0, pCount, userFunctions(idx).expr, FALSE, FALSE, outV)
+  dim evalError as Boolean = EvaluateBoundBody(userFunctions(idx).params(), 0, args(), 0, pCount, idleInner, FALSE, FALSE, outV)
+  if evalError = FALSE andalso idleWrapCount > 0 then
+    if ApplyUdfTailWraps(idleWrapUnary(), idleWrapName(), idleWrapCount, outV) = FALSE then evalError = TRUE
+  end if
   gSession.boundEvalDepth -= 1
   gSession.udfCallStackSp -= 1
   if evalError then gSession.parseError = TRUE
@@ -9576,7 +9779,6 @@ declare function TryBuiltinRatio(byref fnName as String, args() as EvalValue, by
 declare function TryParseUnaryFunctionCallArguments(args() as EvalValue, byref argsCount as Integer, byref argsCap as Integer, byref expectsOne as String, byref expectsUnary as String) as Boolean
 declare function TryParseUnaryFunctionRef(byref outV as EvalValue, byref expectsOne as String, byref expectsUnary as String) as Boolean
 declare function TryBuiltinFilter(byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
-declare function TryDispatchBuiltinCall(byval fnId as Integer, byref fnName as String, args() as EvalValue, byref outV as EvalValue) as Boolean
 declare function TryEvaluateStatementCore(byref exprInput as String, byref result as SmFloat, byref resultText as String, byref isArray as Boolean, byval suppressTailHint as Boolean, byval needResultText as Boolean) as Boolean
 declare function IsStmtUdfDefinitionAt(byref stmt as String) as Boolean
 declare function TrySingleArgPassthroughOrCollect(args() as EvalValue, byref fnName as String, byval reverseSingleArray as Boolean, byref outV as EvalValue, vals() as ScalarValue, byref c as Integer) as Integer
@@ -10817,15 +11019,186 @@ private sub ValueSetRationalReduced(byref outV as EvalValue, byval num as SmInt,
   ScalarRepairExactMetadata(outV.scalarValue)
 end sub
 
-private function RatioApproxAbsNumerator(byval v as SmFloat, byval p as SmInt, byval q as SmUInt) as SmFloat
-  return abs(v * SmCFloat(q) - SmCFloat(p))
+const RATIO_WIDE_LIMBS as Integer = 8
+
+private sub RatioWideClear(limb() as SmUInt)
+  dim i as Integer
+  for i = 0 to RATIO_WIDE_LIMBS - 1
+    limb(i) = 0
+  next i
+end sub
+
+private sub RatioWideFromSmUInt(limb() as SmUInt, byval v as SmUInt)
+  RatioWideClear(limb())
+  limb(0) = v
+end sub
+
+private function RatioWideIsZero(limb() as SmUInt) as Boolean
+  dim i as Integer
+  for i = 0 to RATIO_WIDE_LIMBS - 1
+    if limb(i) <> 0 then return FALSE
+  next i
+  return TRUE
 end function
 
-private function RatioApproxErrNumLess(byval n1 as SmFloat, byval q1 as SmUInt, byval n2 as SmFloat, byval q2 as SmUInt) as Boolean
-  return (n1 * SmCFloat(q2)) < (n2 * SmCFloat(q1))
+private function RatioWideCmp(a() as SmUInt, b() as SmUInt) as Integer
+  dim i as Integer
+  for i = RATIO_WIDE_LIMBS - 1 to 0 step -1
+    if a(i) < b(i) then return -1
+    if a(i) > b(i) then return 1
+  next i
+  return 0
 end function
 
-private function TryExactPower10Rational(byval v as SmFloat, byref bestNum as SmInt, byref bestDen as SmUInt, byref bestAbsNum as SmFloat) as Boolean
+private sub RatioWideMulSmUIntFull(byval a as SmUInt, byval b as SmUInt, byref lo as SmUInt, byref hi as SmUInt)
+  dim half as Integer = SM_INT_BITS \ 2
+  dim mask as SmUInt = (SmCUInt(1) shl half) - 1u
+  dim a0 as SmUInt = a and mask
+  dim a1 as SmUInt = a shr half
+  dim b0 as SmUInt = b and mask
+  dim b1 as SmUInt = b shr half
+  dim p00 as SmUInt = a0 * b0
+  dim p01 as SmUInt = a0 * b1
+  dim p10 as SmUInt = a1 * b0
+  dim p11 as SmUInt = a1 * b1
+  dim midProd as SmUInt = (p00 shr half) + (p01 and mask) + (p10 and mask)
+  lo = (p00 and mask) or ((midProd and mask) shl half)
+  hi = p11 + (p01 shr half) + (p10 shr half) + (midProd shr half)
+end sub
+
+private function RatioWideMulSmUInt(limb() as SmUInt, byval m as SmUInt) as Boolean
+  dim carry as SmUInt = 0
+  dim i as Integer
+  dim lo as SmUInt
+  dim hi as SmUInt
+  dim sum as SmUInt
+  dim carryFromAdd as SmUInt
+  for i = 0 to RATIO_WIDE_LIMBS - 1
+    RatioWideMulSmUIntFull(limb(i), m, lo, hi)
+    sum = lo + carry
+    if sum < lo then carryFromAdd = 1u else carryFromAdd = 0u
+    limb(i) = sum
+    carry = hi + carryFromAdd
+  next i
+  return carry = 0
+end function
+
+private function RatioWideShl(limb() as SmUInt, byval bits as Integer) as Boolean
+  dim i as Integer
+  dim carry as SmUInt
+  dim nextCarry as SmUInt
+  dim remain as Integer
+  if bits < 0 then return FALSE
+  do while bits >= SM_INT_BITS
+    for i = RATIO_WIDE_LIMBS - 1 to 1 step -1
+      limb(i) = limb(i - 1)
+    next i
+    limb(0) = 0
+    bits -= SM_INT_BITS
+    if limb(RATIO_WIDE_LIMBS - 1) <> 0 andalso bits > 0 then return FALSE
+  loop
+  if bits = 0 then return TRUE
+  carry = 0
+  remain = SM_INT_BITS - bits
+  for i = 0 to RATIO_WIDE_LIMBS - 1
+    nextCarry = limb(i) shr remain
+    limb(i) = (limb(i) shl bits) or carry
+    carry = nextCarry
+  next i
+  return carry = 0
+end function
+
+private sub RatioWideAbsDiff(outLimb() as SmUInt, a() as SmUInt, b() as SmUInt)
+  dim i as Integer
+  dim borrow as SmUInt = 0
+  dim subV as SmUInt
+  dim nextBorrow as SmUInt
+  dim cmp as Integer = RatioWideCmp(a(), b())
+  for i = 0 to RATIO_WIDE_LIMBS - 1
+    if cmp >= 0 then
+      subV = b(i) + borrow
+      if a(i) < subV orelse subV < b(i) then nextBorrow = 1u else nextBorrow = 0u
+      outLimb(i) = a(i) - subV
+    else
+      subV = a(i) + borrow
+      if b(i) < subV orelse subV < a(i) then nextBorrow = 1u else nextBorrow = 0u
+      outLimb(i) = b(i) - subV
+    end if
+    borrow = nextBorrow
+  next i
+end sub
+
+private function RatioWideFromFloatSignificand(limb() as SmUInt, byval mantissaFrac as SmFloat) as Boolean
+  dim i as Integer
+  dim t as SmFloat = mantissaFrac
+  dim mantBit as Boolean
+  RatioWideClear(limb())
+  for i = 1 to SM_FLOAT_MANT_DIGITS
+    t = LibLdexp(t, 1)
+    mantBit = (t >= 1.0)
+    if mantBit then t = t - 1.0
+    if RatioWideShl(limb(), 1) = FALSE then return FALSE
+    if mantBit then limb(0) = limb(0) or 1u
+  next i
+  return RatioWideIsZero(limb()) = FALSE
+end function
+
+private function RatioExactAbsError(byval v as SmFloat, byval p as SmInt, byval q as SmUInt, errLimb() as SmUInt) as Boolean
+  dim expn as Long
+  dim mantissaFrac as SmFloat
+  dim k as Integer
+  dim leftLimb(0 to RATIO_WIDE_LIMBS - 1) as SmUInt
+  dim rightLimb(0 to RATIO_WIDE_LIMBS - 1) as SmUInt
+  RatioWideClear(errLimb())
+  if q = 0 orelse p < 0 then return FALSE
+  mantissaFrac = LibFrexp(v, expn)
+  k = expn - SM_FLOAT_MANT_DIGITS
+  if RatioWideFromFloatSignificand(leftLimb(), mantissaFrac) = FALSE then return FALSE
+  if RatioWideMulSmUInt(leftLimb(), q) = FALSE then return FALSE
+  RatioWideFromSmUInt(rightLimb(), SmCUInt(p))
+  if k >= 0 then
+    if RatioWideShl(leftLimb(), k) = FALSE then return FALSE
+  else
+    if RatioWideShl(rightLimb(), -k) = FALSE then return FALSE
+  end if
+  RatioWideAbsDiff(errLimb(), leftLimb(), rightLimb())
+  return TRUE
+end function
+
+private function RatioExactErrLess(byval v as SmFloat, byval p1 as SmInt, byval q1 as SmUInt, byval p2 as SmInt, byval q2 as SmUInt) as Boolean
+  dim e1(0 to RATIO_WIDE_LIMBS - 1) as SmUInt
+  dim e2(0 to RATIO_WIDE_LIMBS - 1) as SmUInt
+  if RatioExactAbsError(v, p1, q1, e1()) = FALSE then return FALSE
+  if RatioExactAbsError(v, p2, q2, e2()) = FALSE then return FALSE
+  if RatioWideMulSmUInt(e1(), q2) = FALSE then return FALSE
+  if RatioWideMulSmUInt(e2(), q1) = FALSE then return FALSE
+  return RatioWideCmp(e1(), e2()) < 0
+end function
+
+private function TryRatioCfTerm(byval a as SmInt, byval p0 as SmInt, byval p1 as SmInt, byval q0 as SmInt, byval q1 as SmInt, byref p as SmInt, byref q as SmInt) as Boolean
+  dim ap as SmInt
+  dim aq as SmInt
+  if a < 0 then return FALSE
+  if TryMulSmInt(a, p1, ap) = FALSE then return FALSE
+  if TryAddSmInt(ap, p0, p) = FALSE then return FALSE
+  if TryMulSmInt(a, q1, aq) = FALSE then return FALSE
+  if TryAddSmInt(aq, q0, q) = FALSE then return FALSE
+  return q > 0
+end function
+
+private function TryRatioSemiconvergent(byval p1 as SmInt, byval q1 as SmInt, byval p0 as SmInt, byval q0 as SmInt, byval h as SmInt, byref p as SmInt, byref q as SmInt) as Boolean
+  dim hp as SmInt
+  dim hq as SmInt
+  if h < 0 then return FALSE
+  '' Intermediate fractions toward the next convergent: (h * p1 + p0) / (h * q1 + q0).
+  if TryMulSmInt(h, p1, hp) = FALSE then return FALSE
+  if TryAddSmInt(hp, p0, p) = FALSE then return FALSE
+  if TryMulSmInt(h, q1, hq) = FALSE then return FALSE
+  if TryAddSmInt(hq, q0, q) = FALSE then return FALSE
+  return q > 0
+end function
+
+private function TryExactPower10Rational(byval v as SmFloat, byref bestNum as SmInt, byref bestDen as SmUInt, byref haveBest as Boolean) as Boolean
   dim k as Integer
   dim denPow as SmUInt
   dim denPowLong as SmInt
@@ -10837,7 +11210,7 @@ private function TryExactPower10Rational(byval v as SmFloat, byref bestNum as Sm
   dim candNum as SmInt
   dim candDenLong as SmInt
   dim candDen as SmUInt
-  dim candAbs as SmFloat
+  dim candErr(0 to RATIO_WIDE_LIMBS - 1) as SmUInt
   dim foundExact as Boolean = FALSE
   for k = 1 to RATIO_MAX_POWER10_EXP
     denPow = Pow10SmUInt(k)
@@ -10852,52 +11225,57 @@ private function TryExactPower10Rational(byval v as SmFloat, byref bestNum as Sm
     candNum = n \ g
     candDenLong = denPowLong \ g
     candDen = SmCUInt(candDenLong)
-    candAbs = RatioApproxAbsNumerator(v, candNum, candDen)
-    if RatioApproxErrNumLess(candAbs, candDen, bestAbsNum, bestDen) then
-      bestAbsNum = candAbs
+    if RatioExactAbsError(v, candNum, candDen, candErr()) = FALSE then continue for
+    if haveBest = FALSE orelse RatioExactErrLess(v, candNum, candDen, bestNum, bestDen) then
+      haveBest = TRUE
       bestNum = candNum
       bestDen = candDen
-      if candAbs = 0.0 then foundExact = TRUE
+      if RatioWideIsZero(candErr()) then foundExact = TRUE
     end if
   next k
   return foundExact
 end function
 
-private function RatioConsiderCandidate(byval v as SmFloat, byval p as SmInt, byval q as SmUInt, byref bestNum as SmInt, byref bestDen as SmUInt, byref bestAbsNum as SmFloat) as Boolean
+private function RatioConsiderCandidate(byval v as SmFloat, byval p as SmInt, byval q as SmUInt, byref bestNum as SmInt, byref bestDen as SmUInt, byref haveBest as Boolean) as Boolean
+  dim candErr(0 to RATIO_WIDE_LIMBS - 1) as SmUInt
   if q = 0 orelse q > SmCUInt(RATIO_MAX_DENOMINATOR) then return FALSE
-  dim absNum as SmFloat = RatioApproxAbsNumerator(v, p, q)
-  if RatioApproxErrNumLess(absNum, q, bestAbsNum, bestDen) then
-    bestAbsNum = absNum
+  if p < 0 then return FALSE
+  if RatioExactAbsError(v, p, q, candErr()) = FALSE then return FALSE
+  if haveBest = FALSE orelse RatioExactErrLess(v, p, q, bestNum, bestDen) then
+    haveBest = TRUE
     bestNum = p
     bestDen = q
-    if absNum = 0.0 then return TRUE
+    if RatioWideIsZero(candErr()) then return TRUE
   end if
   return FALSE
 end function
 
 private function RatioSemiconvergentAbsNumLess(byval v as SmFloat, byval p1 as SmInt, byval q1 as SmInt, byval p0 as SmInt, byval q0 as SmInt, byval h1 as SmInt, byval h2 as SmInt) as Boolean
-  dim qh1 as SmInt = q1 + h1 * q0
-  dim qh2 as SmInt = q1 + h2 * q0
-  if qh1 <= 0 orelse qh2 <= 0 then return FALSE
-  dim ph1 as SmInt = p1 + h1 * p0
-  dim ph2 as SmInt = p1 + h2 * p0
-  dim n1 as SmFloat = RatioApproxAbsNumerator(v, ph1, SmCUInt(qh1))
-  dim n2 as SmFloat = RatioApproxAbsNumerator(v, ph2, SmCUInt(qh2))
-  return RatioApproxErrNumLess(n1, SmCUInt(qh1), n2, SmCUInt(qh2))
+  dim qh1 as SmInt
+  dim qh2 as SmInt
+  dim ph1 as SmInt
+  dim ph2 as SmInt
+  if TryRatioSemiconvergent(p1, q1, p0, q0, h1, ph1, qh1) = FALSE then return FALSE
+  if TryRatioSemiconvergent(p1, q1, p0, q0, h2, ph2, qh2) = FALSE then return FALSE
+  if ph1 < 0 orelse ph2 < 0 then return FALSE
+  return RatioExactErrLess(v, ph1, SmCUInt(qh1), ph2, SmCUInt(qh2))
 end function
 
-private function RatioScanSemiconvergentRange(byval v as SmFloat, byval p1 as SmInt, byval q1 as SmInt, byval p0 as SmInt, byval q0 as SmInt, byval hMax as SmInt, byref bestNum as SmInt, byref bestDen as SmUInt, byref bestAbsNum as SmFloat) as Boolean
+private function RatioScanSemiconvergentRange(byval v as SmFloat, byval p1 as SmInt, byval q1 as SmInt, byval p0 as SmInt, byval q0 as SmInt, byval hMax as SmInt, byref bestNum as SmInt, byref bestDen as SmUInt, byref haveBest as Boolean) as Boolean
+  dim p as SmInt
+  dim q as SmInt
   if hMax < 0 then return FALSE
   if hMax <= RATIO_SEMICONV_LINEAR_THRESH then
     dim hLin as SmInt
     for hLin = 0 to hMax
-      if RatioConsiderCandidate(v, p1 + hLin * p0, SmCUInt(q1 + hLin * q0), bestNum, bestDen, bestAbsNum) then return TRUE
+      if TryRatioSemiconvergent(p1, q1, p0, q0, hLin, p, q) = FALSE then continue for
+      if RatioConsiderCandidate(v, p, SmCUInt(q), bestNum, bestDen, haveBest) then return TRUE
     next hLin
     return FALSE
   end if
   dim lo as SmInt = 0
   dim hi as SmInt = hMax
-  if RatioConsiderCandidate(v, p1, SmCUInt(q1), bestNum, bestDen, bestAbsNum) then return TRUE
+  if RatioConsiderCandidate(v, p1, SmCUInt(q1), bestNum, bestDen, haveBest) then return TRUE
   while hi - lo > 2
     dim span as SmInt = hi - lo
     dim m1 as SmInt = lo + span \ 3
@@ -10910,7 +11288,8 @@ private function RatioScanSemiconvergentRange(byval v as SmFloat, byval p1 as Sm
   wend
   dim hFin as SmInt
   for hFin = lo to hi
-    if RatioConsiderCandidate(v, p1 + hFin * p0, SmCUInt(q1 + hFin * q0), bestNum, bestDen, bestAbsNum) then return TRUE
+    if TryRatioSemiconvergent(p1, q1, p0, q0, hFin, p, q) = FALSE then continue for
+    if RatioConsiderCandidate(v, p, SmCUInt(q), bestNum, bestDen, haveBest) then return TRUE
   next hFin
   return FALSE
 end function
@@ -10929,7 +11308,7 @@ private function TryApproximateRational(byval x as SmFloat, byref num as SmInt, 
   end if
   dim bestNum as SmInt = 0
   dim bestDen as SmUInt = 1
-  dim bestAbsNum as SmFloat = SM_HUGE_SENTINEL
+  dim haveBest as Boolean = FALSE
   dim p0 as SmInt = 0
   dim p1 as SmInt = 1
   dim q0 as SmInt = 1
@@ -10944,16 +11323,15 @@ private function TryApproximateRational(byval x as SmFloat, byref num as SmInt, 
   dim cfDone as Boolean = FALSE
   for i = 1 to RATIO_MAX_CF_TERMS
     a = fix(cfVal)
-    p = a * p1 + p0
-    q = a * q1 + q0
+    if TryRatioCfTerm(a, p0, p1, q0, q1, p, q) = FALSE then exit for
     if q > RATIO_MAX_DENOMINATOR then
       if q1 > 0 andalso q0 > 0 then
-        hMax = (RATIO_MAX_DENOMINATOR - q1) \ q0
-        if RatioScanSemiconvergentRange(v, p1, q1, p0, q0, hMax, bestNum, bestDen, bestAbsNum) then cfDone = TRUE
+        hMax = (RATIO_MAX_DENOMINATOR - q0) \ q1
+        if RatioScanSemiconvergentRange(v, p1, q1, p0, q0, hMax, bestNum, bestDen, haveBest) then cfDone = TRUE
       end if
       exit for
     end if
-    if RatioConsiderCandidate(v, p, SmCUInt(q), bestNum, bestDen, bestAbsNum) then
+    if RatioConsiderCandidate(v, p, SmCUInt(q), bestNum, bestDen, haveBest) then
       cfDone = TRUE
       exit for
     end if
@@ -10966,7 +11344,7 @@ private function TryApproximateRational(byval x as SmFloat, byref num as SmInt, 
     q1 = q
   next i
   if v <= 1.0 / SmCFloat(RATIO_MAX_DENOMINATOR) then
-    TryExactPower10Rational(v, bestNum, bestDen, bestAbsNum)
+    TryExactPower10Rational(v, bestNum, bestDen, haveBest)
   end if
   if bestNum = 0 then
     num = 0
@@ -11277,11 +11655,12 @@ private function NestHoPushUdf(byval fr as NestHoContFrame ptr, byref elem as Sc
     return FALSE
   end if
   dim pCount as Integer = CountedStringArrayLen(userFunctions(idx).params())
+  dim lowNm as String = LowerIdentCopyIfNeeded(fnName)
+  if NestCheckEvalDepth(fnName) = FALSE then return FALSE
   if pCount <> 1 then
     SetExactArgCountError(fnName, pCount, 1)
     return FALSE
   end if
-  dim lowNm as String = LowerIdentCopyIfNeeded(fnName)
   if UdfRecursionNameBlocked(fnName, lowNm) then return FALSE
   dim la(0 to 0) as EvalValue
   la(0).kind = VK_SCALAR
@@ -12255,6 +12634,9 @@ private function TryBuiltinDispatchWithTime(byval fnId as Integer, byref fnName 
       return FALSE
     case FUNC_REVERSE, FUNC_UNPACK, FUNC_UNIQUE, FUNC_FLAT, FUNC_REPEAT, FUNC_RANGE, FUNC_LEN
       return FALSE
+    case FUNC_MOD
+      SetParseErrorById(PARSE_ERR_MODULO_INTEGER_OPERANDS)
+      return TRUE
     case else
       ' User-defined and unknown names are handled later; only reject time args on known builtins here.
       if fnId < 0 then return FALSE
@@ -12838,7 +13220,18 @@ private function ParseIifCall() as EvalValue
       return outV
     end if
     gSession.pStream = spanStart(0)
+    dim soleCharged as Boolean = FALSE
+    SkipSpaces()
+    if gSession.pStream <> 0 andalso gSession.pStream[0] = CHAR_LPAREN then
+      if NestChargeIifParenArg() = FALSE then
+        gSession.pStream = endPtr
+        return outV
+      end if
+      soleCharged = TRUE
+    end if
+    gSession.pStream = spanStart(0)
     dim packed as EvalValue = NestEval()
+    NestReleaseIifParenArg(soleCharged)
     if NestParseStopped() then
       gSession.pStream = endPtr
       return packed
@@ -12867,7 +13260,18 @@ private function ParseIifCall() as EvalValue
   end if
 
   gSession.pStream = spanStart(0)
+  dim condCharged as Boolean = FALSE
+  SkipSpaces()
+  if gSession.pStream <> 0 andalso gSession.pStream[0] = CHAR_LPAREN then
+    if NestChargeIifParenArg() = FALSE then
+      gSession.pStream = endPtr
+      return outV
+    end if
+    condCharged = TRUE
+  end if
+  gSession.pStream = spanStart(0)
   dim cond as EvalValue = NestEval()
+  NestReleaseIifParenArg(condCharged)
   if NestParseStopped() then
     gSession.pStream = endPtr
     return cond
@@ -13675,6 +14079,13 @@ private function DepthFailValue() as EvalValue
   return errV
 end function
 
+private function OsDepthFailValue() as EvalValue
+  SetOsEvalDepthReachedError()
+  dim errV as EvalValue
+  ValueSetSmInt(errV, 0)
+  return errV
+end function
+
 private function WrapLogicalNot(byref v as EvalValue) as EvalValue
   if NestParseStopped() then return v
   ValueSetBoolResult(not EvalValueIsTruthy(v), v)
@@ -13756,7 +14167,8 @@ private function ParsePrecedence(byval minPrec as Integer, byval operandMode as 
         SkipSpaces()
       end if
       if StreamIndexIsReadable(gSession.pStream, 1) andalso gSession.pStream[0] = CHAR_ASTERISK andalso gSession.pStream[1] = CHAR_ASTERISK then
-        if gSession.nativeExprDepth >= maxDepth then return DepthFailValue()
+        '' Match C++ eval: 96 nested ** operators hit the fixed OS ceiling.
+        if gSession.nativeExprDepth >= BOUND_EVAL_DEPTH_MAX - 1 then return OsDepthFailValue()
         gSession.pStream += 2
         gSession.nativeExprDepth += 1
         dim rhsPow as EvalValue = ParsePrecedence(0, MODE_UNARY)
@@ -13879,6 +14291,7 @@ private sub ResetTopLevelEvaluationState(byref exprInput as String)
   gSession.nestAllowYield = FALSE
   NestClearCallWaitOffsets()
   gSession.nestEvalSlotCount = 0
+  gSession.iifNestCharge = 0
   gSession.boundEvalDepth = smBoundEvalDepthSeed
   smBoundEvalDepthSeed = 0
   gSession.syntaxCheckDepth = 0

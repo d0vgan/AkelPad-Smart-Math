@@ -36,7 +36,7 @@ Stay module-level (not on the session):
 - Process-wide tables and feature knobs: `variables`, `userFunctions`, `Parser_SupportComplexNumbers`, `Parser_SupportTimeValues`, `Parser_SupportLambdaFunctions`, `Parser_ShowErrorLine`.
 - `nestStack`, because `PtrStack` is non-copyable. It is session-owned storage kept beside `gSession`.
 
-### Soft-cap depth 128 (Basic nest trampoline)
+### Soft-cap depth 96 (Basic nest trampoline)
 
 Production limit `BOUND_EVAL_DEPTH_MAX` / C++ `kMaxEvalDepth` is **96**. Dual counters on Basic (do not unify without retuning smoke 95/96/97):
 
@@ -84,7 +84,7 @@ Reuse the existing helpers below instead of writing new checks:
 
 | Need | C++ | Basic |
 |---|---|---|
-| Signed overflow checked **before** the operation (never by inspecting a wrapped result) | `tryAddSmIntChecked`, `trySubSmIntChecked`, `tryMulSmIntChecked` | `TryAddSmUIntChecked`, `TryMulSmUIntChecked` (unsigned) |
+| Signed overflow checked **before** the operation (never by inspecting a wrapped result) | `tryAddSmIntChecked`, `trySubSmIntChecked`, `tryMulSmIntChecked` | `TryAddSmInt`, `TrySubSmInt`, `TryMulSmInt` |
 | Sign-magnitude form, so the most negative `SmInt` is never negated as a signed value | `uintMagnitudeOfSmInt`, `smIntFromNegatedMagnitude`, `tryGetExactSignMagnitudeFromScalar`, `makeScalarFromSignMagnitude` | `uintMagnitudeOfSmInt`, `TryGetExactSignMagnitudeScalar`, `ValueSetFromSignMagnitude` |
 | Double → integer with a range check first | `tryRoundFloatToSmInt`, `tryRoundFloatToSmUInt`, `tryRoundHalfUpFloatToSmInt` | `TryRoundHalfUpFloatToSmInt` |
 

@@ -151,6 +151,7 @@ using smartmath::isFloatInSmIntRange;
 using smartmath::isFloatInSmUIntRange;
 using smartmath::kAcoshLogMin;
 using smartmath::kFloatDisplayDigits;
+using smartmath::kFloatMantDigits;
 using smartmath::kFloatSmIntBound;
 using smartmath::kFloatSmUIntBound;
 using smartmath::kHugeSentinel;
@@ -777,7 +778,7 @@ constexpr const char* STR_GT_EQ = ">=";
 constexpr const char* STR_EQ_EQ = "==";
 constexpr const char* STR_NOT_EQ = "!=";
 constexpr const char* STR_LT_GT = "<>";
-constexpr const char* STR_DUPLICATE_PARAMETER_NAME = "duplicate parameter name";
+constexpr const char* STR_DUPLICATE_PARAMETER_NAME_COLON = "duplicate parameter name: ";
 constexpr const char* STR_RESERVED_CONSTANT_NAME_COLON = "reserved constant name: ";
 constexpr const char* STR_RESERVED_FUNCTION_NAME_COLON = "reserved function name: ";
 constexpr const char* STR_RESERVED_FUNCTION_PARAM_NAME_COLON = "reserved function name can't be a param name: ";
@@ -823,6 +824,8 @@ constexpr const char* STR_PAR_EXPECTS_A_POSITIVE_INTEGER = "() expects a positiv
 constexpr const char* STR_INTERNAL_ERROR_IN_UNARY_MATH_BUILTIN = "internal error in unary math builtin";
 constexpr const char* STR_PAR_EXPECTS = "() expects ";
 constexpr const char* STR_ARGUMENT_PAR_S = " argument(s)";
+constexpr const char* STR_ARGUMENT_PAR_S_COMMA = " argument(s), ";
+constexpr const char* STR_GIVEN = " given";
 constexpr const char* STR_MAX_EVALUATION_DEPTH_REACHED = "max evaluation depth reached";
 constexpr const char* STR_USER_FUNCTION_CALL_STACK_OVERFLOW = "function call stack overflow";
 constexpr const char* STR_FAILED_TO_PARSE_USER_FUNCTION_BODY = "failed to parse user function body";
@@ -1830,7 +1833,7 @@ bool failExactCallableArity(
     std::size_t argc,
     std::size_t expectedArity) {
   if (argc != expectedArity) {
-    ctx.failCall(smartmath_internal::CallErrorId::ExactCount, displayName, expectedArity);
+    ctx.failCall(smartmath_internal::CallErrorId::ExactCount, displayName, expectedArity, argc);
     return true;
   }
   return false;
@@ -1845,7 +1848,7 @@ bool validateCallArity(
   if (minArgs == maxArgs) {
     if (argc != minArgs) {
       pointParseCursorAtName(ctx, fnName);
-      ctx.failCall(smartmath_internal::CallErrorId::ExactCount, fnName, minArgs);
+      ctx.failCall(smartmath_internal::CallErrorId::ExactCount, fnName, minArgs, argc);
       return false;
     }
     return true;
@@ -1857,7 +1860,7 @@ bool validateCallArity(
   }
   if (maxArgs != kBuiltinArityUnbounded && argc > maxArgs) {
     pointParseCursorAtName(ctx, fnName);
-    ctx.failCall(smartmath_internal::CallErrorId::ExactCount, fnName, maxArgs);
+    ctx.failCall(smartmath_internal::CallErrorId::ExactCount, fnName, maxArgs, argc);
     return false;
   }
   return true;
@@ -3242,7 +3245,7 @@ bool tryApplyModScalars(
     ctx.failCall(CallErrorId::Numeric, fnName);
     return false;
   }
-  ctx.failCall(CallErrorId::IntegerValues, fnName);
+  ctx.fail(ParseErrorId::ModuloIntegerOperands);
   return false;
 }
 
@@ -3646,48 +3649,240 @@ SmFloat floatMidpoint(SmFloat lower, SmFloat upper) {
   return lower + (upper - lower) / static_cast<SmFloat>(2);
 }
 
-inline SmFloat ratioApproxAbsNumerator(SmFloat v, SmInt p, SmUInt q) {
-  return std::fabs(v * static_cast<SmFloat>(q) - static_cast<SmFloat>(p));
+constexpr int kRatioWideLimbs = 8;
+constexpr int kRatioWideLimbBits = kIntBits;
+
+struct RatioWide {
+  SmUInt limb[kRatioWideLimbs];
+};
+
+void ratioWideClear(RatioWide& w) {
+  for (int i = 0; i < kRatioWideLimbs; ++i) {
+    w.limb[i] = 0;
+  }
 }
 
-inline bool ratioApproxErrLess(SmFloat n1, SmUInt q1, SmFloat n2, SmUInt q2) {
-  return n1 * static_cast<SmFloat>(q2) < n2 * static_cast<SmFloat>(q1);
+void ratioWideFromSmUInt(RatioWide& w, SmUInt v) {
+  ratioWideClear(w);
+  w.limb[0] = v;
+}
+
+bool ratioWideIsZero(const RatioWide& w) {
+  for (int i = 0; i < kRatioWideLimbs; ++i) {
+    if (w.limb[i] != 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+int ratioWideCmp(const RatioWide& a, const RatioWide& b) {
+  for (int i = kRatioWideLimbs - 1; i >= 0; --i) {
+    if (a.limb[i] < b.limb[i]) {
+      return -1;
+    }
+    if (a.limb[i] > b.limb[i]) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+void ratioWideMulSmUIntFull(SmUInt a, SmUInt b, SmUInt& lo, SmUInt& hi) {
+  const int half = kRatioWideLimbBits / 2;
+  const SmUInt mask = (static_cast<SmUInt>(1) << half) - 1u;
+  const SmUInt a0 = a & mask;
+  const SmUInt a1 = a >> half;
+  const SmUInt b0 = b & mask;
+  const SmUInt b1 = b >> half;
+  const SmUInt p00 = a0 * b0;
+  const SmUInt p01 = a0 * b1;
+  const SmUInt p10 = a1 * b0;
+  const SmUInt p11 = a1 * b1;
+  const SmUInt mid = (p00 >> half) + (p01 & mask) + (p10 & mask);
+  lo = (p00 & mask) | ((mid & mask) << half);
+  hi = p11 + (p01 >> half) + (p10 >> half) + (mid >> half);
+}
+
+bool ratioWideMulSmUInt(RatioWide& w, SmUInt m) {
+  SmUInt carry = 0;
+  for (int i = 0; i < kRatioWideLimbs; ++i) {
+    SmUInt lo = 0;
+    SmUInt hi = 0;
+    ratioWideMulSmUIntFull(w.limb[i], m, lo, hi);
+    const SmUInt sum = lo + carry;
+    const SmUInt carryFromAdd = (sum < lo) ? 1u : 0u;
+    w.limb[i] = sum;
+    carry = hi + carryFromAdd;
+  }
+  return carry == 0;
+}
+
+bool ratioWideShl(RatioWide& w, int bits) {
+  if (bits < 0) {
+    return false;
+  }
+  while (bits >= kRatioWideLimbBits) {
+    for (int i = kRatioWideLimbs - 1; i > 0; --i) {
+      w.limb[i] = w.limb[i - 1];
+    }
+    w.limb[0] = 0;
+    bits -= kRatioWideLimbBits;
+    if (w.limb[kRatioWideLimbs - 1] != 0 && bits > 0) {
+      return false;
+    }
+  }
+  if (bits == 0) {
+    return true;
+  }
+  SmUInt carry = 0;
+  const int remain = kRatioWideLimbBits - bits;
+  for (int i = 0; i < kRatioWideLimbs; ++i) {
+    const SmUInt nextCarry = w.limb[i] >> remain;
+    w.limb[i] = (w.limb[i] << bits) | carry;
+    carry = nextCarry;
+  }
+  return carry == 0;
+}
+
+void ratioWideAbsDiff(RatioWide& out, const RatioWide& a, const RatioWide& b) {
+  const RatioWide& hi = (ratioWideCmp(a, b) >= 0) ? a : b;
+  const RatioWide& lo = (ratioWideCmp(a, b) >= 0) ? b : a;
+  SmUInt borrow = 0;
+  for (int i = 0; i < kRatioWideLimbs; ++i) {
+    const SmUInt sub = lo.limb[i] + borrow;
+    const SmUInt nextBorrow = (hi.limb[i] < sub || sub < lo.limb[i]) ? 1u : 0u;
+    out.limb[i] = hi.limb[i] - sub;
+    borrow = nextBorrow;
+  }
+}
+
+bool ratioWideFromFloatSignificand(RatioWide& w, SmFloat frac) {
+  ratioWideClear(w);
+  SmFloat t = frac;
+  for (int i = 0; i < kFloatMantDigits; ++i) {
+    t = std::ldexp(t, 1);
+    const bool bit = t >= static_cast<SmFloat>(1);
+    if (bit) {
+      t -= static_cast<SmFloat>(1);
+    }
+    if (!ratioWideShl(w, 1)) {
+      return false;
+    }
+    if (bit) {
+      w.limb[0] |= static_cast<SmUInt>(1);
+    }
+  }
+  return !ratioWideIsZero(w);
+}
+
+bool ratioExactAbsError(SmFloat v, SmInt p, SmUInt q, RatioWide& err) {
+  ratioWideClear(err);
+  if (q == 0 || p < 0) {
+    return false;
+  }
+  int exp = 0;
+  const SmFloat frac = std::frexp(v, &exp);
+  const int k = exp - kFloatMantDigits;
+  RatioWide left;
+  RatioWide right;
+  if (!ratioWideFromFloatSignificand(left, frac)) {
+    return false;
+  }
+  if (!ratioWideMulSmUInt(left, q)) {
+    return false;
+  }
+  ratioWideFromSmUInt(right, static_cast<SmUInt>(p));
+  if (k >= 0) {
+    if (!ratioWideShl(left, k)) {
+      return false;
+    }
+  } else if (!ratioWideShl(right, -k)) {
+    return false;
+  }
+  ratioWideAbsDiff(err, left, right);
+  return true;
+}
+
+bool ratioExactErrLess(SmFloat v, SmInt p1, SmUInt q1, SmInt p2, SmUInt q2) {
+  RatioWide e1;
+  RatioWide e2;
+  if (!ratioExactAbsError(v, p1, q1, e1) || !ratioExactAbsError(v, p2, q2, e2)) {
+    return false;
+  }
+  if (!ratioWideMulSmUInt(e1, q2) || !ratioWideMulSmUInt(e2, q1)) {
+    return false;
+  }
+  return ratioWideCmp(e1, e2) < 0;
+}
+
+bool tryRatioCfTerm(SmInt a, SmInt p0, SmInt p1, SmInt q0, SmInt q1, SmInt& p, SmInt& q) {
+  SmInt ap = 0;
+  SmInt aq = 0;
+  if (a < 0) {
+    return false;
+  }
+  if (!tryMulSmIntChecked(a, p1, ap) || !tryAddSmIntChecked(ap, p0, p)) {
+    return false;
+  }
+  if (!tryMulSmIntChecked(a, q1, aq) || !tryAddSmIntChecked(aq, q0, q)) {
+    return false;
+  }
+  return q > 0;
+}
+
+bool tryRatioSemiconvergent(SmInt p1, SmInt q1, SmInt p0, SmInt q0, SmInt h, SmInt& p, SmInt& q) {
+  SmInt hp = 0;
+  SmInt hq = 0;
+  if (h < 0) {
+    return false;
+  }
+  // Intermediate fractions toward the next convergent: (h * p1 + p0) / (h * q1 + q0).
+  if (!tryMulSmIntChecked(h, p1, hp) || !tryAddSmIntChecked(hp, p0, p)) {
+    return false;
+  }
+  if (!tryMulSmIntChecked(h, q1, hq) || !tryAddSmIntChecked(hq, q0, q)) {
+    return false;
+  }
+  return q > 0;
 }
 
 struct RatioRationalSearch {
   const SmFloat v;
   SmInt bestP = 0;
   SmUInt bestQ = 1;
-  SmFloat bestAbsNum = kHugeSentinel;
+  bool haveBest = false;
 
   explicit RatioRationalSearch(SmFloat vIn) : v(vIn) {}
 
   bool consider(SmInt p, SmUInt q) {
-    if (q == 0 || q > static_cast<SmUInt>(RATIO_MAX_DENOMINATOR)) {
+    if (q == 0 || q > static_cast<SmUInt>(RATIO_MAX_DENOMINATOR) || p < 0) {
       return false;
     }
-    const SmFloat absNum = ratioApproxAbsNumerator(v, p, q);
-    if (ratioApproxErrLess(absNum, q, bestAbsNum, bestQ)) {
-      bestAbsNum = absNum;
+    RatioWide err;
+    if (!ratioExactAbsError(v, p, q, err)) {
+      return false;
+    }
+    if (!haveBest || ratioExactErrLess(v, p, q, bestP, bestQ)) {
       bestP = p;
       bestQ = q;
-      return absNum == 0.0;
+      haveBest = true;
+      return ratioWideIsZero(err);
     }
     return false;
   }
 
   bool semiconvergentAbsNumLess(SmInt p1, SmInt q1, SmInt p0, SmInt q0, SmInt h1,
                                 SmInt h2) const {
-    const SmInt qh1 = q1 + h1 * q0;
-    const SmInt qh2 = q1 + h2 * q0;
-    if (qh1 <= 0 || qh2 <= 0) {
+    SmInt qh1 = 0;
+    SmInt qh2 = 0;
+    SmInt ph1 = 0;
+    SmInt ph2 = 0;
+    if (!tryRatioSemiconvergent(p1, q1, p0, q0, h1, ph1, qh1) ||
+        !tryRatioSemiconvergent(p1, q1, p0, q0, h2, ph2, qh2)) {
       return false;
     }
-    const SmInt ph1 = p1 + h1 * p0;
-    const SmInt ph2 = p1 + h2 * p0;
-    const SmFloat n1 = ratioApproxAbsNumerator(v, ph1, static_cast<SmUInt>(qh1));
-    const SmFloat n2 = ratioApproxAbsNumerator(v, ph2, static_cast<SmUInt>(qh2));
-    return ratioApproxErrLess(n1, static_cast<SmUInt>(qh1), n2, static_cast<SmUInt>(qh2));
+    return ratioExactErrLess(v, ph1, static_cast<SmUInt>(qh1), ph2, static_cast<SmUInt>(qh2));
   }
 
   void scanSemiconvergentRange(SmInt p1, SmInt q1, SmInt p0, SmInt q0, SmInt hMax) {
@@ -3696,7 +3891,12 @@ struct RatioRationalSearch {
     }
     if (hMax <= RATIO_SEMICONV_LINEAR_THRESH) {
       for (SmInt h = 0; h <= hMax; ++h) {
-        if (consider(p1 + h * p0, static_cast<SmUInt>(q1 + h * q0))) {
+        SmInt p = 0;
+        SmInt q = 0;
+        if (!tryRatioSemiconvergent(p1, q1, p0, q0, h, p, q)) {
+          return;
+        }
+        if (consider(p, static_cast<SmUInt>(q))) {
           return;
         }
       }
@@ -3718,7 +3918,12 @@ struct RatioRationalSearch {
       }
     }
     for (SmInt h = lo; h <= hi; ++h) {
-      if (consider(p1 + h * p0, static_cast<SmUInt>(q1 + h * q0))) {
+      SmInt p = 0;
+      SmInt q = 0;
+      if (!tryRatioSemiconvergent(p1, q1, p0, q0, h, p, q)) {
+        return;
+      }
+      if (consider(p, static_cast<SmUInt>(q))) {
         return;
       }
     }
@@ -3747,12 +3952,15 @@ bool tryExactPower10Rational(SmFloat v, RatioRationalSearch& search) {
     if (candDen == 0) {
       continue;
     }
-    const SmFloat absNum = ratioApproxAbsNumerator(v, candNum, candDen);
-    if (ratioApproxErrLess(absNum, candDen, search.bestAbsNum, search.bestQ)) {
-      search.bestAbsNum = absNum;
+    RatioWide err;
+    if (!ratioExactAbsError(v, candNum, candDen, err)) {
+      continue;
+    }
+    if (!search.haveBest || ratioExactErrLess(v, candNum, candDen, search.bestP, search.bestQ)) {
       search.bestP = candNum;
       search.bestQ = candDen;
-      if (absNum == 0.0) {
+      search.haveBest = true;
+      if (ratioWideIsZero(err)) {
         return true;
       }
     }
@@ -3786,11 +3994,14 @@ bool tryApproximateRational(SmFloat x, SmInt& num, SmUInt& den) {
     SmFloat ipart = 0.0;
     const SmFloat t = std::modf(frac, &ipart);
     const SmInt a = static_cast<SmInt>(ipart);
-    const SmInt p = a * p1 + p0;
-    const SmInt q = a * q1 + q0;
+    SmInt p = 0;
+    SmInt q = 0;
+    if (!tryRatioCfTerm(a, p0, p1, q0, q1, p, q)) {
+      break;
+    }
     if (q > RATIO_MAX_DENOMINATOR) {
       if (q1 > 0 && q0 > 0) {
-        const SmInt hMax = (RATIO_MAX_DENOMINATOR - q1) / q0;
+        const SmInt hMax = (RATIO_MAX_DENOMINATOR - q0) / q1;
         search.scanSemiconvergentRange(p1, q1, p0, q0, hMax);
       }
       break;
@@ -3876,7 +4087,7 @@ std::string validateParameterNames(
   std::unordered_map<std::string, bool> seen;
   for (const auto& p : fnParams) {
     if (seen.find(p) != seen.end()) {
-      return STR_DUPLICATE_PARAMETER_NAME;
+      return std::string(STR_DUPLICATE_PARAMETER_NAME_COLON) + p;
     }
     if (p == STR_ANS) {
       return std::string(STR_RESERVED_BUILTIN_VARIABLE_NAME_COLON) + p;
@@ -7091,7 +7302,7 @@ void EvalContext::fail(ParseErrorId id) {
   fail(texts[static_cast<std::size_t>(id)]);
 }
 
-void EvalContext::failCall(CallErrorId id, const std::string& fnName, std::size_t n) {
+void EvalContext::failCall(CallErrorId id, const std::string& fnName, std::size_t n, std::size_t given) {
   switch (id) {
     case CallErrorId::Numeric:
       fail(STR_NUMERIC_ERROR_IN + fnName + STR_PAR);
@@ -7100,7 +7311,8 @@ void EvalContext::failCall(CallErrorId id, const std::string& fnName, std::size_
       fail(fnName + STR_PAR_EXPECTS_AT_LEAST + std::to_string(n) + (n == 1 ? STR_ARGUMENT : STR_ARGUMENTS));
       return;
     case CallErrorId::ExactCount:
-      fail(fnName + STR_PAR_EXPECTS + std::to_string(n) + STR_ARGUMENT_PAR_S);
+      fail(fnName + STR_PAR_EXPECTS + std::to_string(n) + STR_ARGUMENT_PAR_S_COMMA + std::to_string(given) +
+           STR_GIVEN);
       return;
     case CallErrorId::ScalarValues:
       fail(fnName + STR_PAR_EXPECTS_SCALAR_VALUES);
@@ -7171,6 +7383,11 @@ void EvalContext::failMaxEvaluationDepth(const std::string& detail) {
 void EvalContext::failMaxEvaluationDepthAtParsePosition() {
   // ``fail()`` appends ``at col`` when ``p`` lies in ``sourceExpr``.
   failMaxEvaluationDepth();
+}
+
+void EvalContext::failOsEvalRecursion() {
+  fail(std::string(STR_MAX_EVALUATION_DEPTH_REACHED) + " (" +
+       std::to_string(kMaxOsEvalRecursion) + ")");
 }
 
 void EvalContext::failMissingClosingParenLike() {
@@ -7604,7 +7821,8 @@ std::string MathParser::getUserFunctionDefinitionErrorText(
     const std::string& fnExpr,
     const bool evaluateBody,
     std::shared_ptr<smartmath_internal::BoundProgram>* outProgram,
-    const std::unordered_set<std::string>* compilingAssignedVariableNames) {
+    const std::unordered_set<std::string>* compilingAssignedVariableNames,
+    const std::unordered_map<std::string, std::vector<std::string>>* compilingUserFunctionParams) {
   if (outProgram != nullptr) {
     outProgram->reset();
   }
@@ -7621,6 +7839,9 @@ std::string MathParser::getUserFunctionDefinitionErrorText(
   EvalContext bodyCtx;
   seedEvalDepthOverride(bodyCtx, maxEvalDepthOverride_);
   std::unordered_map<std::string, std::vector<std::string>> validatingUserFunctionParams;
+  if (compilingUserFunctionParams != nullptr) {
+    validatingUserFunctionParams = *compilingUserFunctionParams;
+  }
   validatingUserFunctionParams[fnName] = fnParams;
   bodyCtx.compilingUserFunctionParams = &validatingUserFunctionParams;
   bodyCtx.compilingAssignedVariableNames = compilingAssignedVariableNames;
@@ -7675,10 +7896,11 @@ bool MathParser::trySetUserFunctionDefinitionError(
     const std::string& fnName,
     const std::vector<std::string>& fnParams,
     const std::string& fnExpr) {
-  // Parse-only here. Call arity is checked when the definition runs, after earlier
-  // statements have been applied. Basic checks the body as soon as it is parsed.
+  // Match Basic: check body call shapes at compile, including earlier definitions
+  // in the same program. Unused iif arms still defer ordinary call arity.
   const std::string err = getUserFunctionDefinitionErrorText(
-      fnName, fnParams, fnExpr, false, nullptr, ctx.compilingAssignedVariableNames);
+      fnName, fnParams, fnExpr, true, nullptr, ctx.compilingAssignedVariableNames,
+      ctx.compilingUserFunctionParams);
   if (err.empty()) {
     return false;
   }
@@ -10184,7 +10406,7 @@ std::unique_ptr<MathParser::Expr> MathParser::parseIsInstanceCall(EvalContext& c
   skipSpaces(ctx.p);
   if (*ctx.p == ')') {
     ++ctx.p;
-    ctx.failCall(CallErrorId::ExactCount, fnName, 2);
+    ctx.failCall(CallErrorId::ExactCount, fnName, 2, 0);
     return nullptr;
   }
   if (*ctx.p == ',') {
@@ -10206,7 +10428,7 @@ std::unique_ptr<MathParser::Expr> MathParser::parseIsInstanceCall(EvalContext& c
       return nullptr;
     }
     ++ctx.p;
-    ctx.failCall(CallErrorId::ExactCount, fnName, 2);
+    ctx.failCall(CallErrorId::ExactCount, fnName, 2, 1);
     return nullptr;
   }
   skipSpaces(ctx.p);
@@ -10253,7 +10475,7 @@ std::unique_ptr<MathParser::Expr> MathParser::parseIsInstanceCall(EvalContext& c
   }
   ++ctx.p;
   if (argc != 2) {
-    ctx.failCall(CallErrorId::ExactCount, fnName, 2);
+    ctx.failCall(CallErrorId::ExactCount, fnName, 2, argc);
     return nullptr;
   }
   auto typeExpr = std::make_unique<Expr>();
@@ -11019,6 +11241,10 @@ void bindExprVariableRefs(
     smartmath_internal::Expr& e,
     bool hasAssignments,
     const std::unordered_map<std::string, smartmath_internal::EvalValue>& variables) {
+  // Assignment-free programs store pointers into variables_. Those pointers stay
+  // valid while keys are not inserted or erased. Updating an existing key (ans)
+  // is in place. A new key or erase bumps variablesVersion_, and prepareEvaluate
+  // rebinds before the next evaluate.
   if (e.tag == smartmath_internal::Expr::Tag::Variable) {
     if (hasAssignments) {
       e.boundVariable = nullptr;
@@ -11313,7 +11539,7 @@ struct OsRecursionGuard {
   bool armed = false;
   explicit OsRecursionGuard(EvalContext& c) : ctx(c) {
     if (ctx.osEvalRecursion >= kMaxOsEvalRecursion) {
-      ctx.failMaxEvaluationDepth();
+      ctx.failOsEvalRecursion();
       return;
     }
     ++ctx.osEvalRecursion;
@@ -11821,13 +12047,24 @@ bool MathParser::checkUnevaluatedCallShapes(
       }
       continue;
     }
-    const UserFunction* uf = findUserFunction(cur->name);
-    if (!uf) {
+    std::size_t expectedArity = 0;
+    bool foundUdf = false;
+    if (const UserFunction* uf = findUserFunction(cur->name)) {
+      expectedArity = uf->params.size();
+      foundUdf = true;
+    } else if (ctx.compilingUserFunctionParams) {
+      const auto it = ctx.compilingUserFunctionParams->find(cur->name);
+      if (it != ctx.compilingUserFunctionParams->end()) {
+        expectedArity = it->second.size();
+        foundUdf = true;
+      }
+    }
+    if (!foundUdf) {
       continue;
     }
-    if (uf->params.size() != expandedArgc) {
+    if (expectedArity != expandedArgc) {
       pointParseCursorAtName(ctx, cur->name);
-      ctx.failCall(CallErrorId::ExactCount, cur->name, uf->params.size());
+      ctx.failCall(CallErrorId::ExactCount, cur->name, expectedArity, expandedArgc);
       ctx.evalDepth = savedDepth;
       return false;
     }
@@ -11842,7 +12079,7 @@ static bool tryUnwrapSingleExpandArg(EvalContext& ctx, EvalValue& value, const s
   }
   const std::size_t nItems = (value.kind == ValueKind::Array) ? value.arr.size() : 1u;
   if (nItems != 1u) {
-    ctx.failCall(CallErrorId::ExactCount, fnName, 2);
+    ctx.failCall(CallErrorId::ExactCount, fnName, 2, nItems + 1u);
     return false;
   }
   if (value.kind == ValueKind::Array) {
@@ -12047,7 +12284,7 @@ MathParser::EvalValue MathParser::evalNestSpine(
     args.push_back(std::move(packed));
     normalizeCallArgs(args);
     if (args.size() != 3) {
-      ctx.failCall(CallErrorId::ExactCount, getFunctionName(BuiltinFunctionId::Iif), 3);
+      ctx.failCall(CallErrorId::ExactCount, getFunctionName(BuiltinFunctionId::Iif), 3, args.size());
       return false;
     }
     v = isTruthy(args[0]) ? std::move(args[1]) : std::move(args[2]);
@@ -12174,7 +12411,7 @@ MathParser::EvalValue MathParser::evalNestSpine(
           return makeScalar(0);
         }
         if (!exprMayYieldExpandArgs(*cur->elements[0], scopedVars)) {
-          ctx.failCall(CallErrorId::ExactCount, getFunctionName(BuiltinFunctionId::Iif), 3);
+          ctx.failCall(CallErrorId::ExactCount, getFunctionName(BuiltinFunctionId::Iif), 3, 1);
           restoreDepth();
           return makeScalar(0);
         }
@@ -12472,7 +12709,7 @@ MathParser::EvalValue MathParser::evalExpr(
     case Expr::Tag::Call: {
       if (e.builtinFunctionId == BuiltinFunctionId::Iif) {
         // 1-arg and 3-arg iif already took evalNestSpine.
-        ctx.failCall(CallErrorId::ExactCount, getFunctionName(BuiltinFunctionId::Iif), 3);
+        ctx.failCall(CallErrorId::ExactCount, getFunctionName(BuiltinFunctionId::Iif), 3, e.elements.size());
         return makeScalar(0);
       }
       if (e.builtinFunctionId == BuiltinFunctionId::IsInstance) {
@@ -14651,6 +14888,8 @@ MathParser::EvalValue MathParser::evalBuiltinHoUnary(
     if (!tryResolveUserFunctionForCall(ctx, refName, 1u, callStack, cur)) {
       return failRemapped(*stack[frIdx]);
     }
+    // cur points into userFunctions_. The table is not grown or swap-erased while
+    // this element call is running.
     if (cur->compiledProgram.empty()) {
       ctx.fail(ParseErrorId::InternalEvalError);
       return failRemapped(*stack[frIdx]);
@@ -15048,6 +15287,12 @@ EvalValue builtinRand(EvalContext& /*ctx*/, const std::vector<EvalValue>& /*args
 
 EvalValue builtinModCall(EvalContext& ctx, const std::vector<EvalValue>& args, bool supportComplex) {
   const std::string fnName = getFunctionName(BuiltinFunctionId::Mod);
+#if SMARTMATH_TIME_VALUES
+  if (evalValueInvolvesTime(args[0], true) || evalValueInvolvesTime(args[1], true)) {
+    ctx.fail(ParseErrorId::ModuloIntegerOperands);
+    return makeScalar(0);
+  }
+#endif
 #if SMARTMATH_COMPLEX_NUMBERS
   if (rejectBuiltinArgsWithComplexImaginary(ctx, supportComplex, args)) {
     return makeScalar(0);
@@ -15662,6 +15907,8 @@ MathParser::EvalValue MathParser::evalUserFunctionCall(
     if (!tryResolveUserFunctionForCall(ctx, currentName, currentArgs.size(), callStack, cur)) {
       return makeScalar(0);
     }
+    // cur points into userFunctions_. The table is not grown or swap-erased while
+    // this call is running; a later statement may define another function after return.
     callStack->push_back(currentName);
 
     std::unordered_map<std::string, EvalValue> localVars;

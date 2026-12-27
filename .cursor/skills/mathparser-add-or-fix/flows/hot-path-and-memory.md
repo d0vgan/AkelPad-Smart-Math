@@ -4,7 +4,7 @@ Load when analyzing, planning, or editing parser compile/eval, nest/stack, AST t
 
 Keep this document current in the same task that changes a mapped path (see "Keep this document current"). Do not seed numbers from live parser output as test expectations. Perf probes measure cost only.
 
-Architecture while analyzing: design-practices. Stack overflow, access violation, use-after-free, dangling pointer / dangling reference / dangling `byref` / stale `StrPtr`: raise-concerns. Nest shapes and occupy rules that belong to coding: coding-standards "Soft-cap depth 128", "Undefined behavior and memory safety", and the nest-shapes matrix. Gates: build-gates "Performance" and the occupy /analyze stress rules.
+Architecture while analyzing: design-practices. Stack overflow, access violation, use-after-free, dangling pointer / dangling reference / dangling `byref` / stale `StrPtr`: raise-concerns. Nest shapes and occupy rules that belong to coding: coding-standards "Soft-cap depth 96", "Undefined behavior and memory safety", and the nest-shapes matrix. Gates: build-gates "Performance" and the occupy /analyze stress rules.
 
 ## How to use this as a start
 
@@ -70,7 +70,7 @@ Compile-once, evaluate-many is available on the public API (`compile` then `eval
 | Multi-arg Call spines `pow(pow(...), 0)` and `unpack(1, iif(...), 20)` | Same trampoline | `parseNestTower` including wide extra arguments on CallExtra frames; extraArgs allocated only after a comma | Nested extra-arg spines use an eval resume stack, not native `evalNestSpine` recursion |
 | UDF forwarding `abs(g(x))` | Bound UDF frames + trampoline | `evalUserFunctionCall` heap trampoline | Body compile: Basic reparse; C++ definition check fills `compiledProgram` |
 | sortby / filter | `NestHoDrive` HO_CONT frames | `evalBuiltinHoUnary` | Deferred lambda syntax queue; both surfaces |
-| Residual Binary / `**` spines | `nativeExprDepth` | `parseDepth` / `evalExpr` / `evalExprScalar` OS-recursion ceiling `kMaxOsEvalRecursion` | Override does not raise the OS ceiling |
+| Residual Binary / `**` spines | `nativeExprDepth` capped by fixed `BOUND_EVAL_DEPTH_MAX` | `parseDepth` / `evalExpr` / `evalExprScalar` OS-recursion ceiling `kMaxOsEvalRecursion` | Override does not raise the OS ceiling |
 | Unselected iif arm | Heap EXPR + `syntaxCheck` | `checkUnevaluatedCallShapes` | Looks up variables and known unpack counts for shape and nested `iif` arity; ordinary call arity waits for the selected arm; coding-standards nest matrix |
 | Lambda body reuse | Body text + memo on nest frames | `EvalValue.lambdaProgram` shared `BoundProgram`; `LambdaBodyRef` span into `sourceKeep` | `freezeSourceKeep` on first capture |
 | AST / lambda teardown | FB destroys EvalValue / strings with the value | `Expr::~Expr`, `EvalValue::~EvalValue` | Must stay heap-iterative (see teardown) |

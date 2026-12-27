@@ -91,7 +91,7 @@ Operator `1:00%2` is `modulo operands must be integer values`. `mod(1+2i, 2)` is
 ## Float display digits
 
 - Prefer the shortest decimal that round-trips (often 15 significant digits); use 16 when 15 is not enough. Large binary64 magnitudes keep scientific form (`1e23` → `1e+023`).
-- C++ / Basic / plugin formatter differences that remain intentional are listed in the parity skill (ties, `±2^53` display). Do not document digit heuristics in USAGE function sections.
+- C++ / Basic / plugin formatter differences that remain intentional are listed in the parity skill (ties, `±2^63` display-only floats). Do not document digit heuristics in USAGE function sections.
 
 ## Random
 
@@ -109,6 +109,12 @@ Operator `1:00%2` is `modulo operands must be integer values`. `mod(1+2i, 2)` is
 
 - Duration add and sub combine exact millisecond `SmInt` totals with the checked integer helpers. Do not round-trip those totals through `SmFloat`. `milliseconds(9007199254740993ms+1ms)` → `9007199254740994`. `1s+1s` stays `00:02`.
 - Unary minus of a duration keeps the time kind (`-(1:00)` → `-01:00`). Negating the most-negative millisecond total does not fit `SmInt`, so that case is `incompatible operands`, the same overflow error as multiplying that duration by `-1`.
+
+## `ratio`
+
+- Non-exact finite values use the best reduced fraction of the stored float with denominator `<= 10_000_000`, matching Python `Fraction(stored_float).limit_denominator(10_000_000)`. Example: `ratio(0.123456789012345)` → `1234559/9999928`; `ratio(pi)` → `5419351/1725033`; `ratio(sqrt(2))` → `13250218/9369319`.
+- Exact decimal powers of ten may use a larger denominator. `ratio(7.73e-8)` → `773/10000000000`; `ratio(1e-8)` → `1/100000000`. Python `limit_denominator(10_000_000)` is not the reference for those two cases.
+- Values above `2**53` in magnitude stay unchanged. `nan` / `inf` pass through.
 
 ## Where else this lives
 

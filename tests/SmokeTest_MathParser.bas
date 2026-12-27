@@ -2117,7 +2117,7 @@ private sub RunComplexNumberSupportOptionTests()
   cxSortRatioOk(12) = "ratio(-2**57/3**30+2**55/7**20i)": cxSortRatioExpect(12) = "1.241188872213036e+016-3.382335336691415e+016i"
   cxSortRatioOk(13) = "ratio((1+2i)/(3+4i))": cxSortRatioExpect(13) = "11/25+2/25*i"
   cxSortRatioOk(14) = "ratio((1.11+2.33i)*(3.37+4.71i))": cxSortRatioExpect(14) = "-4521/625+65401/5000*i"
-  cxSortRatioOk(15) = "ratio((1+i)**(2+3i))": cxSortRatioExpect(15) = "-740749/4531935+329494/3432051*i"
+  cxSortRatioOk(15) = "ratio((1+i)**(2+3i))": cxSortRatioExpect(15) = "-740749/4531935+774727/8069654*i"
   cxSortRatioOk(16) = "ratio(1/(1+i))": cxSortRatioExpect(16) = "1/2-1/2*i"
   cxSortRatioOk(17) = "ratio((1+3i)/2)": cxSortRatioExpect(17) = "1/2+3/2*i"
   cxSortRatioOk(18) = "ratio((1+2i)/2)": cxSortRatioExpect(18) = "1/2+i"
@@ -4399,6 +4399,55 @@ private sub RunMaxEvaluationDepthTests()
     end if
   end if
 
+  dim iifParen95 as String = "iif(" & string(95, asc("(")) & "1" & string(95, asc(")")) & ", 2, 3)"
+  if Parser_TryEvaluateEx(iifParen95, r, rt, ia) = FALSE orelse rt <> "2" then
+    print "[max-depth] FAIL: iif with 95 parenthesized condition expected 2, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: iif with 95 parenthesized condition succeeds"
+    subPass += 1
+  end if
+  dim iifParen96 as String = "iif(" & string(96, asc("(")) & "1" & string(96, asc(")")) & ", 2, 3)"
+  if Parser_TryEvaluateEx(iifParen96, r, rt, ia) then
+    print "[max-depth] FAIL: iif with 96 parenthesized condition expected max depth, got """ & rt & """"
+    subFail += 1
+  else
+    dim errIifParen96 as String = lcase(Parser_GetLastError())
+    if instr(errIifParen96, "max evaluation depth reached (96)") > 0 then
+      print "[max-depth] PASS: iif with 96 parenthesized condition -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: iif with 96 parenthesized condition expected max depth, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+
+  dim pow95 as String = "2"
+  for i = 1 to 95
+    pow95 = "2**" & pow95
+  next i
+  if Parser_TryEvaluateEx(pow95, r, rt, ia) = FALSE orelse rt <> "inf" then
+    print "[max-depth] FAIL: 95 nested ** expected inf, got """ & rt & """ err=" & Parser_GetLastError()
+    subFail += 1
+  else
+    print "[max-depth] PASS: 95 nested ** succeeds"
+    subPass += 1
+  end if
+  dim pow96 as String = "2**" & pow95
+  if Parser_TryEvaluateEx(pow96, r, rt, ia) then
+    print "[max-depth] FAIL: 96 nested ** expected max depth, got """ & rt & """"
+    subFail += 1
+  else
+    dim errPow96 as String = lcase(Parser_GetLastError())
+    if instr(errPow96, "max evaluation depth reached (96)") > 0 then
+      print "[max-depth] PASS: 96 nested ** -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: 96 nested ** expected max depth, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+
   dim okIdx as String = BuildNestedIndexExpr(OK_DEPTH)
   if Parser_TryEvaluateEx(okIdx, r, rt, ia) = FALSE orelse rt <> "0" then
     print "[max-depth] FAIL: " & str(OK_DEPTH) & " nested index expected 0, got """ & rt & """ err=" & Parser_GetLastError()
@@ -4426,6 +4475,23 @@ private sub RunMaxEvaluationDepthTests()
   Parser_ClearVariables()
 
   '' Seed depth to the limit without OVER_DEPTH recursive frames (extra safety on thin stacks).
+  smBoundEvalDepthSeed = LIMIT_DEPTH
+  if Parser_TryEvaluateEx("f(x)=x; f(1,2)", r, rt, ia) then
+    print "[max-depth] FAIL: seeded depth " & str(LIMIT_DEPTH) & " wrong-arity UDF call expected max evaluation depth, got """ & rt & """"
+    subFail += 1
+  else
+    dim errSeedArity as String = lcase(Parser_GetLastError())
+    if instr(errSeedArity, "max evaluation depth reached (96): f") > 0 then
+      print "[max-depth] PASS: seeded depth wrong-arity UDF call -> " & Parser_GetLastError()
+      subPass += 1
+    else
+      print "[max-depth] FAIL: seeded depth wrong-arity UDF call expected depth first, got """ & Parser_GetLastError() & """"
+      subFail += 1
+    end if
+  end if
+  smBoundEvalDepthSeed = 0
+  Parser_ClearVariables()
+
   smBoundEvalDepthSeed = LIMIT_DEPTH
   if Parser_TryEvaluateEx("f(x)=x; f(1)", r, rt, ia) then
     print "[max-depth] FAIL: seeded depth " & str(LIMIT_DEPTH) & " UDF call expected max evaluation depth, got """ & rt & """"
@@ -6662,7 +6728,7 @@ end sub
 
 sub Main()
 #ifdef SM_BASELINE_WIDTHS
-  dim tests(1 to 2490) as SmokeCase
+  dim tests(1 to 2512) as SmokeCase
   ' Inline tag legend:
   ' [spec] = intended language behavior (primary contract)
   ' [regression-lock] = current behavior intentionally locked for compatibility
@@ -7802,7 +7868,7 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(1081).expr = "ratio(0.4142135623730951)": tests(1081).expected = "3880899/9369319" ' [ok-func] semiconvergent
   tests(1082).expr = "ratio((0.14285714285714285, sqrt(2)))": tests(1082).expected = "(1/7, 13250218/9369319)" ' [ok-array]
   tests(1083).expr = "ratio(0.9999999)": tests(1083).expected = "9999999/10000000" ' [ok-func] near-one large denom
-  tests(1084).expr = "ratio(0.123456789012345)": tests(1084).expected = "10/81" ' [ok-func] modest denominator
+  tests(1084).expr = "ratio(0.123456789012345)": tests(1084).expected = "1234559/9999928" ' [ok-func] Python Fraction(stored float).limit_denominator(10000000)
   tests(1085).expr = "ratio(1/7)": tests(1085).expected = "1/7" ' [ok-func] exact rational input
   tests(1086).expr = "0xFFFFFFFFFFFFFFFF+0": tests(1086).expected = "18446744073709551615" ' [hex-exact] SmUInt metadata preserved
   tests(1087).expr = "0x7FFFFFFFFFFFFFFF+1": tests(1087).expected = "9223372036854775808" ' [hex-exact] SmInt-range hex add
@@ -9241,6 +9307,28 @@ tests(134).expr = "atan2((1,2),3)":   tests(134).expected = "(0.3217505543966422
   tests(2488).expr = "giifl=x:iif(x, 1:30, 0); giifl(1)": tests(2488).expected = "01:30" ' [time] lambda-style iif returns a duration
   tests(2489).expr = "giifl=x:iif(x, 1:30, 0); giifl(0:00)": tests(2489).expected = "0" ' [time] a zero duration argument selects the false arm
   tests(2490).expr = "iif(1, pow(1), 1:30)": tests(2490).expectedErrContains = "expects 2 argument(s)" ' [time] selected pow arity still fails when the false arm is a duration
+  tests(2491).expr = "4/2": tests(2491).expected = "2" ' [parity] ordinary division
+  tests(2492).expr = "-1/0": tests(2492).expected = "-inf" ' [parity] signed divide by zero
+  tests(2493).expr = "pow(-125,1/3)": tests(2493).expected = "-5" ' [parity] real cube root of a negative base
+  tests(2494).expr = "pow(-5,3)": tests(2494).expected = "-125" ' [parity] negative base odd integer power
+  tests(2495).expr = "hours()": tests(2495).expectedErrContains = "hours() expects 1 argument(s)" ' [parity] time converter arity
+  tests(2496).expr = "sortby((1,2))": tests(2496).expectedErrContains = "sortby expects a function that takes 1 parameter" ' [parity] missing sort key
+  tests(2497).expr = "sortby((1,2), 3)": tests(2497).expectedErrContains = "sortby expects a function that takes 1 parameter" ' [parity] numeric sort key
+  tests(2498).expr = "sortby((1,2), rand)": tests(2498).expectedErrContains = "sortby expects a function that takes 1 parameter" ' [parity] zero-arg builtin sort key
+  tests(2499).expr = "ratio(1.5)": tests(2499).expected = "3/2" ' [parity] exact half
+  tests(2500).expr = "ratio(-4)": tests(2500).expected = "-4" ' [parity] negative integer
+  tests(2501).expr = "ratio(pi)": tests(2501).expected = "5419351/1725033" ' [ratio] Python Fraction(pi).limit_denominator(10000000)
+  tests(2502).expr = "ratio(pi*2**40)": tests(2502).expected = "884279719003555/256" ' [ratio] Python Fraction of the stored float
+  tests(2503).expr = "mod(1:00, 2)": tests(2503).expectedErrContains = "modulo operands must be integer values" ' [time] duration modulo uses the operator text
+  tests(2504).expr = "pow(1)": tests(2504).expectedErrContains = "pow() expects 2 argument(s), 1 given" ' [arity] exact count includes given
+  tests(2505).expr = "f(a,a)=a": tests(2505).expectedErrContains = "duplicate parameter name: a" ' [syntax] duplicate parameter includes the name
+  tests(2506).expr = "udfcs(x)=pow(1); 1": tests(2506).expectedErrContains = "pow() expects 2 argument(s), 1 given" ' [udf] definition-time call shape
+  tests(2507).expr = "udfiif(x)=iif(x, pow(1), 2); 1": tests(2507).expected = "1" ' [iif] unused arm still allows wrong ordinary arity
+  tests(2508).expr = "udfearly(x)=x; udflate(x)=udfearly(x,1); 1": tests(2508).expectedErrContains = "udfearly() expects 1 argument(s), 2 given" ' [udf] earlier definition arity at compile
+  tests(2509).expr = "udflaterg(x)=udflaterf(x,1); udflaterf(x)=x; 1": tests(2509).expected = "1" ' [udf] later definition may satisfy an earlier body
+  tests(2510).expr = "udfafter(x)=x; udfafter(1); udfnew(x)=x+1; udfnew(2)": tests(2510).expected = "3" ' [udf] a later statement may define a new function after a call
+  tests(2511).expr = "f=a,a:a": tests(2511).expectedErrContains = "duplicate parameter name: a" ' [lambda] duplicate parameter includes the name
+  tests(2512).expr = "filter((1,2), a,a:a)": tests(2512).expectedErrContains = "duplicate parameter name: a" ' [lambda] anonymous duplicate parameter includes the name
 
   dim uniqueTotal as Integer
   dim duplicateTotal as Integer
